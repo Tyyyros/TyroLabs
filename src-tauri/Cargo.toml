@@ -1,6 +1,6 @@
 [package]
 name = "tyrolabs-toolbox"
-version = "0.3.1"
+version = "0.3.2"
 description = "TyroLabs V2 — clipboard manager"
 authors = ["Tyyyros"]
 edition = "2021"
@@ -29,6 +29,7 @@ sysinfo = "0.38.4"
 rand = "0.8"
 zxcvbn = "3"
 local-ip-address = "0.6"
+ureq = { version = "2.10", features = ["json", "tls"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-autostart = "2"

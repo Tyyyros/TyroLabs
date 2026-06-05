@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type Dispatch, type SetStateAction } from "react";
+import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
@@ -12,6 +12,7 @@ import type {
   Collection,
 } from "../types";
 import { isImageClip } from "../types";
+import { getLinkInfo } from "./clips";
 
 const DEFAULT_CLIPBOARD_SETTINGS: ClipboardSettings = {
   capture_enabled: true,
@@ -52,6 +53,7 @@ export function useClipboardStore() {
   const [clipboardSettings, setClipboardSettings] = useState<ClipboardSettings>(
     DEFAULT_CLIPBOARD_SETTINGS,
   );
+  const settingsSaveSeq = useRef(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -122,7 +124,8 @@ export function useClipboardStore() {
     [imageClips, textClips],
   );
 
-  const copyClip = useCallback(async (item: AnyClip, _itemType: ItemType) => {
+  // `_itemType` supprimé — le dispatch se fait via `isImageClip(item)`.
+  const copyClip = useCallback(async (item: AnyClip) => {
     if (isImageClip(item)) {
       await invoke("copy_image_to_clipboard", { hash: item.hash });
     } else {
@@ -138,7 +141,7 @@ export function useClipboardStore() {
     if (items.length === 0) return false;
 
     if (itemType === "image") {
-      await copyClip(items[0], "image");
+      await copyClip(items[0]);
       return true;
     }
 
@@ -158,7 +161,7 @@ export function useClipboardStore() {
       const clip = findClip(id, itemType);
       if (!clip) return false;
 
-      await copyClip(clip, itemType);
+      await copyClip(clip);
 
       if (isTextualItemType(itemType)) {
         setTextClips((prev) => liftToHead(prev, id));
@@ -204,7 +207,7 @@ export function useClipboardStore() {
   const openClip = useCallback((item: AnyClip, itemType: ItemType) => {
     if (itemType === "link") {
       const value = isImageClip(item) ? item.hash : item.text;
-      invoke("open_file_or_url", { path: value }).catch(console.error);
+      invoke("open_file_or_url", { path: getLinkInfo(value).openTarget }).catch(console.error);
       return;
     }
 
@@ -233,9 +236,13 @@ export function useClipboardStore() {
   );
 
   const updateClipboardSettings = useCallback(async (settings: ClipboardSettings) => {
+    const seq = settingsSaveSeq.current + 1;
+    settingsSaveSeq.current = seq;
     const saved = await invoke<ClipboardSettings>("update_clipboard_settings", { settings });
+    if (settingsSaveSeq.current !== seq) return saved;
     setClipboardSettings(saved);
     const history = await invoke<AnyClip[]>("get_history");
+    if (settingsSaveSeq.current !== seq) return saved;
     setTextClips(history.filter((clip): clip is TextClip => !isImageClip(clip)));
     setImageClips(history.filter(isImageClip));
     return saved;

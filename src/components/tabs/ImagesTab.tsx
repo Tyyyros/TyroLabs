@@ -1,4 +1,4 @@
-import { useMemo, useState, useEffect } from "react";
+import { useState, useEffect } from "react";
 import type { ImageClip, ItemType, Theme } from "../../types";
 import { useTheme } from "../../lib/theme";
 import { useI18n } from "../../lib/i18n";
@@ -24,10 +24,7 @@ interface Props {
 
 export function ImagesTab({ images, onCtx, onDoubleClick, gridCols, selection, onSelect }: Props) {
   const theme = useTheme();
-  const sorted = useMemo(
-    () => [...images.filter((c) => c.pinned), ...images.filter((c) => !c.pinned)],
-    [images],
-  );
+  const sorted = images;
 
   return (
     <div style={{ flex: 1, overflowY: "auto", padding: 12 }}>

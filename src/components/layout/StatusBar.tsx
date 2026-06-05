@@ -19,6 +19,7 @@ const LABEL_KEYS: Record<TabId, StringKey> = {
   links: "status.label.links",
   notes: "status.label.notes",
   password: "status.label.fallback",
+  translation: "status.label.fallback",
 };
 
 export function StatusBar({ tab, visibleCount, selectedCount, collectionName }: Props) {

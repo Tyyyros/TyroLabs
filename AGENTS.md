@@ -40,7 +40,8 @@ TyroLabs/
 |   |   +-- layout/
 |   |   +-- overlays/
 |   |   +-- settings/
-|   |   +-- tabs/
+|   |   |   +-- tabs/
+|   |   |   |   +-- TranslationTab.tsx      (new — translator UI)
 |   |   +-- ui/
 |   +-- components/tools/notes/
 |   |   +-- NotesPanel.tsx
@@ -106,6 +107,9 @@ TyroLabs/
                 +-- mod.rs
                 +-- commands.rs
                 +-- wordlist.rs
+            +-- translator/             (new tool)
+                +-- mod.rs
+                +-- commands.rs
 ```
 
 ## Backend Conventions
@@ -168,6 +172,7 @@ TyroLabs/
 - Collections are supported with drag and drop and persisted by the backend.
 - A Password generator tool ships its own tab (random charset and passphrase
   modes, strength meter via `zxcvbn`).
+- A Translation tool utilizing the free Google Translate API allows translating text directly in the app without requiring an API key. The tab is fully bilingual and the sidebar button supports Drag-and-Drop sorting.
 - Screen capture exposes two **distinct sidebar buttons**: a Camera button
   (with a chevron menu for normal / 5s-delayed image captures, default
   shortcut `Alt+C`) and a dedicated OCR button. The mode (`image` / `ocr`)
@@ -184,11 +189,12 @@ TyroLabs/
   setter (`AppSettingsPatch`) so changing one doesn't clobber the other.
   The same store key holds `sidebar_order` for the unified sortable sidebar.
 - **Sidebar** is a single drag-to-reorder list (no separators, no static
-  bottom block). Every icon — tab buttons, Capture, OCR, Settings, System —
+  bottom block). Every icon — tab buttons, Capture, OCR, System —
   is reorderable via `@dnd-kit/sortable` with a 6 px activation distance so
   click and drag don't conflict. Order persists per user. The Capture
   chevron submenu is rendered through `createPortal` to escape the
-  sidebar's `overflow-x: hidden`.
+  sidebar's `overflow-x: hidden`. The Settings button is located on the
+  Titlebar to the right of the pin button.
 - The system **tray menu** is rebuilt at boot in the active language and
   exposes a Capture submenu (Normal / Delayed / OCR). Capture entries emit
   `tray://capture-*` events the frontend routes to the same handlers as

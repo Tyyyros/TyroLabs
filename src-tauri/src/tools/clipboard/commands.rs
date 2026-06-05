@@ -59,12 +59,19 @@ pub fn suppress_next(state: tauri::State<'_, SuppressState>, text: String) {
 }
 
 #[tauri::command]
-pub fn reorder_clip(app: AppHandle, state: tauri::State<'_, ClipboardState>, id: u64) {
+pub fn reorder_clip(
+    app: AppHandle,
+    state: tauri::State<'_, ClipboardState>,
+    id: u64,
+) -> ToolResult<()> {
     let mut history = state.clips.lock().unwrap();
     if let Some(pos) = history.iter().position(|c| c.id == id) {
         let clip = history.remove(pos);
         history.insert(0, clip);
         save_history(&app, &history);
+        Ok(())
+    } else {
+        Err(ToolError::NotFound(format!("clip {id} introuvable")))
     }
 }
 
@@ -103,12 +110,19 @@ pub fn update_clipboard_settings(
 }
 
 #[tauri::command]
-pub fn toggle_pinned(app: AppHandle, state: tauri::State<'_, ClipboardState>, id: u64) {
+pub fn toggle_pinned(
+    app: AppHandle,
+    state: tauri::State<'_, ClipboardState>,
+    id: u64,
+) -> ToolResult<()> {
     let mut history = state.clips.lock().unwrap();
     if let Some(clip) = history.iter_mut().find(|c| c.id == id) {
         clip.pinned = !clip.pinned;
+        save_history(&app, &history);
+        Ok(())
+    } else {
+        Err(ToolError::NotFound(format!("clip {id} introuvable")))
     }
-    save_history(&app, &history);
 }
 
 #[tauri::command]

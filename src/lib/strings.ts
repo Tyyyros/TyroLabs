@@ -15,6 +15,7 @@ export const STRINGS = {
     "nav.links": "Liens",
     "nav.notes": "Notes",
     "nav.password": "Générateur de mot de passe",
+    "nav.translation": "Traduction",
     "nav.settings": "Réglages",
     "nav.system": "Système",
     "nav.capture": "Capture d'écran (Alt+C)",
@@ -229,6 +230,18 @@ export const STRINGS = {
     "common.close": "Fermer",
     "common.copy": "Copier",
     "common.unknown": "inconnu",
+
+    // Traducteur
+    "translation.title": "Traduction",
+    "translation.source.placeholder": "Saisissez ou collez votre texte ici...",
+    "translation.target.placeholder": "La traduction apparaîtra ici...",
+    "translation.btn.translate": "Traduire",
+    "translation.btn.translating": "Traduction...",
+    "translation.source_lang": "Langue source",
+    "translation.target_lang": "Langue cible",
+    "translation.copy": "Copier la traduction",
+    "translation.copied": "Traduction copiée ✓",
+    "translation.detect": "Détecter la langue",
   },
 
   en: {
@@ -238,6 +251,7 @@ export const STRINGS = {
     "nav.links": "Links",
     "nav.notes": "Notes",
     "nav.password": "Password generator",
+    "nav.translation": "Translation",
     "nav.settings": "Settings",
     "nav.system": "System",
     "nav.capture": "Screen capture (Alt+C)",
@@ -452,6 +466,18 @@ export const STRINGS = {
     "common.close": "Close",
     "common.copy": "Copy",
     "common.unknown": "unknown",
+
+    // Translator
+    "translation.title": "Translation",
+    "translation.source.placeholder": "Type or paste your text here...",
+    "translation.target.placeholder": "Translation will appear here...",
+    "translation.btn.translate": "Translate",
+    "translation.btn.translating": "Translating...",
+    "translation.source_lang": "Source language",
+    "translation.target_lang": "Target language",
+    "translation.copy": "Copy translation",
+    "translation.copied": "Translation copied ✓",
+    "translation.detect": "Detect language",
   },
 } as const;
 

@@ -15,9 +15,10 @@ interface Props {
   onPin: () => void;
   search: string;
   onSearch: (v: string) => void;
+  onSettings: () => void;
 }
 
-export function TitleBar({ pinned, onPin, search, onSearch }: Props) {
+export function TitleBar({ pinned, onPin, search, onSearch, onSettings }: Props) {
   const theme = useTheme();
   const { t } = useI18n();
   const [searchFocused, setSearchFocused] = useState(false);
@@ -165,9 +166,12 @@ export function TitleBar({ pinned, onPin, search, onSearch }: Props) {
           justifyContent: "flex-end",
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", padding: "0 6px" }}>
+        <div style={{ display: "flex", alignItems: "center", padding: "0 6px", gap: 4 }}>
           <WinBtn onClick={onPin} active={pinned} title={t("titlebar.pin")}>
             <Ic.Pin width={20} height={20} strokeWidth={theme.iconStroke} />
+          </WinBtn>
+          <WinBtn onClick={onSettings} title={t("settings.title")}>
+            <Ic.Settings width={20} height={20} strokeWidth={theme.iconStroke} />
           </WinBtn>
           <div style={{ width: 1, height: 20, background: C.border, margin: "0 6px" }} />
         </div>

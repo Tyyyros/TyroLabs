@@ -1,10 +1,12 @@
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import type { TextClip, ItemType, Theme } from "../../types";
 import { useTheme } from "../../lib/theme";
 import { useI18n } from "../../lib/i18n";
 import { C, hexToRgba } from "../../lib/colors";
+import { getLinkInfo, type LinkInfo } from "../../lib/clips";
 import { Ic } from "../icons";
 import { useDraggable } from "@dnd-kit/core";
+import { toTranslate } from "../../lib/dnd-utils";
 
 interface CtxArgs {
   e: React.MouseEvent;
@@ -20,27 +22,11 @@ interface Props {
   onSelect: (id: number, e: React.MouseEvent, list: TextClip[]) => void;
 }
 
-function extractInfo(text: string): { isUrl: boolean; label: string; sub: string } {
-  try {
-    const url = new URL(text);
-    return { isUrl: true, label: url.hostname, sub: url.pathname + url.search };
-  } catch {
-    // Windows path — show last segment as label
-    const parts = text.replace(/\\/g, "/").split("/").filter(Boolean);
-    const last = parts[parts.length - 1] || text;
-    return { isUrl: false, label: last, sub: text };
-  }
-}
-
 export function LinksTab({ links, onCtx, onDoubleClick, selection, onSelect }: Props) {
   const theme = useTheme();
   const { t } = useI18n();
-  const sorted = useMemo(
-    () => [...links.filter((c) => c.pinned), ...links.filter((c) => !c.pinned)],
-    [links],
-  );
 
-  if (!sorted.length) {
+  if (!links.length) {
     return (
       <div
         style={{
@@ -64,8 +50,8 @@ export function LinksTab({ links, onCtx, onDoubleClick, selection, onSelect }: P
 
   return (
     <div style={{ flex: 1, overflowY: "auto" }}>
-      {sorted.map((clip, i) => {
-        const info = extractInfo(clip.text);
+      {links.map((clip, i) => {
+        const info = getLinkInfo(clip.text);
         return (
           <LinkRow
             key={clip.id}
@@ -74,7 +60,7 @@ export function LinksTab({ links, onCtx, onDoubleClick, selection, onSelect }: P
             onCtx={onCtx}
             onDoubleClick={onDoubleClick}
             selected={selection.has(clip.id)}
-            onSelect={(id, e) => onSelect(id, e, sorted)}
+            onSelect={(id, e) => onSelect(id, e, links)}
             theme={theme}
             index={i}
           />
@@ -84,9 +70,7 @@ export function LinksTab({ links, onCtx, onDoubleClick, selection, onSelect }: P
   );
 }
 
-function toTranslate(transform: { x: number; y: number } | null) {
-  return transform ? `translate3d(${transform.x}px, ${transform.y}px, 0)` : undefined;
-}
+
 
 function LinkRow({
   clip,
@@ -99,7 +83,7 @@ function LinkRow({
   index,
 }: {
   clip: TextClip;
-  info: { isUrl: boolean; label: string; sub: string };
+  info: LinkInfo;
   onCtx: (a: CtxArgs) => void;
   onDoubleClick: (id: number, type: ItemType) => void;
   selected: boolean;
@@ -122,15 +106,19 @@ function LinkRow({
   })();
 
   const style = {
-    height: 44,
-    display: "flex",
+    // Grille stable : icône type | pin | contenu principal | badge | date+heure
+    // Les largeurs fixes des colonnes 0, 1, 3, 4 garantissent zéro layout shift
+    // entre les types de liens (URL, path, email, mailto, IP, autre).
+    height: 38,
+    display: "grid",
+    gridTemplateColumns: "52px 1fr 72px",
     alignItems: "center",
-    padding: "0 12px 0 6px",
-    gap: 10,
+    padding: "0 10px 0 8px",
+    columnGap: 6,
     background,
     borderBottom: `1px solid ${C.borderDim}`,
     borderLeft: clip.pinned ? `3px solid ${theme.accent}` : "3px solid transparent",
-    cursor: isDragging ? "grabbing" : "default",
+    cursor: isDragging ? "grabbing" : "pointer",
     transition: "background 0.1s ease, opacity 0.1s ease",
     userSelect: "none" as const,
     opacity: isDragging ? 0.5 : 1,
@@ -151,44 +139,66 @@ function LinkRow({
       }}
       onClick={(e) => onSelect(clip.id, e)}
       onDoubleClick={() => onDoubleClick(clip.id, "link")}
+      // L'URL complète est accessible en tooltip sur toute la ligne
+      title={clip.text}
       style={style}
       {...attributes}
       {...listeners}
     >
+      {/* Col 0 — Badge de type de lien */}
+      <div style={{ display: "flex", alignItems: "center" }}>
+        <KindBadge info={info} accent={theme.accent} />
+      </div>
 
-
-      {clip.pinned && (
-        <Ic.PinFill
-          width={11}
-          height={11}
-          style={{ color: theme.accent, flexShrink: 0, opacity: 0.85 }}
-        />
-      )}
-      <div style={{ flex: 1, minWidth: 0 }}>
+      {/* Col 1 — contenu principal : label (hostname/nom, incluant le pin) + sub-line (path/domaine) */}
+      <div style={{ minWidth: 0, display: "flex", flexDirection: "column", justifyContent: "center" }}>
         <div
           style={{
             fontSize: 12.5,
             color: C.t1,
-            whiteSpace: "nowrap",
-            overflow: "hidden",
-            textOverflow: "ellipsis",
+            display: "flex",
+            alignItems: "center",
+            gap: 4,
+            lineHeight: "17px",
+            minWidth: 0,
           }}
         >
-          {info.label}
+          {clip.pinned && (
+            <Ic.PinFill
+              width={10}
+              height={10}
+              style={{ color: theme.accent, opacity: 0.85, flexShrink: 0 }}
+            />
+          )}
+          <span
+            style={{
+              whiteSpace: "nowrap",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+            }}
+          >
+            {info.label}
+          </span>
         </div>
-        <div
-          style={{
-            fontSize: 10,
-            color: C.t2,
-            fontFamily: theme.fontMono,
-            whiteSpace: "nowrap",
-            overflow: "hidden",
-            textOverflow: "ellipsis",
-          }}
-        >
-          {info.sub}
-        </div>
+        {info.sub && (
+          <div
+            style={{
+              fontSize: 10,
+              color: C.t2,
+              fontFamily: theme.fontMono,
+              whiteSpace: "nowrap",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              height: 14,
+              lineHeight: "14px",
+            }}
+          >
+            {info.sub}
+          </div>
+        )}
       </div>
+
+      {/* Col 4 — date + heure (tabular nums, aligné à droite) */}
       <span
         style={{
           fontFamily: theme.fontMono,
@@ -200,6 +210,7 @@ function LinkRow({
           alignItems: "flex-end",
           lineHeight: 1.35,
           gap: 1,
+          fontVariantNumeric: "tabular-nums",
         }}
       >
         <span>{clip.date}</span>
@@ -208,3 +219,43 @@ function LinkRow({
     </div>
   );
 }
+
+// ── Couleur sémantique par kind ───────────────────────────────────────────────
+
+function toneFor(info: LinkInfo, accent: string) {
+  if (info.kind === "filePath") return C.amber;
+  if (info.kind === "email" || info.kind === "mailto") return C.green;
+  if (info.kind === "ip") return C.purple;
+  if (info.kind === "other") return C.t3;
+  return accent; // url / domain
+}
+
+// ── Badge type (colonne fixe) ─────────────────────────────────────────────────
+
+function KindBadge({ info, accent }: { info: LinkInfo; accent: string }) {
+  const tone = toneFor(info, accent);
+  return (
+    <span
+      style={{
+        height: 15,
+        display: "inline-flex",
+        alignItems: "center",
+        padding: "0 5px",
+        borderRadius: 4,
+        border: `1px solid ${hexToRgba(tone === C.t3 ? "#71717A" : tone, 0.34)}`,
+        background: hexToRgba(tone === C.t3 ? "#71717A" : tone, 0.1),
+        color: tone,
+        fontSize: 8.5,
+        lineHeight: "15px",
+        fontWeight: 700,
+        fontFamily: "var(--font-mono)",
+        whiteSpace: "nowrap",
+        letterSpacing: "0.03em",
+      }}
+      title={info.badge}
+    >
+      {info.badge}
+    </span>
+  );
+}
+

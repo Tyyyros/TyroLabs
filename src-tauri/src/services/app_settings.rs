@@ -27,6 +27,8 @@ pub struct AppSettings {
     /// canoniques absents sont append à la fin (résilient aux ajouts futurs).
     #[serde(default)]
     pub sidebar_order: Option<Vec<String>>,
+    #[serde(default)]
+    pub deepl_api_key: Option<String>,
 }
 
 impl Default for AppSettings {
@@ -35,6 +37,7 @@ impl Default for AppSettings {
             language: "fr".into(),
             theme: "command".into(),
             sidebar_order: None,
+            deepl_api_key: None,
         }
     }
 }
@@ -47,6 +50,8 @@ pub struct AppSettingsPatch {
     pub theme: Option<String>,
     #[serde(default)]
     pub sidebar_order: Option<Vec<String>>,
+    #[serde(default)]
+    pub deepl_api_key: Option<String>,
 }
 
 fn load(app: &AppHandle) -> ToolResult<AppSettings> {
@@ -75,6 +80,9 @@ pub fn set_app_settings(app: AppHandle, settings: AppSettingsPatch) -> ToolResul
     }
     if let Some(sidebar_order) = settings.sidebar_order {
         current.sidebar_order = Some(sidebar_order);
+    }
+    if let Some(deepl_api_key) = settings.deepl_api_key {
+        current.deepl_api_key = Some(deepl_api_key);
     }
     let store = app
         .store(STORE_FILE)

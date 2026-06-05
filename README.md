@@ -17,6 +17,7 @@ TypeScript and Vite 7.
 - Password generator tool: random charset mode (length, classes, custom chars,
   ambiguous-char filter) and passphrase mode (EFF-style wordlist, separator,
   digits, symbol). Strength meter via `zxcvbn`.
+- **Translation tool**: Translate text directly within the application using the free Google Translate API (no API key required). Features automatic source language detection, swap languages, copy to clipboard, and responsive layout.
 - Screen capture with two **dedicated sidebar buttons**: regular image
   capture (with normal / 5s-delayed sub-modes) and **OCR capture** that
   extracts text from the selected region via `Windows.Media.Ocr` and drops
@@ -39,9 +40,9 @@ TypeScript and Vite 7.
   language are persisted across launches; scrollbars follow the active
   accent color.
 - **Unified, sortable sidebar**: every navigation icon — clipboard tabs,
-  Notes, Password, Capture (with normal/delayed/OCR sub-options), Settings,
+  Notes, Password, Capture (with normal/delayed/OCR sub-options),
   System — lives in a single drag-to-reorder column. Order persists per
-  user.
+  user. Settings is located on the Titlebar to the right of the pin button.
 - **System tray menu**: redesigned with a Capture submenu (Normal / Delayed
   / OCR) and labels in the active language at boot.
 
@@ -62,6 +63,7 @@ TypeScript and Vite 7.
 | Startup integration | `tauri-plugin-autostart`, `@tauri-apps/plugin-autostart` |
 | OCR | `windows` (features `Media_Ocr` + `Graphics_Imaging` + `Security_Cryptography`) + `windows-future` |
 | Password generator | `rand`, `zxcvbn`, embedded EFF-style wordlist |
+| Translator | `ureq` (version 2.10, with JSON and TLS features) |
 | System diagnostics | `sysinfo`, `local-ip-address`, `ipconfig`/`wmic` parsing |
 | i18n | In-house `useI18n()` hook + `STRINGS` dictionary (`src/lib/i18n.tsx`, `src/lib/strings.ts`) |
 
@@ -174,6 +176,7 @@ tyrolabs/
 |   |       +-- clipboard/
 |   |       +-- notes/
 |   |       +-- password/
+|   |       +-- translator/
 |   +-- capabilities/
 |   |   +-- autostart.json
 |   |   +-- default.json

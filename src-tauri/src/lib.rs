@@ -18,6 +18,7 @@ use crate::tools::clipboard::{self, ClipboardState, SuppressNext, SuppressState}
 use crate::tools::notes::storage::{load_note_collections, load_notes};
 use crate::tools::notes::{self, NotesState};
 use crate::tools::password;
+use crate::tools::translator;
 
 const AUTOSTART_ARG: &str = "--autostart";
 
@@ -93,6 +94,8 @@ pub fn run() {
             // tools/password
             password::generate_password,
             password::generate_passphrase,
+            // tools/translator
+            translator::translate_text,
         ])
         .setup(move |app| {
             // Load initial data into memory

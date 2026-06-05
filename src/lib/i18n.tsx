@@ -42,13 +42,17 @@ function format(template: string, vars?: Record<string, string | number>): strin
 
 interface ProviderProps {
   children: ReactNode;
+  /** Lang pré-chargée par le parent (évite un second `get_app_settings` au mount). */
+  initialLang?: Lang;
 }
 
-export function I18nProvider({ children }: ProviderProps) {
-  const [lang, setLangState] = useState<Lang>("fr");
+export function I18nProvider({ children, initialLang }: ProviderProps) {
+  const [lang, setLangState] = useState<Lang>(initialLang ?? "fr");
 
-  // Hydrate la langue depuis le store backend au mount.
+  // Hydrate la langue depuis le store backend au mount UNIQUEMENT si initialLang
+  // n'a pas été fourni (ex. CaptureOverlay, qui n'a pas de parent qui fetch).
   useEffect(() => {
+    if (initialLang !== undefined) return;
     invoke<AppSettings>("get_app_settings")
       .then((settings) => {
         if (isLang(settings.language)) setLangState(settings.language);
@@ -56,7 +60,7 @@ export function I18nProvider({ children }: ProviderProps) {
       .catch(() => {
         // store indisponible → fallback fr déjà actif.
       });
-  }, []);
+  }, [initialLang]);
 
   const setLang = useCallback((next: Lang) => {
     setLangState(next);
@@ -70,6 +74,9 @@ export function I18nProvider({ children }: ProviderProps) {
       const dict = STRINGS[lang];
       const fallback = STRINGS.fr;
       const template = (dict as Record<string, string>)[key] ?? fallback[key] ?? key;
+      if (import.meta.env.DEV && !(key in fallback)) {
+        console.warn(`[i18n] clé absente des deux dictionnaires : "${key}"`);
+      }
       return format(template, vars);
     },
     [lang],

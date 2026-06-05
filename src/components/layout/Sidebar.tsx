@@ -37,9 +37,9 @@ type SidebarItemId =
   | "links"
   | "notes"
   | "password"
+  | "translation"
   | "capture"
   | "ocr"
-  | "settings"
   | "system";
 
 const CANONICAL_ORDER: SidebarItemId[] = [
@@ -48,9 +48,9 @@ const CANONICAL_ORDER: SidebarItemId[] = [
   "links",
   "notes",
   "password",
+  "translation",
   "capture",
   "ocr",
-  "settings",
   "system",
 ];
 
@@ -60,9 +60,9 @@ const NAV_META: Record<SidebarItemId, { Icon: IcComponent; labelKey: StringKey; 
   links: { Icon: Ic.Link, labelKey: "nav.links", isTab: true },
   notes: { Icon: Ic.Note, labelKey: "nav.notes", isTab: true },
   password: { Icon: Ic.Lock, labelKey: "nav.password", isTab: true },
+  translation: { Icon: Ic.Translate, labelKey: "nav.translation", isTab: true },
   capture: { Icon: Ic.Camera, labelKey: "nav.capture", isTab: false },
   ocr: { Icon: Ic.ScanText, labelKey: "nav.capture.ocr", isTab: false },
-  settings: { Icon: Ic.Settings, labelKey: "nav.settings", isTab: false },
   system: { Icon: Ic.Cpu, labelKey: "nav.system", isTab: false },
 };
 
@@ -382,7 +382,6 @@ function SortableSlot({ id, children }: SortableSlotProps) {
 interface Props {
   activeTab: TabId;
   onTab: (id: TabId) => void;
-  onSettings: () => void;
   onSystem: () => void;
   onCapture: () => void;
   onOcrCapture: () => void;
@@ -393,7 +392,6 @@ interface Props {
 export function Sidebar({
   activeTab,
   onTab,
-  onSettings,
   onSystem,
   onCapture,
   onOcrCapture,
@@ -450,8 +448,6 @@ export function Sidebar({
           );
         case "ocr":
           return <SbBtn Icon={Ic.ScanText} label={label} onClick={onOcrCapture} isDragging={isDragging} />;
-        case "settings":
-          return <SbBtn Icon={Ic.Settings} label={label} onClick={onSettings} isDragging={isDragging} />;
         case "system":
           return <SbBtn Icon={Ic.Cpu} label={label} onClick={onSystem} isDragging={isDragging} />;
         default: {
@@ -471,7 +467,6 @@ export function Sidebar({
     [
       activeTab,
       onTab,
-      onSettings,
       onSystem,
       onCapture,
       onOcrCapture,

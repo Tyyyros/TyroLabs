@@ -48,14 +48,18 @@ export function useClipboardSelection() {
       return;
     }
 
-    const isSoloSelected = selection.size === 1 && selection.has(id);
-    if (isSoloSelected) {
-      clearSelection();
-      return;
-    }
-
-    selectOnly(id);
-  }, [clearSelection, selectOnly, selectedId, selection]);
+    // Utilise un setter fonctionnel pour lire l'état courant de `selection`
+    // sans le capturer dans la closure — évite la référence stale et permet
+    // de retirer `selection` des dépendances du callback.
+    setSelection((prev) => {
+      if (prev.size === 1 && prev.has(id)) {
+        setSelectedId(null);
+        return new Set();
+      }
+      setSelectedId(id);
+      return new Set([id]);
+    });
+  }, [selectedId]);
 
   return {
     selection,

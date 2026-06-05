@@ -31,7 +31,7 @@ pub fn set_always_on_top(window: tauri::WebviewWindow, value: bool) -> ToolResul
 
 #[tauri::command]
 pub fn open_file_or_url(path: String) -> ToolResult<()> {
-    if path.contains("&&") || path.contains('|') || path.contains(';') || path.contains('`') {
+    if path.trim().is_empty() || path.contains('\0') {
         return Err(ToolError::InvalidInput("chemin invalide".into()));
     }
     std::process::Command::new("explorer")

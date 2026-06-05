@@ -49,6 +49,9 @@ export function useClipboardViews({
     };
     textClips.forEach(countClip);
     imageClips.forEach(countClip);
+    // Les clips Links sont des TextClip filtrés — ils ont leur propre silo de
+    // collections, il faut les compter séparément pour que les badges s'affichent.
+    textClips.filter((c) => isLinkOrPath(c.text)).forEach(countClip);
     return counts;
   }, [textClips, imageClips]);
 

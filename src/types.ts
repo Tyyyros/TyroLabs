@@ -1,7 +1,7 @@
 export type ItemType = "text" | "image" | "link";
 export type TextClipType = "text" | "code" | "link";
 
-export type TabId = "text" | "images" | "links" | "notes" | "password";
+export type TabId = "text" | "images" | "links" | "notes" | "password" | "translation";
 
 export type NoteFormat = "richtext" | "markdown";
 
@@ -52,7 +52,6 @@ interface BaseClip {
   text: string;
   date: string;
   time: string;
-  fav?: boolean;
   pinned: boolean;
   collection_id?: string | null;
   sort_order?: number;
@@ -71,7 +70,6 @@ export interface TextClip {
   date: BaseClip["date"];
   time: BaseClip["time"];
   type: TextClipType;
-  fav?: BaseClip["fav"];
   pinned: BaseClip["pinned"];
   collection_id?: string | null;
   sort_order?: number;
@@ -83,7 +81,6 @@ export interface ImageClip {
   date: BaseClip["date"];
   time: BaseClip["time"];
   type: "image";
-  fav?: BaseClip["fav"];
   pinned: BaseClip["pinned"];
   hash: string;
   dims: string;
@@ -131,6 +128,20 @@ export interface WindowRect {
   width: number;
   height: number;
   title: string;
+}
+
+export interface AppSettings {
+  language: string;
+  theme: string;
+  sidebar_order?: string[] | null;
+  deepl_api_key?: string | null;
+}
+
+export interface AppSettingsPatch {
+  language?: string;
+  theme?: string;
+  sidebar_order?: string[] | null;
+  deepl_api_key?: string | null;
 }
 
 

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import type { ClipboardSettings, Theme, ThemeId } from "../../types";
 import { THEMES } from "../../themes";
@@ -30,13 +30,24 @@ export function Settings({
   const { t, lang, setLang } = useI18n();
   const [anim, setAnim] = useState(false);
   const [appVersion, setAppVersion] = useState("...");
+  const [clipboardDraft, setClipboardDraft] = useState(clipboardSettings);
+  const clipboardDraftRef = useRef(clipboardSettings);
+
   useEffect(() => {
     requestAnimationFrame(() => setAnim(true));
     getVersion().then(setAppVersion).catch(() => setAppVersion(t("common.unknown")));
   }, [t]);
 
+  useEffect(() => {
+    clipboardDraftRef.current = clipboardSettings;
+    setClipboardDraft(clipboardSettings);
+  }, [clipboardSettings]);
+
   const updateClipboardSetting = (patch: Partial<ClipboardSettings>) => {
-    onClipboardSettingsChange({ ...clipboardSettings, ...patch });
+    const next = { ...clipboardDraftRef.current, ...patch };
+    clipboardDraftRef.current = next;
+    setClipboardDraft(next);
+    onClipboardSettingsChange(next);
   };
 
   return (
@@ -160,7 +171,7 @@ export function Settings({
             description={t("settings.capture.desc")}
           >
             <Toggle
-              value={clipboardSettings.capture_enabled}
+              value={clipboardDraft.capture_enabled}
               onChange={(value) => updateClipboardSetting({ capture_enabled: value })}
             />
           </Row>
@@ -172,7 +183,7 @@ export function Settings({
                 min={100}
                 max={5000}
                 step={100}
-                value={clipboardSettings.max_history}
+                value={clipboardDraft.max_history}
                 onChange={(e) => updateClipboardSetting({ max_history: +e.target.value })}
                 style={{ width: 90, accentColor: theme.accent }}
               />
@@ -184,7 +195,7 @@ export function Settings({
                   minWidth: 36,
                 }}
               >
-                {clipboardSettings.max_history}
+                {clipboardDraft.max_history}
               </span>
             </div>
           </Row>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
 import { useTheme } from "../../../lib/theme";
@@ -69,22 +69,26 @@ export function PasswordPanel({ fire }: Props) {
   });
   const [result, setResult] = useState<PasswordResult | null>(null);
   const [running, setRunning] = useState(false);
+  const generationSeq = useRef(0);
 
   const generate = useCallback(async () => {
+    const seq = generationSeq.current + 1;
+    generationSeq.current = seq;
     setRunning(true);
     try {
       if (mode === "random") {
         const r = await invoke<PasswordResult>("generate_password", { opts: random });
-        setResult(r);
+        if (generationSeq.current === seq) setResult(r);
       } else {
         const r = await invoke<PasswordResult>("generate_passphrase", { opts: passphrase });
-        setResult(r);
+        if (generationSeq.current === seq) setResult(r);
       }
     } catch (e) {
+      if (generationSeq.current !== seq) return;
       console.error("[generate_password] failed:", e);
       fire(t("password.error"));
     } finally {
-      setRunning(false);
+      if (generationSeq.current === seq) setRunning(false);
     }
   }, [mode, random, passphrase, fire, t]);
 

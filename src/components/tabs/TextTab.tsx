@@ -1,10 +1,11 @@
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import type { TextClip, ItemType, Theme } from "../../types";
 import { useTheme } from "../../lib/theme";
 import { useI18n } from "../../lib/i18n";
 import { C, hexToRgba } from "../../lib/colors";
 import { Ic } from "../icons";
 import { useDraggable } from "@dnd-kit/core";
+import { toTranslate } from "../../lib/dnd-utils";
 
 interface CtxArgs {
   e: React.MouseEvent;
@@ -23,10 +24,7 @@ interface Props {
 export function TextTab({ clips, onCtx, onDoubleClick, selection, onSelect }: Props) {
   const theme = useTheme();
   const { t } = useI18n();
-  const sorted = useMemo(
-    () => [...clips.filter((c) => c.pinned), ...clips.filter((c) => !c.pinned)],
-    [clips],
-  );
+  const sorted = clips;
 
   if (!sorted.length) {
     return (
@@ -71,10 +69,6 @@ interface RowProps {
   selected: boolean;
   onSelect: (id: number, e: React.MouseEvent) => void;
   index: number;
-}
-
-function toTranslate(transform: { x: number; y: number } | null) {
-  return transform ? `translate3d(${transform.x}px, ${transform.y}px, 0)` : undefined;
 }
 
 export function TextRow({ clip, onCtx, onDoubleClick, theme, selected, onSelect, index }: RowProps) {
@@ -129,8 +123,6 @@ export function TextRow({ clip, onCtx, onDoubleClick, theme, selected, onSelect,
       {...attributes}
       {...listeners}
     >
-
-
       {clip.pinned && (
         <Ic.PinFill
           width={11}

@@ -18,6 +18,7 @@ import { SysDrawer } from "./components/overlays/SysDrawer";
 import { ImagesTab } from "./components/tabs/ImagesTab";
 import { LinksTab } from "./components/tabs/LinksTab";
 import { TextTab } from "./components/tabs/TextTab";
+import { TranslationTab } from "./components/tabs/TranslationTab";
 import { NotesPanel } from "./components/tools/notes/NotesPanel";
 import { PasswordPanel } from "./components/tools/password/PasswordPanel";
 import { Toast } from "./components/ui/Toast";
@@ -25,16 +26,15 @@ import { useAppShellEvents, useCaptureShortcut, useTauriAppEvents } from "./hook
 import { useClipboardSelection } from "./hooks/useClipboardSelection";
 import { useClipboardShortcuts } from "./hooks/useClipboardShortcuts";
 import { useClipboardViews } from "./hooks/useClipboardViews";
+import { useNoteAppend } from "./hooks/useNoteAppend";
 import { useNotesStore } from "./hooks/useNotesStore";
 import { useToast } from "./hooks/useToast";
 import { hexToRgba, C } from "./lib/colors";
 import { useClipboardStore } from "./lib/clipboard-store";
-import { resolveNoteAsset } from "./lib/note-assets";
-import { appendToNoteBody, type AppendableClip } from "./lib/note-append";
 import { ThemeProvider } from "./lib/theme";
 import { useI18n } from "./lib/i18n";
 import { THEMES } from "./themes";
-import type { AnyClip, ClipboardSettings, ImageClip, ItemType, TabId, TextClip, ThemeId } from "./types";
+import type { AnyClip, ClipboardSettings, ItemType, TabId, TextClip, ThemeId } from "./types";
 
 function getEventClientPoint(event: Event | null) {
   if (event instanceof MouseEvent || event instanceof PointerEvent) {
@@ -67,24 +67,12 @@ const snapOverlayToCursor: Modifier = ({
   };
 };
 
-export default function App() {
+export default function App({ initialTheme = "command" }: { initialTheme?: ThemeId }) {
   const [activeTab, setActiveTab] = useState<TabId>("text");
   const [search, setSearch] = useState("");
   const [ctx, setCtx] = useState<{ x: number; y: number; item: AnyClip; itemType: ItemType } | null>(null);
-  const [themeName, setThemeName] = useState<ThemeId>("command");
-
-  // Hydrate le thème depuis le store backend au mount (langue est gérée par I18nProvider).
-  useEffect(() => {
-    invoke<{ theme?: string }>("get_app_settings")
-      .then((settings) => {
-        if (settings.theme && settings.theme in THEMES) {
-          setThemeName(settings.theme as ThemeId);
-        }
-      })
-      .catch(() => {
-        // store indisponible → fallback "command" déjà actif.
-      });
-  }, []);
+  // Thème initialisé via prop (main.tsx a déjà fetch get_app_settings).
+  const [themeName, setThemeName] = useState<ThemeId>(initialTheme);
 
   const handleThemeChange = useCallback((next: ThemeId) => {
     setThemeName(next);
@@ -450,110 +438,17 @@ export default function App() {
     });
   };
 
-  // ── Add-to-note pipeline ──────────────────────────────────────────────
-  // Build the format-agnostic AppendableClip from a clipboard item.
-  // For images we duplicate the asset into the notes_assets/ folder via
-  // `clip_image_to_note_asset` (deduplicated by hash on the Rust side).
-  const buildAppendable = useCallback(
-    async (item: AnyClip, type: ItemType): Promise<AppendableClip> => {
-      if (type === "image") {
-        const img = item as ImageClip;
-        const saved = await invoke<{ hash: string; ext: string }>(
-          "clip_image_to_note_asset",
-          { hash: img.hash },
-        );
-        const resolvedUrl = await resolveNoteAsset(saved.hash, saved.ext);
-        return {
-          kind: "image",
-          assetHash: saved.hash,
-          assetExt: saved.ext,
-          resolvedUrl,
-        };
-      }
-      const txt = (item as TextClip).text || "";
-      if (type === "link") {
-        return { kind: "link", text: txt, url: txt };
-      }
-      return { kind: "text", text: txt };
-    },
-    [],
-  );
+  const onNavigate = useCallback((noteId: string) => {
+    setActiveTab("notes");
+    setPendingOpenNoteId(noteId);
+  }, []);
 
-  const computeNoteTitle = useCallback(
-    (item: AnyClip, type: ItemType): string => {
-      if (type === "image") {
-        return (item as ImageClip).text || t("notes.untitled");
-      }
-      const raw = ((item as TextClip).text || "").trim();
-      if (!raw) return t("notes.untitled");
-      if (type === "link") {
-        try {
-          return new URL(raw).hostname;
-        } catch {
-          return raw.slice(0, 40) + (raw.length > 40 ? "…" : "");
-        }
-      }
-      const oneLine = raw.split(/\r?\n/)[0] ?? raw;
-      return oneLine.slice(0, 40) + (oneLine.length > 40 ? "…" : "");
-    },
-    [t],
-  );
-
-  // Append one or more clips to an existing note in a single update.
-  const appendClipsToNote = useCallback(
-    async (noteId: string, items: AnyClip[], type: ItemType) => {
-      if (items.length === 0) return;
-      const note = notesStore.notes.find((n) => n.id === noteId);
-      if (!note) return;
-      try {
-        const appendables = await Promise.all(items.map((item) => buildAppendable(item, type)));
-        const newBody = appendables.reduce(
-          (body, app) => appendToNoteBody(body, note.format, app),
-          note.body,
-        );
-        await notesStore.updateNote(noteId, { body: newBody });
-        setActiveTab("notes");
-        setPendingOpenNoteId(noteId);
-        const noteTitle = note.title || t("notes.untitled");
-        fire(
-          items.length > 1
-            ? t("notePicker.appendedMany", { count: items.length, title: noteTitle })
-            : t("notePicker.appended", { title: noteTitle }),
-        );
-      } catch (error) {
-        console.error("[appendClipsToNote] failed:", error);
-        fire(t("notePicker.failed", { error: String(error) }));
-      }
-    },
-    [notesStore, buildAppendable, fire, t],
-  );
-
-  const createNoteAndAppend = useCallback(
-    async (items: AnyClip[], type: ItemType) => {
-      if (items.length === 0) return;
-      const title = computeNoteTitle(items[0], type);
-      try {
-        const note = await notesStore.createNote({ title, format: "richtext" });
-        const appendables = await Promise.all(items.map((item) => buildAppendable(item, type)));
-        const newBody = appendables.reduce(
-          (body, app) => appendToNoteBody(body, note.format, app),
-          note.body,
-        );
-        await notesStore.updateNote(note.id, { body: newBody });
-        setActiveTab("notes");
-        setPendingOpenNoteId(note.id);
-        fire(
-          items.length > 1
-            ? t("notePicker.createdMany", { count: items.length })
-            : t("notePicker.created"),
-        );
-      } catch (error) {
-        console.error("[createNoteAndAppend] failed:", error);
-        fire(t("notePicker.failed", { error: String(error) }));
-      }
-    },
-    [notesStore, buildAppendable, computeNoteTitle, fire, t],
-  );
+  const { appendClipsToNote, createNoteAndAppend } = useNoteAppend({
+    notesStore,
+    fire,
+    t,
+    onNavigate,
+  });
 
   return (
     <ThemeProvider theme={theme}>
@@ -563,12 +458,12 @@ export default function App() {
           onPin={() => setAlwaysOnTop(!alwaysOnTop)}
           search={search}
           onSearch={setSearch}
+          onSettings={() => setSettOpen(true)}
         />
         <div style={{ flex: 1, display: "flex", minHeight: 0 }}>
           <Sidebar
             activeTab={activeTab}
             onTab={setActiveTab}
-            onSettings={() => setSettOpen(true)}
             onSystem={() => setSysOpen(true)}
             onCapture={handleCapture}
             onOcrCapture={handleOcrCapture}
@@ -608,6 +503,7 @@ export default function App() {
                   />
                 )}
                 {activeTab === "password" && <PasswordPanel fire={fire} />}
+                {activeTab === "translation" && <TranslationTab />}
                 <DragOverlay adjustScale={false} modifiers={[snapOverlayToCursor]}>
                   {activeDragItem && (
                     <div

@@ -197,14 +197,18 @@ pub fn get_capture_data(capture: tauri::State<'_, CaptureState>) -> ToolResult<S
 
 /// Annule la capture en cours (Esc dans l'overlay).
 #[tauri::command]
-pub fn cancel_capture(capture: tauri::State<'_, CaptureState>) {
+pub fn cancel_capture(app: AppHandle, capture: tauri::State<'_, CaptureState>) {
     if let Some(staged) = capture
         .staging
         .lock()
         .expect("capture staging poisoned")
         .take()
     {
-        let _ = std::fs::remove_file(&staged.image_path);
+        restore_main_and_cleanup_staging(&app, &staged.image_path);
+    } else if let Some(main) = app.get_webview_window("main") {
+        let _ = main.unminimize();
+        let _ = main.show();
+        let _ = main.set_focus();
     }
 }
 
