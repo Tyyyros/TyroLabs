@@ -272,6 +272,15 @@ TyroLabs/
 - Local source: `C:\Users\lambe\TyroLabs`
 - GitHub repository: https://github.com/Tyyyros/tyrolabs
 
+## Release Rule
+
+Whenever pushing a release / version bump to GitHub (`Tyyyros/tyrolabs`):
+
+1. Bump the version consistently across `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, and `src-tauri/tauri.conf.json`.
+2. Commit, create an annotated tag `v<version>`, and push `main` + `v<version>` to `origin`.
+3. Build the Windows release bundles with `npm.cmd run tauri build` (`.exe` NSIS + `.msi` under `src-tauri/target/release/bundle/`).
+4. Publish the GitHub Release via `gh release create v<version> ... --title "TyroLabs v<version>"` attaching both installers and structured release notes.
+
 ## Sync Rule
 
 Any meaningful app evolution, such as a new module, architecture change, stack

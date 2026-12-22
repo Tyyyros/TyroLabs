@@ -225,6 +225,15 @@ Le **glisser-déposer d'images externes** (`useExternalImageDrop.ts`, `dragDropE
 - Code source local : `C:\Users\lambe\TyroLabs`
 - Repo public GitHub : https://github.com/Tyyyros/tyrolabs
 
+## Règle de release (instruction utilisateur)
+
+À chaque push de nouvelle version sur GitHub (`Tyyyros/tyrolabs`) :
+
+1. Mettre à jour la version dans `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock` et `src-tauri/tauri.conf.json`.
+2. Commiter, créer le tag annoté `v<version>`, puis pousser `main` et `v<version>` sur `origin`.
+3. Compiler les installateurs Windows release (`npm.cmd run tauri build` → `.exe` NSIS + `.msi` dans `src-tauri/target/release/bundle/`).
+4. Publier la GitHub Release via `gh release create v<version> ... --title "TyroLabs v<version>"` avec les notes de version et les deux installateurs attachés.
+
 ## Règle de synchro (instruction utilisateur)
 
 Toute évolution significative de l'app (nouvel outil, nouveau module,
