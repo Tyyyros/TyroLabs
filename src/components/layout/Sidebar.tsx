@@ -23,7 +23,7 @@ import { C } from "../../lib/colors";
 import { Ic, type IcProps } from "../icons";
 import type { TabId } from "../../types";
 
-const SB_ICON = 20;
+const SB_ICON = 18;
 
 type IcComponent = ComponentType<IcProps>;
 
@@ -96,7 +96,7 @@ function SbBtn({ Icon, label, active, onClick, isDragging }: SbBtnProps) {
       onMouseLeave={() => setHov(false)}
       style={{
         width: "100%",
-        height: 46,
+        height: 42,
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
@@ -278,7 +278,7 @@ function CaptureBtn({ onCapture, pulse, delayedTrigger, isDragging }: CaptureBtn
         title={countdown === null ? t("nav.capture") : t("nav.capture.cancel_delayed")}
         style={{
           width: "100%",
-          height: 46,
+          height: 42,
           display: "flex",
           alignItems: "center",
           justifyContent: "center",
@@ -314,9 +314,9 @@ function CaptureBtn({ onCapture, pulse, delayedTrigger, isDragging }: CaptureBtn
           }}
           style={{
             position: "absolute",
-            right: 2,
-            bottom: 2,
-            padding: 3,
+            right: 1,
+            bottom: 1,
+            padding: 2,
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
@@ -332,7 +332,7 @@ function CaptureBtn({ onCapture, pulse, delayedTrigger, isDragging }: CaptureBtn
             e.currentTarget.style.transform = "scale(1)";
           }}
         >
-          <Ic.ChevD width={11} height={11} strokeWidth={2.8} />
+          <Ic.ChevD width={10} height={10} strokeWidth={2.8} />
         </div>
       </button>
 
@@ -490,7 +490,7 @@ export function Sidebar({
   return (
     <div
       style={{
-        width: 54,
+        width: 44,
         background: "var(--sidebar)",
         display: "flex",
         flexDirection: "column",
