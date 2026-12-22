@@ -6,7 +6,7 @@ import { useI18n } from "../../../lib/i18n";
 import type { StringKey } from "../../../lib/strings";
 import { C, hexToRgba } from "../../../lib/colors";
 import { copyTextSilently } from "../../../lib/clipboard-store";
-import { getElementCenter, useFlask } from "../../../lib/flask-fx";
+import { getElementCenter, useFlaskActions } from "../../../lib/flask-fx";
 import { Ic } from "../../icons";
 
 type Mode = "random" | "passphrase";
@@ -51,7 +51,7 @@ const STRENGTH_KEYS: StringKey[] = [
 export function PasswordPanel({ fire }: Props) {
   const theme = useTheme();
   const { t } = useI18n();
-  const { triggerCopyToFlask } = useFlask();
+  const { triggerCopyToFlask } = useFlaskActions();
 
   const [mode, setMode] = useState<Mode>("random");
   const [random, setRandom] = useState<RandomOpts>({

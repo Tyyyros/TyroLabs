@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { memo, useState, useEffect } from "react";
 import type { ImageClip, ItemType, Theme } from "../../types";
 import { useTheme } from "../../lib/theme";
 import { useI18n } from "../../lib/i18n";
@@ -21,7 +21,13 @@ interface Props {
   onSelect: (id: number, e: React.MouseEvent, list: ImageClip[]) => void;
 }
 
-export function ImagesTab({ images, onCtx, onDoubleClick, selection, onSelect }: Props) {
+export const ImagesTab = memo(function ImagesTab({
+  images,
+  onCtx,
+  onDoubleClick,
+  selection,
+  onSelect,
+}: Props) {
   const theme = useTheme();
   const { t } = useI18n();
   const sorted = images;
@@ -68,20 +74,20 @@ export function ImagesTab({ images, onCtx, onDoubleClick, selection, onSelect }:
             onCtx={onCtx}
             onDoubleClick={onDoubleClick}
             selected={selection.has(img.id)}
-            onSelect={(id, e) => onSelect(id, e, sorted)}
+            onSelect={onSelect}
             theme={theme}
           />
         ))}
       </div>
     </div>
   );
-}
+});
 
 function toTranslate(transform: { x: number; y: number } | null) {
   return transform ? `translate3d(${transform.x}px, ${transform.y}px, 0)` : undefined;
 }
 
-function ImgRow({
+const ImgRow = memo(function ImgRow({
   img,
   index,
   sortedImages,
@@ -120,6 +126,8 @@ function ImgRow({
     zIndex: isDragging ? 10 : 1,
     position: "relative" as const,
     minWidth: 0,
+    contentVisibility: "auto" as const,
+    containIntrinsicSize: "150px 140px",
   };
 
   return (
@@ -224,7 +232,7 @@ function ImgRow({
       </div>
     </div>
   );
-}
+});
 
 type ImageLoadState = "loading" | "ready" | "error";
 
@@ -278,6 +286,8 @@ function ImgView({ hash }: { hash: string }) {
       {src && (
         <img
           src={src}
+          loading="lazy"
+          decoding="async"
           style={{
             position: "absolute",
             inset: 0,

@@ -9,6 +9,7 @@ pub struct SuppressNext {
     pub text: Option<String>,
     pub image_hash: Option<String>,
     pub hdrop_paths: Option<Vec<PathBuf>>,
+    pub clipboard_seq: Option<u32>,
 }
 
 pub struct SuppressState(pub Arc<Mutex<SuppressNext>>);

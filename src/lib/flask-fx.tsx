@@ -14,13 +14,16 @@ import { hexToRgba } from "./colors";
 export type CopyOrigin = { x: number; y: number };
 export type CopyKind = "text" | "image" | "link" | "password" | "translation";
 
-interface FlaskCtxValue {
+interface FlaskStateValue {
   /** Niveau de remplissage actuel [0..1]. */
   fillLevel: number;
   /** Incrémenté à chaque impact d'un élément copié dans la fiole (déclenche bulles + pulse). */
   mixPulse: number;
   /** Dernier type d'élément mélangé (pour un léger reflet de couleur). */
   lastKind: CopyKind;
+}
+
+interface FlaskActionsValue {
   /** Vide la fiole (appelé lorsqu'on la renverse au survol). */
   pourFlask: () => void;
   /** Lance une particule légère depuis l'élément copié jusqu'à la fiole, puis la remplit à l'impact. */
@@ -31,15 +34,25 @@ const INITIAL_FILL = 0.22;
 const FILL_STEP = 0.14;
 const FLIGHT_MS = 520;
 
-const FlaskCtx = createContext<FlaskCtxValue>({
+const FlaskStateCtx = createContext<FlaskStateValue>({
   fillLevel: INITIAL_FILL,
   mixPulse: 0,
   lastKind: "text",
+});
+
+const FlaskActionsCtx = createContext<FlaskActionsValue>({
   pourFlask: () => {},
   triggerCopyToFlask: () => {},
 });
 
-export const useFlask = () => useContext(FlaskCtx);
+/** Actions stables (ne déclenchent aucun re-render lorsque la fiole change de niveau). */
+export const useFlaskActions = () => useContext(FlaskActionsCtx);
+
+/** État visuel + actions (réservé au composant AnimatedLogo). */
+export const useFlask = () => ({
+  ...useContext(FlaskStateCtx),
+  ...useContext(FlaskActionsCtx),
+});
 
 interface ActiveParticle {
   id: number;
@@ -253,25 +266,31 @@ export function FlaskProvider({ children }: { children: ReactNode }) {
     [absorbIntoFlask, tick],
   );
 
-  const value = useMemo(
-    () => ({ fillLevel, mixPulse, lastKind, pourFlask, triggerCopyToFlask }),
-    [fillLevel, mixPulse, lastKind, pourFlask, triggerCopyToFlask],
+  const stateValue = useMemo(
+    () => ({ fillLevel, mixPulse, lastKind }),
+    [fillLevel, mixPulse, lastKind],
+  );
+  const actionsValue = useMemo(
+    () => ({ pourFlask, triggerCopyToFlask }),
+    [pourFlask, triggerCopyToFlask],
   );
 
   return (
-    <FlaskCtx.Provider value={value}>
-      {children}
-      <div
-        ref={layerRef}
-        aria-hidden="true"
-        style={{
-          position: "fixed",
-          inset: 0,
-          pointerEvents: "none",
-          zIndex: 950,
-          overflow: "hidden",
-        }}
-      />
-    </FlaskCtx.Provider>
+    <FlaskActionsCtx.Provider value={actionsValue}>
+      <FlaskStateCtx.Provider value={stateValue}>
+        {children}
+        <div
+          ref={layerRef}
+          aria-hidden="true"
+          style={{
+            position: "fixed",
+            inset: 0,
+            pointerEvents: "none",
+            zIndex: 950,
+            overflow: "hidden",
+          }}
+        />
+      </FlaskStateCtx.Provider>
+    </FlaskActionsCtx.Provider>
   );
 }

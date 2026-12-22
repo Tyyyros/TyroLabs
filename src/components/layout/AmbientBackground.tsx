@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { useTheme } from "../../lib/theme";
 import { hexToRgba } from "../../lib/colors";
 
@@ -6,11 +7,11 @@ interface Props {
 }
 
 /**
- * Couche de fond ambiante GPU-composited (`pointer-events: none`),
- * assortie à chaque thème : deux halos radiaux très doux + micro-texture
+ * Couche de fond ambiante légère (`pointer-events: none`), assortie à chaque
+ * thème : deux halos radiaux doux (sans `filter: blur` coûteux) + micro-texture
  * optionnelle (points ou grille technique) masquée vers le centre.
  */
-export function AmbientBackground({ enabled }: Props) {
+export const AmbientBackground = memo(function AmbientBackground({ enabled }: Props) {
   const theme = useTheme();
   if (!enabled) return null;
 
@@ -56,16 +57,15 @@ export function AmbientBackground({ enabled }: Props) {
         zIndex: 0,
       }}
     >
-      {/* Top-right primary halo */}
+      {/* Top-right primary halo — pur radial-gradient (zéro blur GPU) */}
       <div
         style={{
           position: "absolute",
-          top: "-22%",
-          right: "-12%",
-          width: "62%",
-          height: "68%",
-          background: `radial-gradient(ellipse at center, ${hexToRgba(primary, primaryAlpha)} 0%, transparent 70%)`,
-          filter: "blur(36px)",
+          top: "-28%",
+          right: "-18%",
+          width: "76%",
+          height: "82%",
+          background: `radial-gradient(ellipse at center, ${hexToRgba(primary, primaryAlpha)} 0%, ${hexToRgba(primary, primaryAlpha * 0.42)} 38%, transparent 72%)`,
           transition: "background 0.4s ease",
         }}
       />
@@ -74,12 +74,11 @@ export function AmbientBackground({ enabled }: Props) {
       <div
         style={{
           position: "absolute",
-          bottom: "-26%",
-          left: "-10%",
-          width: "58%",
-          height: "62%",
-          background: `radial-gradient(ellipse at center, ${hexToRgba(secondary, secondaryAlpha)} 0%, transparent 72%)`,
-          filter: "blur(42px)",
+          bottom: "-32%",
+          left: "-16%",
+          width: "72%",
+          height: "76%",
+          background: `radial-gradient(ellipse at center, ${hexToRgba(secondary, secondaryAlpha)} 0%, ${hexToRgba(secondary, secondaryAlpha * 0.4)} 40%, transparent 74%)`,
           transition: "background 0.4s ease",
         }}
       />
@@ -99,4 +98,4 @@ export function AmbientBackground({ enabled }: Props) {
       )}
     </div>
   );
-}
+});

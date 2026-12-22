@@ -33,7 +33,7 @@ import { useNotesStore } from "./hooks/useNotesStore";
 import { useToast } from "./hooks/useToast";
 import { hexToRgba, C } from "./lib/colors";
 import { useClipboardStore } from "./lib/clipboard-store";
-import { FlaskProvider, getElementCenter, useFlask, type CopyOrigin } from "./lib/flask-fx";
+import { FlaskProvider, getElementCenter, useFlaskActions, type CopyOrigin } from "./lib/flask-fx";
 import { ThemeProvider } from "./lib/theme";
 import { useI18n } from "./lib/i18n";
 import { THEMES } from "./themes";
@@ -120,7 +120,7 @@ function AppShell({
   const [ctx, setCtx] = useState<{ x: number; y: number; item: AnyClip; itemType: ItemType } | null>(null);
   const [ambientEffects, setAmbientEffects] = useState<boolean>(initialAmbientEffects);
   const [alwaysOnTop, setAlwaysOnTop] = useState<boolean>(initialAlwaysOnTop);
-  const { triggerCopyToFlask } = useFlask();
+  const { triggerCopyToFlask } = useFlaskActions();
 
   useEffect(() => setAmbientEffects(initialAmbientEffects), [initialAmbientEffects]);
   useEffect(() => setAlwaysOnTop(initialAlwaysOnTop), [initialAlwaysOnTop]);
@@ -527,13 +527,16 @@ function AppShell({
       });
   };
 
-  const handleCtx = ({ e, item, itemType }: { e: MouseEvent; item: AnyClip; itemType: ItemType }) => {
-    e.preventDefault();
-    if (!selection.has(item.id)) {
-      selectOnly(item.id);
-    }
-    setCtx({ x: e.clientX, y: e.clientY, item, itemType });
-  };
+  const handleCtx = useCallback(
+    ({ e, item, itemType }: { e: MouseEvent; item: AnyClip; itemType: ItemType }) => {
+      e.preventDefault();
+      if (!selection.has(item.id)) {
+        selectOnly(item.id);
+      }
+      setCtx({ x: e.clientX, y: e.clientY, item, itemType });
+    },
+    [selectOnly, selection],
+  );
 
   const getHandlers = (item: AnyClip, type: ItemType, ctxOrigin?: CopyOrigin): CtxHandlers => {
     const isTextual = type === "text" || type === "link";

@@ -64,6 +64,7 @@ pub fn run() {
             clipboard::reorder_clip,
             clipboard::add_manual_clip,
             clipboard::get_image_path,
+            clipboard::get_images_dir,
             clipboard::copy_image_to_clipboard,
             clipboard::copy_images_to_clipboard,
             clipboard::import_image_from_bytes,

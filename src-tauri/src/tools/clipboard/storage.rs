@@ -145,6 +145,23 @@ pub fn delete_image_file(app: &AppHandle, hash: &str) {
     }
 }
 
+/// Écrit une image RGBA8 en PNG avec compression rapide (~3-5× plus rapide que
+/// le PNG par défaut d'`image::RgbaImage::save`).
+pub fn save_rgba_fast_png(
+    path: &std::path::Path,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> Result<(), String> {
+    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+    use image::{ExtendedColorType, ImageEncoder};
+
+    let file = std::io::BufWriter::new(std::fs::File::create(path).map_err(|e| e.to_string())?);
+    PngEncoder::new_with_quality(file, CompressionType::Fast, FilterType::NoFilter)
+        .write_image(rgba, width, height, ExtendedColorType::Rgba8)
+        .map_err(|e| e.to_string())
+}
+
 // ── Collections (silo-bound) ─────────────────────────────────────────
 
 /// Migre l'ancienne liste unifiée `clipboard.collections` (entrées avec

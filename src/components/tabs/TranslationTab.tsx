@@ -4,7 +4,7 @@ import { useTheme } from "../../lib/theme";
 import { useI18n } from "../../lib/i18n";
 import { C, hexToRgba } from "../../lib/colors";
 import { copyTextSilently } from "../../lib/clipboard-store";
-import { getElementCenter, useFlask } from "../../lib/flask-fx";
+import { getElementCenter, useFlaskActions } from "../../lib/flask-fx";
 import type { TranslationResult } from "../../types";
 import { Ic } from "../icons";
 
@@ -28,7 +28,7 @@ interface Props {
 export function TranslationTab({ pendingText, onPendingConsumed }: Props) {
   const theme = useTheme();
   const { t, lang } = useI18n();
-  const { triggerCopyToFlask } = useFlask();
+  const { triggerCopyToFlask } = useFlaskActions();
 
   const [sourceText, setSourceText] = useState("");
   const [targetText, setTargetText] = useState("");

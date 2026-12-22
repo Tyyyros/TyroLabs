@@ -10,8 +10,8 @@ use crate::error::{ToolError, ToolResult};
 use crate::models::{now_date_time, Clip, ClipboardSettings, Collection};
 use crate::tools::clipboard::state::{ClipboardState, SuppressState};
 use crate::tools::clipboard::storage::{
-    delete_image_file, hash_image_bytes, save_collections, save_history, save_settings,
-    truncate_history, CollectionSilo,
+    delete_image_file, hash_image_bytes, save_collections, save_history, save_rgba_fast_png,
+    save_settings, truncate_history, CollectionSilo,
 };
 use crate::tools::clipboard::watcher::rgb_to_hue;
 
@@ -67,15 +67,21 @@ pub fn reorder_clip(
     state: tauri::State<'_, ClipboardState>,
     id: u64,
 ) -> ToolResult<()> {
-    let mut history = state.clips.lock().unwrap();
-    if let Some(pos) = history.iter().position(|c| c.id == id) {
-        let clip = history.remove(pos);
-        history.insert(0, clip);
-        save_history(&app, &history);
-        Ok(())
-    } else {
-        Err(ToolError::NotFound(format!("clip {id} introuvable")))
-    }
+    let snapshot = {
+        let mut history = state.clips.lock().unwrap();
+        if let Some(pos) = history.iter().position(|c| c.id == id) {
+            let clip = history.remove(pos);
+            history.insert(0, clip);
+            history.clone()
+        } else {
+            return Err(ToolError::NotFound(format!("clip {id} introuvable")));
+        }
+    };
+    // Persistance JSON hors du thread IPC pour une copie instantanée.
+    tauri::async_runtime::spawn_blocking(move || {
+        save_history(&app, &snapshot);
+    });
+    Ok(())
 }
 
 #[tauri::command]
@@ -203,6 +209,19 @@ pub fn get_image_path(app: AppHandle, hash: String) -> ToolResult<String> {
     Ok(file_path.to_string_lossy().into_owned())
 }
 
+/// Returns the local images directory once so the frontend can resolve
+/// thumbnails in O(1) without one IPC round-trip per image.
+#[tauri::command]
+pub fn get_images_dir(app: AppHandle) -> ToolResult<String> {
+    let app_data = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| ToolError::Message(e.to_string()))?;
+    let dir = app_data.join("images");
+    let _ = std::fs::create_dir_all(&dir);
+    Ok(dir.to_string_lossy().into_owned())
+}
+
 /// Copies the actual image bitmap to the system clipboard (async + retries to avoid
 /// Windows OpenClipboard contention with the watcher or WebView2).
 #[tauri::command]
@@ -227,9 +246,10 @@ pub async fn copy_image_to_clipboard(
             return Err(ToolError::InvalidInput("image vide".into()));
         }
         let bytes = rgba.into_raw();
-        let clipboard_hash = hash_image_bytes(&bytes);
 
+        #[cfg(not(windows))]
         {
+            let clipboard_hash = hash_image_bytes(&bytes);
             let mut guard = suppress_arc.lock().expect("suppress lock poisoned");
             guard.image_hash = Some(clipboard_hash);
         }
@@ -252,7 +272,20 @@ pub async fn copy_image_to_clipboard(
                         bytes: std::borrow::Cow::Borrowed(&bytes),
                     };
                     match cb.set_image(img_data) {
-                        Ok(()) => return Ok(()),
+                        Ok(()) => {
+                            #[cfg(windows)]
+                            {
+                                let seq =
+                                    crate::tools::clipboard::win_files::clipboard_sequence_number();
+                                if seq != 0 {
+                                    suppress_arc
+                                        .lock()
+                                        .expect("suppress lock poisoned")
+                                        .clipboard_seq = Some(seq);
+                                }
+                            }
+                            return Ok(());
+                        }
                         Err(e) => last_err = Some(e.to_string()),
                     }
                 }
@@ -275,6 +308,13 @@ pub async fn copy_image_to_clipboard(
                     if crate::tools::clipboard::win_files::write_clipboard_png_fallback(&png_buf)
                         .is_ok()
                     {
+                        let seq = crate::tools::clipboard::win_files::clipboard_sequence_number();
+                        if seq != 0 {
+                            suppress_arc
+                                .lock()
+                                .expect("suppress lock poisoned")
+                                .clipboard_seq = Some(seq);
+                        }
                         return Ok(());
                     }
                 }
@@ -349,7 +389,16 @@ pub async fn copy_images_to_clipboard(
                     std::thread::sleep(Duration::from_millis(35));
                 }
                 match crate::tools::clipboard::win_files::write_clipboard_image_files(&paths) {
-                    Ok(()) => return Ok(()),
+                    Ok(()) => {
+                        let seq = crate::tools::clipboard::win_files::clipboard_sequence_number();
+                        if seq != 0 {
+                            suppress_arc
+                                .lock()
+                                .expect("suppress lock poisoned")
+                                .clipboard_seq = Some(seq);
+                        }
+                        return Ok(());
+                    }
                     Err(e) => last_err = Some(e),
                 }
             }
@@ -413,7 +462,7 @@ fn insert_imported_image(
     std::fs::create_dir_all(&img_dir)?;
     let file_path = img_dir.join(format!("{img_hash}.png"));
     if !file_path.exists() {
-        rgba.save(&file_path)
+        save_rgba_fast_png(&file_path, w, h, rgba_bytes)
             .map_err(|e| ToolError::Message(format!("sauvegarde image: {e}")))?;
     }
 

@@ -15,8 +15,8 @@ use std::path::PathBuf;
 use windows::core::{w, BOOL, PCWSTR};
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, POINT};
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
-    RegisterClipboardFormatW, SetClipboardData,
+    CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
+    IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{
     GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
@@ -27,6 +27,12 @@ use windows::Win32::UI::Shell::{DragQueryFileW, DROPFILES, HDROP};
 const IMAGE_EXTS: &[&str] = &[
     "png", "jpg", "jpeg", "jfif", "gif", "webp", "bmp", "tif", "tiff",
 ];
+
+/// Renvoie le compteur système Windows incrémenté à chaque modification réelle
+/// du presse-papiers. Appel O(1) sans verrouiller le presse-papiers.
+pub fn clipboard_sequence_number() -> u32 {
+    unsafe { GetClipboardSequenceNumber() }
+}
 
 fn has_image_ext(path: &std::path::Path) -> bool {
     match path.extension().and_then(|e| e.to_str()) {

@@ -9,10 +9,12 @@ use tauri::{AppHandle, Emitter, Manager};
 use crate::models::{now_date_time, Clip};
 use crate::tools::clipboard::state::{ClipboardState, SuppressNext};
 use crate::tools::clipboard::storage::{
-    delete_image_file, hash_image_bytes, save_history, truncate_history,
+    delete_image_file, hash_image_bytes, save_history, save_rgba_fast_png, truncate_history,
 };
 #[cfg(windows)]
-use crate::tools::clipboard::win_files::{get_clipboard_image_bytes, get_clipboard_image_files};
+use crate::tools::clipboard::win_files::{
+    clipboard_sequence_number, get_clipboard_image_bytes, get_clipboard_image_files,
+};
 
 /// Processus partagé pour ajouter une image (RGBA brut) à l'historique :
 /// dédoublonnage, suppression "next-paste", écriture disque, emission
@@ -65,10 +67,8 @@ fn process_image_clip(
         let img_dir = app_data.join("images");
         let _ = std::fs::create_dir_all(&img_dir);
         let file_path = img_dir.join(format!("{}.png", img_hash));
-        if let Some(dyn_img) =
-            image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(width, height, rgba_bytes.to_vec())
-        {
-            let _ = dyn_img.save(&file_path);
+        if !file_path.exists() {
+            let _ = save_rgba_fast_png(&file_path, width, height, rgba_bytes);
         }
     }
 
@@ -148,15 +148,48 @@ pub fn start_clipboard_watcher(
         let mut last_image_hash = String::new();
         #[cfg(windows)]
         let mut last_hdrop_paths: Vec<std::path::PathBuf> = Vec::new();
+        #[cfg(windows)]
+        let mut last_seq: u32 = clipboard_sequence_number();
 
         loop {
             thread::sleep(Duration::from_millis(800));
+
+            // Fast-path Windows : si le numéro de séquence du presse-papiers n'a pas
+            // bougé, aucune allocation, aucun OpenClipboard et 0 % CPU.
+            #[cfg(windows)]
+            {
+                let seq = clipboard_sequence_number();
+                if seq != 0 && seq == last_seq {
+                    continue;
+                }
+            }
 
             // Si l'app écrit actuellement dans le presse-papiers OS (ex. copie d'image),
             // on saute ce tick pour éviter toute contention OpenClipboard sur Windows.
             let Ok(_io_guard) = crate::tools::clipboard::clipboard_io_lock().try_lock() else {
                 continue;
             };
+
+            // Re-vérifier sous le verrou pour éviter toute race entre écriture OS et
+            // mise à jour de `suppress.clipboard_seq`.
+            #[cfg(windows)]
+            {
+                let seq = clipboard_sequence_number();
+                if seq != 0 && seq == last_seq {
+                    continue;
+                }
+                {
+                    let mut sup = suppress.lock().expect("suppress lock poisoned");
+                    if seq != 0 && sup.clipboard_seq == Some(seq) {
+                        sup.clipboard_seq = None;
+                        last_seq = seq;
+                        continue;
+                    }
+                }
+                if seq != 0 {
+                    last_seq = seq;
+                }
+            }
 
             // 1) Bitmap clipboard data (CF_BITMAP / CF_DIB) — apps qui copient
             //    une image en mémoire (browsers, Snipping Tool, Paint…).
