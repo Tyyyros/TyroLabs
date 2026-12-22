@@ -25,6 +25,7 @@ tray.
 - `zxcvbn` + `rand` for the Password generator strength meter and randomness;
   EFF-style wordlist embedded for the passphrase mode.
 - `local-ip-address` plus `ipconfig`/`wmic` parsing for the System info panel.
+- `ureq` (2.10, features `json` + `tls`) for the keyless Google Translate tool.
 
 ## Current Structure
 
@@ -40,8 +41,8 @@ TyroLabs/
 |   |   +-- layout/
 |   |   +-- overlays/
 |   |   +-- settings/
-|   |   |   +-- tabs/
-|   |   |   |   +-- TranslationTab.tsx      (new — translator UI)
+|   |   +-- tabs/
+|   |   |   +-- TranslationTab.tsx      (new — translator UI)
 |   |   +-- ui/
 |   +-- components/tools/notes/
 |   |   +-- NotesPanel.tsx

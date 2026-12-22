@@ -26,6 +26,7 @@ un handler Tauri unique côté backend et par un onglet/registre côté frontend
   bloquage via `windows-future::AsyncStatus`) pour l'OCR du tool Capture
 - `zxcvbn` + `rand` + wordlist embarquée pour le tool Password generator
 - `local-ip-address` + parsing `ipconfig` / `wmic` pour les diagnostics système
+- `ureq` (2.10, features `json` + `tls`) pour l'outil Traduction (API Google Translate sans clé)
 
 ## Structure de dossiers
 
@@ -37,7 +38,7 @@ TyroLabs/
 │   │   ├── layout/                      # TitleBar, Sidebar, StatusBar
 │   │   ├── overlays/                    # Settings, SysDrawer, EditorPanel, CtxMenu
 │   │   ├── groups/                      # CollectionBar, CreateCollectionModal
-│   │   ├── tabs/                        # TextTab, ImagesTab, LinksTab
+│   │   ├── tabs/                        # TextTab, ImagesTab, LinksTab, TranslationTab
 │   │   ├── tools/notes/                 # Module Notes complet
 │   │   │   ├── NotesPanel.tsx           # orchestrateur (sidebar + dashboard | éditeur)
 │   │   │   ├── NotesSidebar.tsx         # collections (droppables) + tags
@@ -100,10 +101,13 @@ TyroLabs/
             │   ├── storage.rs           # clés notes.entries / notes.collections
             │   ├── commands.rs          # 12 commandes Tauri
             │   └── media.rs             # save/get/delete asset + extract_asset_refs
-            └── password/                # générateur (random + passphrase)
+            ├── password/                # générateur (random + passphrase)
+            │   ├── mod.rs
+            │   ├── commands.rs          # generate_password / generate_passphrase
+            │   └── wordlist.rs          # wordlist EFF-style embarquée
+            └── translator/              # traduction via API Google Translate sans clé
                 ├── mod.rs
-                ├── commands.rs          # generate_password / generate_passphrase
-                └── wordlist.rs          # wordlist EFF-style embarquée
+                └── commands.rs          # translate_text
 ```
 
 ## Convention : ajouter un outil
@@ -159,6 +163,7 @@ Pas de dispatcher central qui grossit. Pour un nouvel outil `<nom>` :
 | notes     | ✅ livré     | `src-tauri/src/tools/notes/`     | `src/components/tools/notes/NotesPanel.tsx`     |
 | capture   | ✅ livré     | `src-tauri/src/tools/capture/`   | 2 boutons sidebar dédiés (Camera + ScanText) → webview `/capture` selon `mode` |
 | password  | ✅ livré     | `src-tauri/src/tools/password/`  | `src/components/tools/password/PasswordPanel.tsx` |
+| translator | ✅ livré    | `src-tauri/src/tools/translator/` | `src/components/tabs/TranslationTab.tsx`        |
 
 L'onglet **Favoris** a été retiré — la fonction `pin` est conservée et fait
 remonter les items épinglés en tête de leur onglet d'origine
@@ -182,7 +187,7 @@ stocké dans `app.settings.sidebar_order` ; les ids inconnus au chargement
 sont ignorés et les canoniques manquants append en fin de liste (résilient
 aux ajouts d'outils futurs). Le menu chevron du Camera est rendu via
 `createPortal` à `document.body` pour échapper à l'`overflow-x: hidden`
-de la sidebar.
+de la sidebar. Le bouton **Paramètres** est situé dans la barre de titre, à droite du bouton d'épinglage fenêtre.
 
 Le **menu tray** (`services/tray.rs`) est construit au boot dans la langue
 persistée et expose un sous-menu Capture (Normale / Différée / OCR) qui

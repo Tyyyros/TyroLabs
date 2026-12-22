@@ -44,7 +44,7 @@ fn labels(lang: &str) -> Labels {
             capture_ocr: "OCR capture",
             settings: "Settings",
             quit: "Quit",
-            tooltip: "TyroLabs V2",
+            tooltip: "TyroLabs",
         }
     } else {
         Labels {
@@ -55,7 +55,7 @@ fn labels(lang: &str) -> Labels {
             capture_ocr: "Capture OCR",
             settings: "Paramètres",
             quit: "Quitter",
-            tooltip: "TyroLabs V2",
+            tooltip: "TyroLabs",
         }
     }
 }

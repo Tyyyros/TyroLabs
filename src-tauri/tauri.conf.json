@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "TyroLabs V2",
+  "productName": "TyroLabs",
   "version": "0.3.2",
   "identifier": "com.tyrolabs.toolbox",
   "build": {
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "TyroLabs V2",
+        "title": "TyroLabs",
         "width": 800,
         "height": 500,
         "minWidth": 480,

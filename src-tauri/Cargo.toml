@@ -1,7 +1,7 @@
 [package]
 name = "tyrolabs-toolbox"
 version = "0.3.2"
-description = "TyroLabs V2 — clipboard manager"
+description = "TyroLabs — clipboard manager & toolbox"
 authors = ["Tyyyros"]
 edition = "2021"
 
