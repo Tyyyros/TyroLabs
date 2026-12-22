@@ -42,6 +42,9 @@ pub struct AppSettings {
     /// État "toujours au premier plan" persisté entre les sessions.
     #[serde(default = "default_true")]
     pub always_on_top: bool,
+    /// Lancement automatique au démarrage de Windows (activé par défaut).
+    #[serde(default = "default_true")]
+    pub autostart_enabled: bool,
     /// Dernière position et taille (en pixels physiques) de la fenêtre principale.
     #[serde(default)]
     pub window_bounds: Option<WindowBounds>,
@@ -55,6 +58,7 @@ impl Default for AppSettings {
             sidebar_order: None,
             ambient_effects: true,
             always_on_top: true,
+            autostart_enabled: true,
             window_bounds: None,
         }
     }
@@ -72,6 +76,8 @@ pub struct AppSettingsPatch {
     pub ambient_effects: Option<bool>,
     #[serde(default)]
     pub always_on_top: Option<bool>,
+    #[serde(default)]
+    pub autostart_enabled: Option<bool>,
     #[serde(default)]
     pub window_bounds: Option<WindowBounds>,
 }
@@ -133,6 +139,9 @@ pub fn set_app_settings(app: AppHandle, settings: AppSettingsPatch) -> ToolResul
     }
     if let Some(always_on_top) = settings.always_on_top {
         current.always_on_top = always_on_top;
+    }
+    if let Some(autostart_enabled) = settings.autostart_enabled {
+        current.autostart_enabled = autostart_enabled;
     }
     if let Some(window_bounds) = settings.window_bounds {
         current.window_bounds = Some(window_bounds);

@@ -177,7 +177,7 @@ processus listés peuvent être terminés (commande `kill_process`). L'IP
 publique est résolue en lazy via `get_public_ip` (PowerShell + ipify).
 
 Le service **`services/app_settings.rs`** persiste les préférences globales
-(langue, thème, `sidebar_order`, `ambient_effects`, `always_on_top`, `window_bounds`) sous la clé store `app.settings`. Le changement de langue reconstruit le menu tray à chaud (`tray::rebuild_tray_menu`), et `max_history` accepte `0` (illimité) ou `50..=50_000`. Le
+(langue, thème, `sidebar_order`, `ambient_effects`, `always_on_top`, `autostart_enabled` activé par défaut et réconcilié au boot release pour survivre aux réinstallations, `window_bounds`) sous la clé store `app.settings`. Le changement de langue reconstruit le menu tray à chaud (`tray::rebuild_tray_menu`), et `max_history` accepte `0` (illimité) ou `50..=50_000`. Le
 setter accepte un `AppSettingsPatch` avec champs optionnels et merge dans
 l'état courant — `I18nProvider`, `App` (thème) et `Sidebar` (ordre)
 hydratent indépendamment au boot et persistent leurs changements sans se

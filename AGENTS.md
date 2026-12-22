@@ -192,8 +192,11 @@ TyroLabs/
 - The System drawer shows full diagnostics (network / system / hardware /
   runtimes) with per-line silent copy buttons and live Refresh.
 - UI is fully bilingual FR/EN via the i18n layer; language, theme,
-  `sidebar_order`, `ambient_effects`, `always_on_top`, and `window_bounds` are
-  persisted under `app.settings` via a partial-patch setter (`AppSettingsPatch`).
+  `sidebar_order`, `ambient_effects`, `always_on_top`, `autostart_enabled`
+  (default `true`, reconciled against Windows Run registry at release boot so
+  it stays enabled across fresh installs/reinstalls unless explicitly disabled),
+  and `window_bounds` are persisted under `app.settings` via a partial-patch
+  setter (`AppSettingsPatch`).
   `Root` awaits `get_app_settings` before mounting so persisted theme/language/
   preferences apply on cold boot without flash.
 - The system **tray menu** is built in the active language and rebuilt live

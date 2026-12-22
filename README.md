@@ -37,7 +37,7 @@ TypeScript and Vite 7.
 - Inline image paste / drop in notes, persisted under `notes_assets/` and garbage collected (for both `note-asset://` and resolved `asset.localhost` URLs) when notes change or are deleted.
 - Automatic cleanup for image files removed from history or truncated by history limits.
 - Markdown export through the Tauri save dialog.
-- Windows startup launch control through the official Tauri autostart plugin.
+- Windows startup launch control through the official Tauri autostart plugin (enabled by default and persisted in `app.settings.autostart_enabled` so it stays active across reinstalls/upgrades unless explicitly turned off).
 - Custom title bar with interactive Erlenmeyer lab flask `AnimatedLogo` (fills and mixes with flying droplets on each in-app copy; tilts & pours while hovered), persisted window bounds & always-on-top state, responsive layout down to `480×360`, tray integration and system info drawer.
 - Multi-tier surface design tokens with 10 themes (5 dark, 5 crisp light), locally bundled WOFF2 fonts (`@fontsource/*`), and toggleable theme-matched `AmbientBackground` glows and micro-patterns.
 - **Unified, sortable sidebar**: every navigation icon — clipboard tabs,

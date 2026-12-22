@@ -161,6 +161,7 @@ export interface AppSettings {
   sidebar_order?: string[] | null;
   ambient_effects?: boolean;
   always_on_top?: boolean;
+  autostart_enabled?: boolean;
   window_bounds?: WindowBounds | null;
 }
 
@@ -170,6 +171,7 @@ export interface AppSettingsPatch {
   sidebar_order?: string[] | null;
   ambient_effects?: boolean;
   always_on_top?: boolean;
+  autostart_enabled?: boolean;
   window_bounds?: WindowBounds | null;
 }
 

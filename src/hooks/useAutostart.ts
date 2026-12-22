@@ -89,7 +89,11 @@ export function useAutostart(): UseAutostartResult {
           }
         }
 
-        setLocalEnabled(await isEnabled());
+        const actual = await isEnabled();
+        setLocalEnabled(actual);
+        await invoke("set_app_settings", {
+          settings: { autostart_enabled: actual },
+        }).catch((e) => console.error("[set_app_settings] autostart_enabled failed:", e));
       } catch (err) {
         setError(formatAutostartError(err, "write"));
       } finally {

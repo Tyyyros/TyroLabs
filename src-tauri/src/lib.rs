@@ -131,17 +131,22 @@ pub fn run() {
             clipboard::start_clipboard_watcher(app_handle, last, sup);
             tray::setup_tray(app)?;
 
+            let app_cfg = app_settings::load_app_settings(app.handle());
+
             if !cfg!(debug_assertions) {
                 let autolaunch = app.autolaunch();
-                if autolaunch.is_enabled().unwrap_or(false) {
+                if app_cfg.autostart_enabled {
+                    // Ré-enregistre l'entrée Windows Run à chaque démarrage en release pour
+                    // l'activer par défaut et réparer le chemin après une nouvelle installation.
                     let _ = autolaunch.disable();
                     let _ = autolaunch.enable();
+                } else if autolaunch.is_enabled().unwrap_or(false) {
+                    let _ = autolaunch.disable();
                 }
             }
 
             // ── Position & size of the main window (persisted or bottom-right default) ──
             if let Some(window) = app.get_webview_window("main") {
-                let app_cfg = app_settings::load_app_settings(app.handle());
                 let _ = window.set_always_on_top(app_cfg.always_on_top);
 
                 let mut restored_bounds = false;
