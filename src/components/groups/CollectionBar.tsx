@@ -66,10 +66,10 @@ function CollectionSlot({
       onMouseLeave={() => setHov(false)}
       style={{
         position: "relative",
-        minWidth: 90,
-        maxWidth: 140,
-        height: 36,
-        borderRadius: 8,
+        minWidth: 76,
+        maxWidth: 136,
+        height: 28,
+        borderRadius: 7,
         border: isOver ? `2px solid ${collection.color}` : `1px solid ${active ? collection.color : hexToRgba(collection.color, 0.55)}`,
         background: isOver
           ? hexToRgba(collection.color, 0.2)
@@ -78,8 +78,8 @@ function CollectionSlot({
             : C.surface2,
         display: "flex",
         alignItems: "center",
-        padding: "0 10px",
-        gap: 7,
+        padding: "0 8px",
+        gap: 5,
         cursor: "pointer",
         transition: "all 0.12s ease",
         flexShrink: 0,
@@ -90,7 +90,7 @@ function CollectionSlot({
         transform: isOver ? "scale(1.06)" : "scale(1)",
       }}
     >
-      <span style={{ fontSize: 14, flexShrink: 0, pointerEvents: "none" }}>{collection.icon}</span>
+      <span style={{ fontSize: 12.5, flexShrink: 0, pointerEvents: "none" }}>{collection.icon}</span>
       {editing ? (
         <input
           ref={inputRef}
@@ -200,12 +200,12 @@ export function CollectionBar({
       <div
         data-keep-selection
         style={{
-          height: 48,
+          height: 38,
           display: "flex",
           alignItems: "center",
-          padding: "0 12px",
+          padding: "0 10px",
           borderBottom: `1px solid ${C.borderDim}`,
-          gap: 8,
+          gap: 6,
         }}
       >
         <button
@@ -214,24 +214,24 @@ export function CollectionBar({
           onMouseEnter={() => setAddHov(true)}
           onMouseLeave={() => setAddHov(false)}
           style={{
-            height: 32,
-            padding: "0 16px",
-            borderRadius: 8,
+            height: 26,
+            padding: "0 12px",
+            borderRadius: 7,
             border: `1px solid ${theme.accent}`,
             background: "transparent",
             color: theme.accent,
-            fontSize: 12,
+            fontSize: 11.5,
             fontWeight: 600,
             cursor: "pointer",
             display: "flex",
             alignItems: "center",
-            gap: 6,
+            gap: 5,
             transition: "all 0.15s ease",
             boxShadow: addHov ? `0 4px 12px ${hexToRgba(theme.accent, 0.2)}` : "none",
             transform: addHov ? "translateY(-1px)" : "none",
           }}
         >
-          <Ic.Plus width={14} height={14} strokeWidth={2.5} />
+          <Ic.Plus width={12} height={12} strokeWidth={2.5} />
           {t("collections.create")}
         </button>
       </div>
@@ -242,7 +242,7 @@ export function CollectionBar({
     <div
       data-keep-selection
       style={{
-        height: 52,
+        height: 40,
         display: "flex",
         alignItems: "center",
         padding: "0 10px",
@@ -255,7 +255,7 @@ export function CollectionBar({
     >
         <div
           style={{
-            width: activeCollectionId ? 36 : 0,
+            width: activeCollectionId ? 28 : 0,
             opacity: activeCollectionId ? 1 : 0,
             marginRight: activeCollectionId ? 0 : -6,
             transition: "all 0.2s ease-out",
@@ -268,9 +268,9 @@ export function CollectionBar({
               data-keep-selection
               onClick={() => onSelectCollection(null)}
               style={{
-                width: 36,
-                height: 36,
-                borderRadius: 8,
+                width: 28,
+                height: 28,
+                borderRadius: 7,
                 border: `1px solid ${theme.accent}`,
                 background: "transparent",
                 display: "flex",
@@ -290,7 +290,7 @@ export function CollectionBar({
                 e.currentTarget.style.boxShadow = "none";
               }}
             >
-              <Ic.Home width={15} height={15} strokeWidth={2} />
+              <Ic.Home width={13} height={13} strokeWidth={2} />
             </div>
         </div>
 
@@ -301,9 +301,9 @@ export function CollectionBar({
         onMouseEnter={() => setAddHov(true)}
         onMouseLeave={() => setAddHov(false)}
         style={{
-          width: 36,
-          height: 36,
-          borderRadius: 8,
+          width: 28,
+          height: 28,
+          borderRadius: 7,
           border: `1px solid ${theme.accent}`,
           background: "transparent",
           color: theme.accent,
@@ -316,7 +316,7 @@ export function CollectionBar({
           boxShadow: addHov ? `0 4px 12px ${hexToRgba(theme.accent, 0.2)}` : "none",
         }}
       >
-        <Ic.Plus width={16} height={16} strokeWidth={2.5} />
+        <Ic.Plus width={14} height={14} strokeWidth={2.5} />
       </button>
 
       <>

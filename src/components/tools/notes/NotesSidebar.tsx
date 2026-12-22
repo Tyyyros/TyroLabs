@@ -44,7 +44,7 @@ export function NotesSidebar({
   return (
     <aside
       style={{
-        width: "clamp(156px, 24vw, 200px)",
+        width: "clamp(144px, 21vw, 180px)",
         flexShrink: 0,
         borderRight: `1px solid ${C.border}`,
         display: "flex",
