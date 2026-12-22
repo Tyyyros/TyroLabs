@@ -290,6 +290,85 @@ pub async fn copy_image_to_clipboard(
     .map_err(|e| ToolError::Message(format!("join error: {e}")))?
 }
 
+/// Copie plusieurs images en une fois dans le presse-papiers OS via `CF_HDROP`
+/// (identique à un Ctrl+C de plusieurs fichiers dans l'Explorateur Windows).
+/// S'il n'y a qu'une seule image, délègue à `copy_image_to_clipboard` (bitmap).
+#[tauri::command]
+pub async fn copy_images_to_clipboard(
+    app: AppHandle,
+    suppress: tauri::State<'_, SuppressState>,
+    hashes: Vec<String>,
+) -> ToolResult<()> {
+    let mut seen = HashSet::new();
+    let unique_hashes: Vec<String> = hashes
+        .into_iter()
+        .filter(|h| !h.is_empty() && seen.insert(h.clone()))
+        .collect();
+
+    if unique_hashes.is_empty() {
+        return Err(ToolError::InvalidInput("aucune image sélectionnée".into()));
+    }
+    if unique_hashes.len() == 1 {
+        return copy_image_to_clipboard(app, suppress, unique_hashes[0].clone()).await;
+    }
+
+    let mut resolved: Vec<(String, PathBuf)> = Vec::with_capacity(unique_hashes.len());
+    for hash in unique_hashes {
+        if let Ok(path) = resolve_image_path(&app, &hash) {
+            #[cfg(windows)]
+            let path = crate::tools::clipboard::win_files::normalize_hdrop_path(&path);
+            resolved.push((hash, path));
+        }
+    }
+    if resolved.is_empty() {
+        return Err(ToolError::NotFound(
+            "aucun fichier image trouvé sur le disque".into(),
+        ));
+    }
+    if resolved.len() == 1 {
+        return copy_image_to_clipboard(app, suppress, resolved[0].0.clone()).await;
+    }
+    let paths: Vec<PathBuf> = resolved.into_iter().map(|(_, p)| p).collect();
+
+    #[cfg(windows)]
+    {
+        let suppress_arc = std::sync::Arc::clone(&suppress.0);
+        tauri::async_runtime::spawn_blocking(move || -> ToolResult<()> {
+            {
+                let mut guard = suppress_arc.lock().expect("suppress lock poisoned");
+                guard.hdrop_paths = Some(paths.clone());
+            }
+
+            let _io_guard = crate::tools::clipboard::clipboard_io_lock()
+                .lock()
+                .expect("clipboard io lock poisoned");
+
+            let mut last_err: Option<String> = None;
+            for attempt in 0..8 {
+                if attempt > 0 {
+                    std::thread::sleep(Duration::from_millis(35));
+                }
+                match crate::tools::clipboard::win_files::write_clipboard_image_files(&paths) {
+                    Ok(()) => return Ok(()),
+                    Err(e) => last_err = Some(e),
+                }
+            }
+
+            suppress_arc.lock().expect("suppress lock poisoned").hdrop_paths = None;
+            Err(ToolError::Message(
+                last_err.unwrap_or_else(|| "échec copie multi-images".into()),
+            ))
+        })
+        .await
+        .map_err(|e| ToolError::Message(format!("join error: {e}")))?
+    }
+
+    #[cfg(not(windows))]
+    {
+        copy_image_to_clipboard(app, suppress, unique_hashes[0].clone()).await
+    }
+}
+
 // ──── External Image Import (Drag & Drop from Browser / Explorer) ────
 
 const MAX_IMPORT_IMAGE_BYTES: u64 = 25 * 1024 * 1024; // 25 MB safety cap

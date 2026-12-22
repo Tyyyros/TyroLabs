@@ -9,10 +9,11 @@
 
 #![cfg(windows)]
 
+use std::os::windows::ffi::OsStrExt;
 use std::path::PathBuf;
 
-use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
+use windows::core::{w, BOOL, PCWSTR};
+use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, POINT};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
     RegisterClipboardFormatW, SetClipboardData,
@@ -21,7 +22,7 @@ use windows::Win32::System::Memory::{
     GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
 };
 use windows::Win32::System::Ole::CF_HDROP;
-use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
+use windows::Win32::UI::Shell::{DragQueryFileW, DROPFILES, HDROP};
 
 const IMAGE_EXTS: &[&str] = &[
     "png", "jpg", "jpeg", "jfif", "gif", "webp", "bmp", "tif", "tiff",
@@ -209,6 +210,106 @@ pub fn write_clipboard_png_fallback(png_bytes: &[u8]) -> Result<(), String> {
             let _ = GlobalFree(Some(hmem));
             let _ = CloseClipboard();
             return Err(format!("SetClipboardData: {e}"));
+        }
+
+        let _ = CloseClipboard();
+    }
+    Ok(())
+}
+
+/// Normalise un chemin Windows pour CF_HDROP (retire le préfixe étendu `\\?\` si présent).
+pub fn normalize_hdrop_path(path: &std::path::Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+        PathBuf::from(stripped)
+    } else {
+        path.to_path_buf()
+    }
+}
+
+/// Écrit une liste de fichiers image dans le presse-papiers Windows au format
+/// natif `CF_HDROP` (+ `Preferred DropEffect = DROPEFFECT_COPY`), identique à
+/// un Ctrl+C de plusieurs fichiers dans l'Explorateur Windows.
+pub fn write_clipboard_image_files(paths: &[PathBuf]) -> Result<(), String> {
+    if paths.is_empty() {
+        return Err("empty file list".into());
+    }
+
+    // Construit le buffer UTF-16LE : chaque chemin terminé par \0 + \0 final.
+    let mut wide_list: Vec<u16> = Vec::new();
+    for p in paths {
+        let normalized = normalize_hdrop_path(p);
+        wide_list.extend(normalized.as_os_str().encode_wide());
+        wide_list.push(0);
+    }
+    wide_list.push(0);
+
+    let header = DROPFILES {
+        pFiles: std::mem::size_of::<DROPFILES>() as u32,
+        pt: POINT { x: 0, y: 0 },
+        fNC: BOOL(0),
+        fWide: BOOL(1),
+    };
+    let header_size = std::mem::size_of::<DROPFILES>();
+    let list_bytes_len = wide_list.len() * std::mem::size_of::<u16>();
+    let total_size = header_size + list_bytes_len;
+
+    unsafe {
+        OpenClipboard(Some(HWND::default())).map_err(|e| format!("OpenClipboard: {e}"))?;
+        if let Err(e) = EmptyClipboard() {
+            let _ = CloseClipboard();
+            return Err(format!("EmptyClipboard: {e}"));
+        }
+
+        let hmem = match GlobalAlloc(GMEM_MOVEABLE, total_size) {
+            Ok(h) => h,
+            Err(e) => {
+                let _ = CloseClipboard();
+                return Err(format!("GlobalAlloc(CF_HDROP): {e}"));
+            }
+        };
+
+        let ptr = GlobalLock(hmem) as *mut u8;
+        if ptr.is_null() {
+            let _ = GlobalFree(Some(hmem));
+            let _ = CloseClipboard();
+            return Err("GlobalLock(CF_HDROP) returned null".into());
+        }
+
+        std::ptr::copy_nonoverlapping(
+            &header as *const DROPFILES as *const u8,
+            ptr,
+            header_size,
+        );
+        std::ptr::copy_nonoverlapping(
+            wide_list.as_ptr() as *const u8,
+            ptr.add(header_size),
+            list_bytes_len,
+        );
+        let _ = GlobalUnlock(hmem);
+
+        if let Err(e) = SetClipboardData(CF_HDROP.0 as u32, Some(HANDLE(hmem.0))) {
+            let _ = GlobalFree(Some(hmem));
+            let _ = CloseClipboard();
+            return Err(format!("SetClipboardData(CF_HDROP): {e}"));
+        }
+
+        // Indique explicitement DROPEFFECT_COPY (1) pour l'Explorateur et les apps tierces.
+        let drop_effect_fmt = RegisterClipboardFormatW(w!("Preferred DropEffect"));
+        if drop_effect_fmt != 0 {
+            if let Ok(heff) = GlobalAlloc(GMEM_MOVEABLE, 4) {
+                let eptr = GlobalLock(heff) as *mut u8;
+                if !eptr.is_null() {
+                    let copy_effect = 1u32.to_le_bytes();
+                    std::ptr::copy_nonoverlapping(copy_effect.as_ptr(), eptr, 4);
+                    let _ = GlobalUnlock(heff);
+                    if SetClipboardData(drop_effect_fmt, Some(HANDLE(heff.0))).is_err() {
+                        let _ = GlobalFree(Some(heff));
+                    }
+                } else {
+                    let _ = GlobalFree(Some(heff));
+                }
+            }
         }
 
         let _ = CloseClipboard();

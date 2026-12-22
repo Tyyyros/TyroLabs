@@ -385,8 +385,12 @@ function AppShell({
       copyMergedClips(selectedImages, "image")
         .then((copied) => {
           if (copied) {
-            triggerCopyToFlask(origin, "image");
-            fire(t("toast.merge.first_image"));
+            selectedImages.slice(0, 5).forEach((img, idx) => {
+              window.setTimeout(() => {
+                triggerCopyToFlask(getClipOrigin(img.id) ?? origin, "image");
+              }, idx * 70);
+            });
+            fire(t("toast.images_copied", { n: selectedImages.length }));
           }
         })
         .catch((error) => {
@@ -536,6 +540,28 @@ function AppShell({
     return {
       copy: () => {
         setCtx(null);
+        if (type === "image" && selection.has(item.id)) {
+          const selectedImgs = filteredImages.filter((c) => selection.has(c.id));
+          if (selectedImgs.length > 1) {
+            const origin = ctxOrigin ?? getClipOrigin(item.id);
+            copyMergedClips(selectedImgs, "image")
+              .then((copied) => {
+                if (copied) {
+                  selectedImgs.slice(0, 5).forEach((img, idx) => {
+                    window.setTimeout(() => {
+                      triggerCopyToFlask(getClipOrigin(img.id) ?? origin, "image");
+                    }, idx * 70);
+                  });
+                  fire(t("toast.images_copied", { n: selectedImgs.length }));
+                }
+              })
+              .catch((error) => {
+                console.error("[copy_images] failed:", error);
+                fire(t("toast.copy.failed"));
+              });
+            return;
+          }
+        }
         handleDoubleClick(item.id, type, ctxOrigin);
       },
       pin: () => {
@@ -859,6 +885,11 @@ function AppShell({
             y={ctx.y}
             item={ctx.item}
             itemType={ctx.itemType}
+            selectedCount={
+              ctx.itemType === "image" && selection.has(ctx.item.id)
+                ? filteredImages.filter((c) => selection.has(c.id)).length
+                : 1
+            }
             handlers={getHandlers(ctx.item, ctx.itemType, { x: ctx.x, y: ctx.y })}
           />
         )}

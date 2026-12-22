@@ -65,6 +65,7 @@ pub fn run() {
             clipboard::add_manual_clip,
             clipboard::get_image_path,
             clipboard::copy_image_to_clipboard,
+            clipboard::copy_images_to_clipboard,
             clipboard::import_image_from_bytes,
             clipboard::import_image_from_url,
             clipboard::import_image_from_paths,

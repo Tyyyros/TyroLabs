@@ -216,7 +216,7 @@ ordre de priorité : (1) CF_DIB / CF_DIBV5 via `arboard::get_image()`,
 `image/gif`, `GIF`, `image/webp`, `image/bmp`, `image/tiff`) lus via
 `RegisterClipboardFormatW` + `GlobalLock`, (3) CF_HDROP (Ctrl+C sur
 fichier image dans l'Explorateur). Les bytes encodés sont décodés via
-`image::load_from_memory` (auto-détection par magic bytes). La copie d'image (`copy_image_to_clipboard`) tourne en `async` (`spawn_blocking`), partage un verrou `clipboard_io_lock()` avec le watcher, retente avec `arboard`, puis retombe sur un fallback Win32 `PNG`.
+`image::load_from_memory` (auto-détection par magic bytes). La copie d'image (`copy_image_to_clipboard`) tourne en `async` (`spawn_blocking`), partage un verrou `clipboard_io_lock()` avec le watcher, retente avec `arboard`, puis retombe sur un fallback Win32 `PNG`. La multi-sélection d'images (`Ctrl+Clic` / `Shift+Clic` puis `Ctrl+C` ou clic droit *« Copier N images »*) passe par `copy_images_to_clipboard` qui écrit un `CF_HDROP` + `Preferred DropEffect` natif Windows (avec suppression `SuppressNext::hdrop_paths` côté watcher).
 
 Le **glisser-déposer d'images externes** (`useExternalImageDrop.ts`, `dragDropEnabled: false` sur `main` dans `tauri.conf.json`) permet de déposer une image depuis un navigateur (dont Google Images : extraction prioritaire `imgurl=` haute résolution + fallback `data:image/...` via `import_image_from_url` / `import_image_from_bytes`) ou un fichier local directement dans l'onglet Images (ou la collection image active). Les drops dans `.tyrolabs-rte-content` restent délégués à TipTap `ImagePaste`.
 

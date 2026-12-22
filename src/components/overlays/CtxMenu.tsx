@@ -21,6 +21,7 @@ interface Props {
   y: number;
   item: AnyClip;
   itemType: ItemType;
+  selectedCount?: number;
   handlers: CtxHandlers;
 }
 
@@ -31,7 +32,7 @@ interface RowDef {
   danger?: boolean;
 }
 
-export function CtxMenu({ x, y, item, itemType, handlers }: Props) {
+export function CtxMenu({ x, y, item, itemType, selectedCount = 1, handlers }: Props) {
   const theme = useTheme();
   const { t } = useI18n();
   const menuW = 228;
@@ -77,8 +78,10 @@ export function CtxMenu({ x, y, item, itemType, handlers }: Props) {
       { label: t("ctx.delete"), icon: <Ic.Trash width={16} height={16} strokeWidth={2} />, action: handlers.delete, danger: true },
     ];
   } else if (itemType === "image") {
+    const copyLabel =
+      selectedCount > 1 ? t("ctx.copyImages", { n: selectedCount }) : t("ctx.copyImage");
     rows = [
-      { label: t("ctx.copyImage"), icon: <Ic.Copy width={16} height={16} strokeWidth={2} />, action: handlers.copy },
+      { label: copyLabel, icon: <Ic.Copy width={16} height={16} strokeWidth={2} />, action: handlers.copy },
       { label: t("ctx.openInPaint"), icon: <Ic.Paint width={16} height={16} strokeWidth={2} />, action: handlers.open ?? (() => {}) },
       { label: t("ctx.rename"), icon: <Ic.Edit width={16} height={16} strokeWidth={2} />, action: handlers.edit },
       { label: pinLabel, icon: pinIcon, action: handlers.pin },

@@ -237,9 +237,14 @@ TyroLabs/
   re-encoding to PNG is done via the `image` crate; `image::load_from_memory`
   detects the actual format by magic bytes.
 - Images are stored under the app data directory and served through Tauri's
-  `asset://` protocol. Copying an image back to the OS clipboard runs
+  `asset://` protocol. Copying a single image back to the OS clipboard runs
   asynchronously (`spawn_blocking`) coordinated with the watcher via
-  `clipboard_io_lock()`, with retries and a Win32 `PNG` clipboard fallback.
+  `clipboard_io_lock()`, with retries and a Win32 `PNG` clipboard fallback;
+  selecting multiple images (`Ctrl+Click` / `Shift+Click`) and pressing
+  `Ctrl+C` or right-click *"Copy N images"* copies all selected `.png` files
+  at once via native Windows `CF_HDROP` + `Preferred DropEffect`
+  (`copy_images_to_clipboard`), with `SuppressNext::hdrop_paths` preventing
+  watcher re-capture.
 - **External image drag & drop** (`src/hooks/useExternalImageDrop.ts`,
   `dragDropEnabled: false` on `main` in `tauri.conf.json` so WebView2 handles
   both browser and file drops): users can drag images from web browsers

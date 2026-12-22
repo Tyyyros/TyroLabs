@@ -146,6 +146,8 @@ pub fn start_clipboard_watcher(
         };
 
         let mut last_image_hash = String::new();
+        #[cfg(windows)]
+        let mut last_hdrop_paths: Vec<std::path::PathBuf> = Vec::new();
 
         loop {
             thread::sleep(Duration::from_millis(800));
@@ -199,28 +201,44 @@ pub fn start_clipboard_watcher(
             }
 
             // 3) Liste de fichiers (CF_HDROP) — utilisateur copie une image
-            //    depuis l'Explorateur Windows. On lit le 1er fichier image
-            //    de la liste, on le décode en RGBA, puis même flow.
+            //    depuis l'Explorateur Windows (ou multi-copie depuis TyroLabs).
             #[cfg(windows)]
             {
-                if let Some(file) = get_clipboard_image_files().into_iter().next() {
-                    if let Ok(file_bytes) = std::fs::read(&file) {
-                        if let Ok(dyn_img) = image::load_from_memory(&file_bytes) {
-                            let rgba = dyn_img.to_rgba8();
-                            let w = rgba.width();
-                            let h = rgba.height();
-                            if process_image_clip(
-                                &app,
-                                &suppress,
-                                &mut last_image_hash,
-                                rgba.as_raw(),
-                                w,
-                                h,
-                            ) {
+                let hdrop_files = get_clipboard_image_files();
+                if hdrop_files.is_empty() {
+                    last_hdrop_paths.clear();
+                } else {
+                    if hdrop_files == last_hdrop_paths {
+                        continue;
+                    }
+                    {
+                        let mut sup = suppress.lock().expect("suppress lock poisoned");
+                        if sup.hdrop_paths.as_deref() == Some(hdrop_files.as_slice()) {
+                            sup.hdrop_paths = None;
+                            last_hdrop_paths = hdrop_files;
+                            continue;
+                        }
+                    }
+                    last_hdrop_paths = hdrop_files.clone();
+                    if let Some(file) = hdrop_files.into_iter().next() {
+                        if let Ok(file_bytes) = std::fs::read(&file) {
+                            if let Ok(dyn_img) = image::load_from_memory(&file_bytes) {
+                                let rgba = dyn_img.to_rgba8();
+                                let w = rgba.width();
+                                let h = rgba.height();
+                                if process_image_clip(
+                                    &app,
+                                    &suppress,
+                                    &mut last_image_hash,
+                                    rgba.as_raw(),
+                                    w,
+                                    h,
+                                ) {
+                                    continue;
+                                }
+                                // Doublon : on ne re-tente pas le texte non plus.
                                 continue;
                             }
-                            // Doublon : on ne re-tente pas le texte non plus.
-                            continue;
                         }
                     }
                 }

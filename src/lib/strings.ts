@@ -123,6 +123,7 @@ export const STRINGS = {
     // Context menu
     "ctx.copy": "Copier",
     "ctx.copyImage": "Copier l'image",
+    "ctx.copyImages": "Copier {n} images",
     "ctx.copyPlain": "Copier texte brut",
     "ctx.translate": "Traduire",
     "ctx.pin": "Épingler",
@@ -283,6 +284,7 @@ export const STRINGS = {
     // Toasts génériques
     "toast.copied": "Copié ✓",
     "toast.image_copied": "Image copiée ✓",
+    "toast.images_copied": "{n} images copiées ✓",
     "toast.deleted": "Élément supprimé ✓",
     "toast.deleted.batch": "{n} élément{s} supprimé{s} ✓",
     "toast.copy.failed": "Erreur lors de la copie",
@@ -439,6 +441,7 @@ export const STRINGS = {
     // Context menu
     "ctx.copy": "Copy",
     "ctx.copyImage": "Copy image",
+    "ctx.copyImages": "Copy {n} images",
     "ctx.copyPlain": "Copy plain text",
     "ctx.translate": "Translate",
     "ctx.pin": "Pin",
@@ -599,6 +602,7 @@ export const STRINGS = {
     // Generic toasts
     "toast.copied": "Copied ✓",
     "toast.image_copied": "Image copied ✓",
+    "toast.images_copied": "{n} images copied ✓",
     "toast.deleted": "Item deleted ✓",
     "toast.deleted.batch": "{n} item{s} deleted ✓",
     "toast.copy.failed": "Copy failed",

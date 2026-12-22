@@ -141,7 +141,15 @@ export function useClipboardStore() {
     if (items.length === 0) return false;
 
     if (itemType === "image") {
-      await copyClip(items[0]);
+      const imageItems = items.filter(isImageClip);
+      if (imageItems.length === 0) return false;
+      if (imageItems.length === 1) {
+        await copyClip(imageItems[0]);
+      } else {
+        await invoke("copy_images_to_clipboard", {
+          hashes: imageItems.map((img) => img.hash),
+        });
+      }
       return true;
     }
 

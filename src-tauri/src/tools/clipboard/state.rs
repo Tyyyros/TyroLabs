@@ -1,4 +1,5 @@
 use crate::models::{Clip, ClipboardSettings, Collection};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 /// Permet au frontend d'indiquer au watcher d'ignorer
@@ -7,6 +8,7 @@ use std::sync::{Arc, Mutex};
 pub struct SuppressNext {
     pub text: Option<String>,
     pub image_hash: Option<String>,
+    pub hdrop_paths: Option<Vec<PathBuf>>,
 }
 
 pub struct SuppressState(pub Arc<Mutex<SuppressNext>>);
