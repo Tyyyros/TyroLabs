@@ -99,9 +99,8 @@ export function AnimatedLogo() {
           alignItems: "baseline",
           fontFamily: theme.fontUI,
           fontSize: 13.5,
-          letterSpacing: hover ? "0.08em" : "0.055em",
+          letterSpacing: "0.06em",
           lineHeight: 1,
-          transition: "letter-spacing 0.28s cubic-bezier(0.22, 1, 0.36, 1)",
         }}
       >
         <span style={{ fontWeight: 700, color: C.t1 }}>TYRO</span>
@@ -109,8 +108,9 @@ export function AnimatedLogo() {
           style={{
             fontWeight: 500,
             color: theme.accent,
-            opacity: hover ? 1 : 0.88,
-            transition: "opacity 0.2s ease",
+            opacity: hover ? 1 : 0.86,
+            textShadow: hover ? `0 0 12px ${hexToRgba(theme.accent, isLight ? 0.25 : 0.4)}` : "none",
+            transition: "opacity 0.2s ease, text-shadow 0.24s ease",
           }}
         >
           LABS
