@@ -6,6 +6,7 @@ import { useI18n } from "../../../lib/i18n";
 import type { StringKey } from "../../../lib/strings";
 import { C, hexToRgba } from "../../../lib/colors";
 import { copyTextSilently } from "../../../lib/clipboard-store";
+import { getElementCenter, useFlask } from "../../../lib/flask-fx";
 import { Ic } from "../../icons";
 
 type Mode = "random" | "passphrase";
@@ -50,6 +51,7 @@ const STRENGTH_KEYS: StringKey[] = [
 export function PasswordPanel({ fire }: Props) {
   const theme = useTheme();
   const { t } = useI18n();
+  const { triggerCopyToFlask } = useFlask();
 
   const [mode, setMode] = useState<Mode>("random");
   const [random, setRandom] = useState<RandomOpts>({
@@ -112,9 +114,10 @@ export function PasswordPanel({ fire }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, random, passphrase]);
 
-  const copySecret = (secret: string) => {
+  const copySecret = (secret: string, sourceEl?: Element | null) => {
     copyTextSilently(secret)
       .then(() => {
+        triggerCopyToFlask(getElementCenter(sourceEl), "password");
         fire(t("password.copied"));
         if (clearTimerRef.current) {
           window.clearTimeout(clearTimerRef.current);
@@ -135,9 +138,9 @@ export function PasswordPanel({ fire }: Props) {
       });
   };
 
-  const copyValue = () => {
+  const copyValue = (e?: React.MouseEvent<HTMLButtonElement>) => {
     if (!result) return;
-    copySecret(result.value);
+    copySecret(result.value, e?.currentTarget);
   };
 
   return (
@@ -215,7 +218,7 @@ export function PasswordPanel({ fire }: Props) {
                   {item}
                 </span>
                 <button
-                  onClick={() => copySecret(item)}
+                  onClick={(e) => copySecret(item, e.currentTarget)}
                   title={t("password.copy")}
                   style={{
                     background: "transparent",
@@ -281,7 +284,7 @@ function Output({
 }: {
   result: PasswordResult | null;
   running: boolean;
-  onCopy: () => void;
+  onCopy: (e: React.MouseEvent<HTMLButtonElement>) => void;
   onRegen: () => void;
 }) {
   const theme = useTheme();

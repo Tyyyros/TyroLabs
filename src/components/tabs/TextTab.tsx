@@ -16,7 +16,7 @@ interface CtxArgs {
 interface Props {
   clips: TextClip[];
   onCtx: (a: CtxArgs) => void;
-  onDoubleClick: (id: number, type: ItemType) => void;
+  onDoubleClick: (id: number, type: ItemType, origin?: { x: number; y: number }) => void;
   selection: Set<number>;
   onSelect: (id: number, e: React.MouseEvent, list: TextClip[]) => void;
 }
@@ -64,7 +64,7 @@ export function TextTab({ clips, onCtx, onDoubleClick, selection, onSelect }: Pr
 interface RowProps {
   clip: TextClip;
   onCtx: (a: CtxArgs) => void;
-  onDoubleClick: (id: number, type: ItemType) => void;
+  onDoubleClick: (id: number, type: ItemType, origin?: { x: number; y: number }) => void;
   theme: Theme;
   selected: boolean;
   onSelect: (id: number, e: React.MouseEvent) => void;
@@ -111,6 +111,7 @@ export function TextRow({ clip, onCtx, onDoubleClick, theme, selected, onSelect,
     <div
       ref={setNodeRef}
       data-keep-selection
+      data-clip-id={clip.id}
       onMouseEnter={() => setHov(true)}
       onMouseLeave={() => setHov(false)}
       onContextMenu={(e) => {
@@ -118,7 +119,7 @@ export function TextRow({ clip, onCtx, onDoubleClick, theme, selected, onSelect,
         onCtx({ e, item: clip, itemType: "text" });
       }}
       onClick={(e) => onSelect(clip.id, e)}
-      onDoubleClick={() => onDoubleClick(clip.id, "text")}
+      onDoubleClick={(e) => onDoubleClick(clip.id, "text", { x: e.clientX, y: e.clientY })}
       style={style}
       {...attributes}
       {...listeners}

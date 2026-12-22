@@ -1,34 +1,74 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useTheme } from "../../lib/theme";
+import { useFlask } from "../../lib/flask-fx";
 import { C, hexToRgba } from "../../lib/colors";
 
 /**
- * Logo TyroLabs — fiole Erlenmeyer de labo dans un badge verre + wordmark typographique.
- * - Au survol : la fiole pivote pour se vider (avec gouttes) et reste inclinée à vide
- *   tant que la souris reste dessus.
- * - Au retrait de la souris : la fiole se redresse puis se reremplit tranquillement.
+ * Logo TyroLabs — fiole Erlenmeyer interactive dans un badge verre + wordmark typographique.
+ * - Se remplit progressivement à chaque copie effectuée dans l'application (avec particule
+ *   volante depuis l'élément copié jusqu'au goulot + bulles de mélange à l'impact).
+ * - Au survol : la fiole pivote pour vider son contenu et reste renversée tant que la souris
+ *   reste dessus ; au retrait, elle se redresse à vide, prête pour les prochaines copies.
  */
 export function AnimatedLogo() {
   const theme = useTheme();
+  const { fillLevel, mixPulse, pourFlask } = useFlask();
   const [hover, setHover] = useState(false);
   const [pourKey, setPourKey] = useState(0);
-  const [refillKey, setRefillKey] = useState(0);
+  const [hadLiquidOnHover, setHadLiquidOnHover] = useState(false);
+  const [justMixed, setJustMixed] = useState(false);
+  const drainTimerRef = useRef<number | null>(null);
+  const mixTimerRef = useRef<number | null>(null);
+
   const rawId = useId().replace(/:/g, "");
   const clipId = `tyro-flask-clip-${rawId}`;
   const gradId = `tyro-flask-grad-${rawId}`;
   const isLight = Boolean(theme.light);
+  const secondary = theme.accentSecondary ?? theme.accent;
+
+  // Bref éclat visuel + bulles de mélange lorsqu'un élément copié plonge dans la fiole.
+  useEffect(() => {
+    if (mixPulse === 0) return;
+    setJustMixed(true);
+    if (mixTimerRef.current) window.clearTimeout(mixTimerRef.current);
+    mixTimerRef.current = window.setTimeout(() => {
+      setJustMixed(false);
+      mixTimerRef.current = null;
+    }, 650);
+  }, [mixPulse]);
+
+  useEffect(() => {
+    return () => {
+      if (drainTimerRef.current) window.clearTimeout(drainTimerRef.current);
+      if (mixTimerRef.current) window.clearTimeout(mixTimerRef.current);
+    };
+  }, []);
 
   const handleEnter = () => {
+    const hasLiquid = fillLevel > 0.04;
+    setHadLiquidOnHover(hasLiquid);
     setHover(true);
-    setPourKey((k) => k + 1);
+    if (hasLiquid) {
+      setPourKey((k) => k + 1);
+      if (drainTimerRef.current) window.clearTimeout(drainTimerRef.current);
+      drainTimerRef.current = window.setTimeout(() => {
+        pourFlask();
+        drainTimerRef.current = null;
+      }, 120);
+    }
   };
 
   const handleLeave = () => {
     setHover(false);
-    setRefillKey((k) => k + 1);
+    if (drainTimerRef.current) {
+      window.clearTimeout(drainTimerRef.current);
+      drainTimerRef.current = null;
+    }
   };
 
-  const secondary = theme.accentSecondary ?? theme.accent;
+  // Mapping précis du niveau [0..1] vers le translateY du liquide dans le clipPath :
+  // 0 → 10.6px (vide sous le fond), 1 → -2.6px (rempli jusqu'au col).
+  const liquidY = hover ? 10.6 : 10.6 - fillLevel * 13.2;
 
   return (
     <div
@@ -46,8 +86,9 @@ export function AnimatedLogo() {
         flexShrink: 0,
       }}
     >
-      {/* Lab glass badge housing the interactive Erlenmeyer flask */}
+      {/* Lab glass badge — cible de l'animation des éléments copiés */}
       <div
+        data-tyro-flask-target="1"
         className="tyro-logo-badge"
         style={{
           width: 28,
@@ -57,21 +98,27 @@ export function AnimatedLogo() {
           display: "flex",
           alignItems: "center",
           justifyContent: "center",
-          background: hover
-            ? `linear-gradient(135deg, ${hexToRgba(theme.accent, isLight ? 0.18 : 0.22)} 0%, ${hexToRgba(secondary, isLight ? 0.08 : 0.1)} 100%)`
-            : `linear-gradient(135deg, ${hexToRgba(theme.accent, isLight ? 0.12 : 0.14)} 0%, ${hexToRgba(theme.accent, 0.03)} 100%)`,
-          border: `1px solid ${hover ? hexToRgba(theme.accent, 0.65) : hexToRgba(theme.accent, isLight ? 0.28 : 0.26)}`,
-          boxShadow: hover
-            ? `0 0 14px ${hexToRgba(theme.accent, isLight ? 0.22 : 0.3)}, inset 0 1px 0 rgba(255,255,255,${isLight ? 0.75 : 0.16})`
-            : `inset 0 1px 0 rgba(255,255,255,${isLight ? 0.6 : 0.08})`,
-          transition: "border-color 0.24s ease, box-shadow 0.28s ease, background 0.24s ease",
+          background:
+            hover || justMixed
+              ? `linear-gradient(135deg, ${hexToRgba(theme.accent, isLight ? 0.2 : 0.24)} 0%, ${hexToRgba(secondary, isLight ? 0.09 : 0.12)} 100%)`
+              : `linear-gradient(135deg, ${hexToRgba(theme.accent, isLight ? 0.12 : 0.14)} 0%, ${hexToRgba(theme.accent, 0.03)} 100%)`,
+          border: `1px solid ${
+            hover || justMixed
+              ? hexToRgba(theme.accent, 0.72)
+              : hexToRgba(theme.accent, isLight ? 0.28 : 0.26)
+          }`,
+          boxShadow:
+            hover || justMixed
+              ? `0 0 15px ${hexToRgba(theme.accent, isLight ? 0.25 : 0.36)}, inset 0 1px 0 rgba(255,255,255,${isLight ? 0.75 : 0.18})`
+              : `inset 0 1px 0 rgba(255,255,255,${isLight ? 0.6 : 0.08})`,
+          transition: "border-color 0.22s ease, box-shadow 0.26s ease, background 0.22s ease",
+          animation: justMixed ? "tyro-flask-mix-pop 0.36s cubic-bezier(0.22, 1, 0.36, 1)" : "none",
           overflow: "hidden",
           flexShrink: 0,
         }}
       >
         <svg width="22" height="22" viewBox="0 0 28 28" fill="none" style={{ overflow: "visible" }}>
           <defs>
-            {/* Interior clip of the Erlenmeyer flask */}
             <clipPath id={clipId}>
               <path d="M11.6 10.6 L16.4 10.6 L21.1 20.6 Q21.9 22.4 19.9 22.4 L8.1 22.4 Q6.1 22.4 6.9 20.6 Z" />
             </clipPath>
@@ -81,8 +128,8 @@ export function AnimatedLogo() {
             </linearGradient>
           </defs>
 
-          {/* One-shot pouring droplets when tilting down */}
-          {hover && (
+          {/* Gouttes qui tombent quand on renverse une fiole non vide */}
+          {hover && hadLiquidOnHover && (
             <g key={`pour-${pourKey}`}>
               <circle
                 cx="22.6"
@@ -107,7 +154,7 @@ export function AnimatedLogo() {
             </g>
           )}
 
-          {/* Tilting Erlenmeyer flask — stays tilted while hovered, returns upright on leave */}
+          {/* Fiole Erlenmeyer : reste renversée tant que la souris est dessus */}
           <g
             style={{
               transformOrigin: "14px 15px",
@@ -117,71 +164,70 @@ export function AnimatedLogo() {
                 : "transform 0.48s cubic-bezier(0.22, 1, 0.36, 1)",
             }}
           >
-            {/* Clipped liquid & bubbles */}
+            {/* Liquide et bulles clippés à l'intérieur du verre */}
             <g clipPath={`url(#${clipId})`}>
               <g
                 style={{
-                  transform: hover ? "translateY(10.5px)" : "translateY(0px)",
+                  transform: `translateY(${liquidY.toFixed(2)}px)`,
                   transition: hover
-                    ? "transform 0.52s ease-in 0.1s"
-                    : "transform 1.15s cubic-bezier(0.25, 0.85, 0.35, 1) 0.32s",
+                    ? "transform 0.5s ease-in 0.08s"
+                    : "transform 0.55s cubic-bezier(0.22, 1, 0.36, 1)",
                 }}
               >
-                {/* Main liquid body */}
                 <path
-                  d="M4 15.1 Q10 14.2 14 15.1 T24 15.1 L24 25 L4 25 Z"
+                  d="M4 13.8 Q10 12.9 14 13.8 T24 13.8 L24 26 L4 26 Z"
                   fill={`url(#${gradId})`}
                   opacity={isLight ? 0.88 : 0.92}
                 />
-                {/* Soft meniscus highlight */}
                 <path
-                  d="M5 15.2 Q10 14.3 14 15.2 T23 15.2"
-                  stroke="rgba(255,255,255,0.45)"
+                  d="M5 13.9 Q10 13 14 13.9 T23 13.9"
+                  stroke="rgba(255,255,255,0.48)"
                   strokeWidth="0.9"
                   fill="none"
                 />
               </g>
 
-              {/* Gentle refill bubbles once mouse leaves, then calm idle bubble */}
-              {!hover && refillKey > 0 && (
-                <g key={`refill-${refillKey}`}>
+              {/* Bulles de mélange déclenchées à chaque copie reçue */}
+              {!hover && mixPulse > 0 && (
+                <g key={`mix-${mixPulse}`}>
                   <circle
                     cx="12.2"
-                    cy="19.8"
-                    r="1.05"
+                    cy="20.2"
+                    r="1.1"
                     fill="#FFFFFF"
                     style={{
                       opacity: 0,
-                      animation: "tyro-flask-bubble-a 0.95s ease-out 0.48s forwards",
+                      animation: "tyro-flask-bubble-a 0.75s ease-out forwards",
                     }}
                   />
                   <circle
-                    cx="16.1"
-                    cy="20.4"
+                    cx="16.0"
+                    cy="20.6"
                     r="0.85"
                     fill="#FFFFFF"
                     style={{
                       opacity: 0,
-                      animation: "tyro-flask-bubble-b 0.95s ease-out 0.72s forwards",
+                      animation: "tyro-flask-bubble-b 0.82s ease-out 0.1s forwards",
                     }}
                   />
                 </g>
               )}
 
-              {!hover && (
+              {/* Micro-bulle calme au repos uniquement s'il y a du liquide */}
+              {!hover && fillLevel > 0.15 && (
                 <circle
                   cx="15.3"
-                  cy="19.6"
-                  r="0.85"
+                  cy="20.2"
+                  r="0.8"
                   fill="#FFFFFF"
                   style={{
-                    animation: "tyro-flask-idle-bubble 3.8s ease-in-out 1.5s infinite",
+                    animation: "tyro-flask-idle-bubble 4s ease-in-out infinite",
                   }}
                 />
               )}
             </g>
 
-            {/* Crisp glass flask outline */}
+            {/* Contour en verre */}
             <path
               d="M11.2 5.4 V10.6 L6.3 20.8 Q5.3 22.9 7.8 22.9 H20.2 Q22.7 22.9 21.7 20.8 L16.8 10.6 V5.4"
               stroke={isLight ? "#1E293B" : "#F4F4F5"}
@@ -190,7 +236,7 @@ export function AnimatedLogo() {
               strokeLinejoin="round"
               opacity={isLight ? 0.85 : 0.92}
             />
-            {/* Rim of neck */}
+            {/* Col */}
             <line
               x1="9.8"
               y1="5.4"
@@ -201,7 +247,7 @@ export function AnimatedLogo() {
               strokeLinecap="round"
               opacity={isLight ? 0.85 : 0.92}
             />
-            {/* Delicate glass specular reflection on left wall */}
+            {/* Reflet spéculaire du verre */}
             <path
               d="M11.6 13.4 L8.9 19.2"
               stroke="#FFFFFF"
@@ -213,7 +259,7 @@ export function AnimatedLogo() {
         </svg>
       </div>
 
-      {/* Crisp wordmark — fixed width, hidden on < 580px */}
+      {/* Crisp wordmark — untouched, fixed width */}
       <div
         className="tyro-logo-wordmark"
         style={{
@@ -230,8 +276,11 @@ export function AnimatedLogo() {
           style={{
             fontWeight: 500,
             color: theme.accent,
-            opacity: hover ? 1 : 0.86,
-            textShadow: hover ? `0 0 12px ${hexToRgba(theme.accent, isLight ? 0.25 : 0.4)}` : "none",
+            opacity: hover || justMixed ? 1 : 0.86,
+            textShadow:
+              hover || justMixed
+                ? `0 0 12px ${hexToRgba(theme.accent, isLight ? 0.25 : 0.42)}`
+                : "none",
             transition: "opacity 0.2s ease, text-shadow 0.24s ease",
           }}
         >

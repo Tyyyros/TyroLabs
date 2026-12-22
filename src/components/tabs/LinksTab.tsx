@@ -17,7 +17,7 @@ interface CtxArgs {
 interface Props {
   links: TextClip[];
   onCtx: (a: CtxArgs) => void;
-  onDoubleClick: (id: number, type: ItemType) => void;
+  onDoubleClick: (id: number, type: ItemType, origin?: { x: number; y: number }) => void;
   selection: Set<number>;
   onSelect: (id: number, e: React.MouseEvent, list: TextClip[]) => void;
 }
@@ -85,7 +85,7 @@ function LinkRow({
   clip: TextClip;
   info: LinkInfo;
   onCtx: (a: CtxArgs) => void;
-  onDoubleClick: (id: number, type: ItemType) => void;
+  onDoubleClick: (id: number, type: ItemType, origin?: { x: number; y: number }) => void;
   selected: boolean;
   onSelect: (id: number, e: React.MouseEvent) => void;
   theme: Theme;
@@ -131,6 +131,7 @@ function LinkRow({
     <div
       ref={setNodeRef}
       data-keep-selection
+      data-clip-id={clip.id}
       onMouseEnter={() => setHov(true)}
       onMouseLeave={() => setHov(false)}
       onContextMenu={(e) => {
@@ -138,7 +139,7 @@ function LinkRow({
         onCtx({ e, item: clip, itemType: "link" });
       }}
       onClick={(e) => onSelect(clip.id, e)}
-      onDoubleClick={() => onDoubleClick(clip.id, "link")}
+      onDoubleClick={(e) => onDoubleClick(clip.id, "link", { x: e.clientX, y: e.clientY })}
       // L'URL complète est accessible en tooltip sur toute la ligne
       title={clip.text}
       style={style}

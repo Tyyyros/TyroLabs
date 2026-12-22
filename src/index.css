@@ -145,6 +145,18 @@ button {
   }
 }
 
+@keyframes tyro-flask-mix-pop {
+  0% {
+    transform: scale(1);
+  }
+  40% {
+    transform: scale(1.1);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
 /* ── Capture overlay transparent mode ────────────────────────────────── */
 
 html.capture-mode,

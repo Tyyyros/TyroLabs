@@ -16,7 +16,7 @@ interface CtxArgs {
 interface Props {
   images: ImageClip[];
   onCtx: (a: CtxArgs) => void;
-  onDoubleClick: (id: number, type: ItemType) => void;
+  onDoubleClick: (id: number, type: ItemType, origin?: { x: number; y: number }) => void;
   selection: Set<number>;
   onSelect: (id: number, e: React.MouseEvent, list: ImageClip[]) => void;
 }
@@ -95,7 +95,7 @@ function ImgRow({
   index: number;
   sortedImages: ImageClip[];
   onCtx: (a: CtxArgs) => void;
-  onDoubleClick: (id: number, type: ItemType) => void;
+  onDoubleClick: (id: number, type: ItemType, origin?: { x: number; y: number }) => void;
   selected: boolean;
   onSelect: (id: number, e: React.MouseEvent, list: ImageClip[]) => void;
   theme: Theme;
@@ -126,6 +126,7 @@ function ImgRow({
     <div
       ref={setNodeRef}
       data-keep-selection
+      data-clip-id={img.id}
       onMouseEnter={() => setHov(true)}
       onMouseLeave={() => setHov(false)}
       onContextMenu={(e) => {
@@ -133,7 +134,7 @@ function ImgRow({
         onCtx({ e, item: img, itemType: "image" });
       }}
       onClick={(e) => onSelect(img.id, e, sortedImages)}
-      onDoubleClick={() => onDoubleClick(img.id, "image")}
+      onDoubleClick={(e) => onDoubleClick(img.id, "image", { x: e.clientX, y: e.clientY })}
       style={style}
       {...attributes}
       {...listeners}

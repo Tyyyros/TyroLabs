@@ -32,6 +32,7 @@ import { useNotesStore } from "./hooks/useNotesStore";
 import { useToast } from "./hooks/useToast";
 import { hexToRgba, C } from "./lib/colors";
 import { useClipboardStore } from "./lib/clipboard-store";
+import { FlaskProvider, getElementCenter, useFlask, type CopyOrigin } from "./lib/flask-fx";
 import { ThemeProvider } from "./lib/theme";
 import { useI18n } from "./lib/i18n";
 import { THEMES } from "./themes";
@@ -74,23 +75,12 @@ interface AppProps {
   initialAlwaysOnTop?: boolean;
 }
 
-export default function App({
-  initialTheme = "command",
-  initialAmbientEffects = true,
-  initialAlwaysOnTop = true,
-}: AppProps) {
-  const [activeTab, setActiveTab] = useState<TabId>("text");
-  const [search, setSearch] = useState("");
-  const searchInputRef = useRef<HTMLInputElement | null>(null);
-  const [ctx, setCtx] = useState<{ x: number; y: number; item: AnyClip; itemType: ItemType } | null>(null);
-  const [themeName, setThemeName] = useState<ThemeId>(initialTheme);
-  const [ambientEffects, setAmbientEffects] = useState<boolean>(initialAmbientEffects);
-  const [alwaysOnTop, setAlwaysOnTop] = useState<boolean>(initialAlwaysOnTop);
+export default function App(props: AppProps) {
+  const [themeName, setThemeName] = useState<ThemeId>(props.initialTheme ?? "command");
 
-  // Sync if boot props arrive/change later.
-  useEffect(() => setThemeName(initialTheme), [initialTheme]);
-  useEffect(() => setAmbientEffects(initialAmbientEffects), [initialAmbientEffects]);
-  useEffect(() => setAlwaysOnTop(initialAlwaysOnTop), [initialAlwaysOnTop]);
+  useEffect(() => {
+    if (props.initialTheme) setThemeName(props.initialTheme);
+  }, [props.initialTheme]);
 
   const handleThemeChange = useCallback((next: ThemeId) => {
     setThemeName(next);
@@ -98,6 +88,43 @@ export default function App({
       console.error("[set_app_settings] theme failed:", error);
     });
   }, []);
+
+  const theme = THEMES[themeName];
+
+  return (
+    <ThemeProvider theme={theme}>
+      <FlaskProvider>
+        <AppShell
+          {...props}
+          themeName={themeName}
+          onThemeChange={handleThemeChange}
+        />
+      </FlaskProvider>
+    </ThemeProvider>
+  );
+}
+
+function AppShell({
+  initialAmbientEffects = true,
+  initialAlwaysOnTop = true,
+  themeName,
+  onThemeChange,
+}: AppProps & {
+  themeName: ThemeId;
+  onThemeChange: (next: ThemeId) => void;
+}) {
+  const [activeTab, setActiveTab] = useState<TabId>("text");
+  const [search, setSearch] = useState("");
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const [ctx, setCtx] = useState<{ x: number; y: number; item: AnyClip; itemType: ItemType } | null>(null);
+  const [ambientEffects, setAmbientEffects] = useState<boolean>(initialAmbientEffects);
+  const [alwaysOnTop, setAlwaysOnTop] = useState<boolean>(initialAlwaysOnTop);
+  const { triggerCopyToFlask } = useFlask();
+
+  useEffect(() => setAmbientEffects(initialAmbientEffects), [initialAmbientEffects]);
+  useEffect(() => setAlwaysOnTop(initialAlwaysOnTop), [initialAlwaysOnTop]);
+
+  const handleThemeChange = onThemeChange;
 
   const handleAmbientEffectsChange = useCallback((enabled: boolean) => {
     setAmbientEffects(enabled);
@@ -319,18 +346,26 @@ export default function App({
       });
   }, [activeTab, clearSelection, deleteClips, fire, selectedImageItems, selectedTextItems, t]);
 
+  const getClipOrigin = useCallback((id: number): CopyOrigin | null => {
+    return getElementCenter(document.querySelector(`[data-clip-id="${id}"]`));
+  }, []);
+
   const handleDoubleClick = useCallback(
-    (id: number, type: ItemType) => {
+    (id: number, type: ItemType, origin?: CopyOrigin) => {
+      const startPoint = origin ?? getClipOrigin(id);
       copyAndPromoteClip(id, type)
         .then((copied) => {
-          if (copied) fire(type === "image" ? t("toast.image_copied") : t("toast.copied"));
+          if (copied) {
+            triggerCopyToFlask(startPoint, type);
+            fire(type === "image" ? t("toast.image_copied") : t("toast.copied"));
+          }
         })
         .catch((error) => {
           console.error("[copy_clip] failed:", error);
           fire(t("toast.copy.failed"));
         });
     },
-    [copyAndPromoteClip, fire, t],
+    [copyAndPromoteClip, fire, getClipOrigin, t, triggerCopyToFlask],
   );
 
   const handleBatchCopy = useCallback(() => {
@@ -345,9 +380,13 @@ export default function App({
         handleDoubleClick(selectedImages[0].id, "image");
         return;
       }
+      const origin = getClipOrigin(selectedImages[0].id);
       copyMergedClips(selectedImages, "image")
         .then((copied) => {
-          if (copied) fire(t("toast.merge.first_image"));
+          if (copied) {
+            triggerCopyToFlask(origin, "image");
+            fire(t("toast.merge.first_image"));
+          }
         })
         .catch((error) => {
           console.error("[copy_image] failed:", error);
@@ -361,15 +400,19 @@ export default function App({
       handleDoubleClick(selectedText[0].id, textType);
       return;
     }
+    const origin = getClipOrigin(selectedText[0].id);
     copyMergedClips(selectedText, textType)
       .then((copied) => {
-        if (copied) fire(t("toast.merge.batch", { n: selectedText.length, s: selectedText.length > 1 ? "s" : "" }));
+        if (copied) {
+          triggerCopyToFlask(origin, textType);
+          fire(t("toast.merge.batch", { n: selectedText.length, s: selectedText.length > 1 ? "s" : "" }));
+        }
       })
       .catch((error) => {
         console.error("[copy_text] failed:", error);
         fire(t("toast.copy.failed"));
       });
-  }, [activeTab, copyMergedClips, fire, handleDoubleClick, selectedImageItems, selectedTextItems, t]);
+  }, [activeTab, copyMergedClips, fire, getClipOrigin, handleDoubleClick, selectedImageItems, selectedTextItems, t, triggerCopyToFlask]);
 
   const handleSelectAll = useCallback(() => {
     const list = activeClipList();
@@ -487,12 +530,12 @@ export default function App({
     setCtx({ x: e.clientX, y: e.clientY, item, itemType });
   };
 
-  const getHandlers = (item: AnyClip, type: ItemType): CtxHandlers => {
+  const getHandlers = (item: AnyClip, type: ItemType, ctxOrigin?: CopyOrigin): CtxHandlers => {
     const isTextual = type === "text" || type === "link";
     return {
       copy: () => {
         setCtx(null);
-        handleDoubleClick(item.id, type);
+        handleDoubleClick(item.id, type, ctxOrigin);
       },
       pin: () => {
         setCtx(null);
@@ -514,8 +557,12 @@ export default function App({
       copyPlain: isTextual
         ? () => {
             setCtx(null);
+            const origin = ctxOrigin ?? getClipOrigin(item.id);
             copyPlainText((item as TextClip).text)
-              .then(() => fire(t("toast.plain.success")))
+              .then(() => {
+                triggerCopyToFlask(origin, type);
+                fire(t("toast.plain.success"));
+              })
               .catch((error) => {
                 console.error("[copy_plain] failed:", error);
                 fire(t("toast.copy.failed"));
@@ -578,7 +625,6 @@ export default function App({
   });
 
   return (
-    <ThemeProvider theme={theme}>
       <div
         style={{
           width: "100vw",
@@ -793,7 +839,7 @@ export default function App({
             y={ctx.y}
             item={ctx.item}
             itemType={ctx.itemType}
-            handlers={getHandlers(ctx.item, ctx.itemType)}
+            handlers={getHandlers(ctx.item, ctx.itemType, { x: ctx.x, y: ctx.y })}
           />
         )}
         {sysOpen && <SysDrawer onClose={() => setSysOpen(false)} />}
@@ -840,6 +886,5 @@ export default function App({
         `}</style>
         {toast && <Toast msg={toast} />}
       </div>
-    </ThemeProvider>
   );
 }

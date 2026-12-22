@@ -4,6 +4,7 @@ import { useTheme } from "../../lib/theme";
 import { useI18n } from "../../lib/i18n";
 import { C, hexToRgba } from "../../lib/colors";
 import { copyTextSilently } from "../../lib/clipboard-store";
+import { getElementCenter, useFlask } from "../../lib/flask-fx";
 import type { TranslationResult } from "../../types";
 import { Ic } from "../icons";
 
@@ -27,6 +28,7 @@ interface Props {
 export function TranslationTab({ pendingText, onPendingConsumed }: Props) {
   const theme = useTheme();
   const { t, lang } = useI18n();
+  const { triggerCopyToFlask } = useFlask();
 
   const [sourceText, setSourceText] = useState("");
   const [targetText, setTargetText] = useState("");
@@ -83,16 +85,21 @@ export function TranslationTab({ pendingText, onPendingConsumed }: Props) {
     void runTranslate(pendingText, "auto", targetLang);
   }, [pendingText, onPendingConsumed, runTranslate, targetLang]);
 
-  const handleCopy = useCallback(async () => {
-    if (!targetText) return;
-    try {
-      await copyTextSilently(targetText);
-      setCopyFeedback(true);
-      window.setTimeout(() => setCopyFeedback(false), 1800);
-    } catch (err) {
-      console.error("Failed to copy:", err);
-    }
-  }, [targetText]);
+  const handleCopy = useCallback(
+    async (e: React.MouseEvent<HTMLButtonElement>) => {
+      if (!targetText) return;
+      const origin = getElementCenter(e.currentTarget);
+      try {
+        await copyTextSilently(targetText);
+        triggerCopyToFlask(origin, "translation");
+        setCopyFeedback(true);
+        window.setTimeout(() => setCopyFeedback(false), 1800);
+      } catch (err) {
+        console.error("Failed to copy:", err);
+      }
+    },
+    [targetText, triggerCopyToFlask],
+  );
 
   const effectiveSource = sourceLang === "auto" ? detectedLang : sourceLang;
   const canSwap = Boolean(effectiveSource && effectiveSource !== targetLang);
