@@ -94,10 +94,7 @@ export function useClipboardStore() {
       if (cancelled) return;
       const payload = event.payload;
       if (isImageClip(payload)) {
-        setImageClips((prev) => {
-          if (prev.some((clip) => clip.id === payload.id)) return prev;
-          return [payload, ...prev];
-        });
+        setImageClips((prev) => [payload, ...prev.filter((clip) => clip.id !== payload.id)]);
         return;
       }
 

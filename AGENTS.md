@@ -66,6 +66,7 @@ TyroLabs/
 |   |   +-- useClipboardSelection.ts
 |   |   +-- useClipboardShortcuts.ts
 |   |   +-- useClipboardViews.ts
+|   |   +-- useExternalImageDrop.ts
 |   |   +-- useNotesStore.ts
 |   |   +-- useNotesViews.ts
 |   |   +-- useToast.ts
@@ -75,6 +76,7 @@ TyroLabs/
 |       +-- clips.ts
 |       +-- clipboard-store.ts
 |       +-- colors.ts
+|       +-- flask-fx.tsx
 |       +-- i18n.tsx                    (new — I18nProvider, useI18n)
 |       +-- strings.ts                  (new — FR/EN dictionary)
 |       +-- image-assets.ts
@@ -199,9 +201,9 @@ TyroLabs/
 - Window resizing is handled responsively down to `480×360` (adaptive
   `NotesPanel`/`NotesDashboard` via `ResizeObserver`, `auto-fill` `ImagesTab`,
   wrapping `TranslationTab` & `EditorPanel`, compact `TitleBar` hiding the
-  wordmark on narrow viewports). `AnimatedLogo` uses a clean geometric prism
-  badge with subtle hover rotation & sheen (legacy kitschy per-theme logo scenes
-  removed).
+  wordmark on narrow viewports). `AnimatedLogo` features an interactive
+  Erlenmeyer lab flask (`src/lib/flask-fx.tsx`) that receives flying droplets
+  from copied clips to fill and mix, and pours out while hovered.
 - **Sidebar** is a single drag-to-reorder list (no separators, no static
   bottom block). Every icon — tab buttons, Capture, OCR, System —
   is reorderable via `@dnd-kit/sortable` with a 6 px activation distance so
@@ -235,7 +237,18 @@ TyroLabs/
   re-encoding to PNG is done via the `image` crate; `image::load_from_memory`
   detects the actual format by magic bytes.
 - Images are stored under the app data directory and served through Tauri's
-  `asset://` protocol.
+  `asset://` protocol. Copying an image back to the OS clipboard runs
+  asynchronously (`spawn_blocking`) coordinated with the watcher via
+  `clipboard_io_lock()`, with retries and a Win32 `PNG` clipboard fallback.
+- **External image drag & drop** (`src/hooks/useExternalImageDrop.ts`,
+  `dragDropEnabled: false` on `main` in `tauri.conf.json` so WebView2 handles
+  both browser and file drops): users can drag images from web browsers
+  (including Google Images `imgres?imgurl=...` high-res extraction with
+  `data:image/...` fallback via `import_image_from_url` /
+  `import_image_from_bytes`) or local files from Windows Explorer
+  (`import_image_from_bytes` / `import_image_from_paths`) straight into the
+  Images tab or active image collection. Drops inside `.tyrolabs-rte-content`
+  are ignored to preserve TipTap `ImagePaste`.
 - Image garbage collection deletes files removed from history or truncated by
   the history limit.
 - The Notes module ships a Rich Text block editor (slash menu, floating

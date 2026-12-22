@@ -62,12 +62,14 @@ TyroLabs/
 │   │   ├── useClipboardSelection.ts
 │   │   ├── useClipboardShortcuts.ts
 │   │   ├── useClipboardViews.ts
+│   │   ├── useExternalImageDrop.ts      # drag & drop externe d'images (navigateur / Explorateur)
 │   │   ├── useNotesStore.ts             # IPC bridge Notes
 │   │   ├── useNotesViews.ts             # filtrage collection/tags/recherche
 │   │   └── useToast.ts
 │   ├── lib/
 │   │   ├── clipboard-store.ts           # IPC bridge clipboard
 │   │   ├── colors.ts                    # tokens C.*
+│   │   ├── flask-fx.tsx                 # état fiole Erlenmeyer + particules de copie
 │   │   ├── theme.tsx                    # ThemeProvider + useTheme()
 │   │   ├── i18n.tsx                     # I18nProvider + useI18n() + persistance
 │   │   ├── strings.ts                   # dico FR / EN
@@ -214,7 +216,9 @@ ordre de priorité : (1) CF_DIB / CF_DIBV5 via `arboard::get_image()`,
 `image/gif`, `GIF`, `image/webp`, `image/bmp`, `image/tiff`) lus via
 `RegisterClipboardFormatW` + `GlobalLock`, (3) CF_HDROP (Ctrl+C sur
 fichier image dans l'Explorateur). Les bytes encodés sont décodés via
-`image::load_from_memory` (auto-détection par magic bytes).
+`image::load_from_memory` (auto-détection par magic bytes). La copie d'image (`copy_image_to_clipboard`) tourne en `async` (`spawn_blocking`), partage un verrou `clipboard_io_lock()` avec le watcher, retente avec `arboard`, puis retombe sur un fallback Win32 `PNG`.
+
+Le **glisser-déposer d'images externes** (`useExternalImageDrop.ts`, `dragDropEnabled: false` sur `main` dans `tauri.conf.json`) permet de déposer une image depuis un navigateur (dont Google Images : extraction prioritaire `imgurl=` haute résolution + fallback `data:image/...` via `import_image_from_url` / `import_image_from_bytes`) ou un fichier local directement dans l'onglet Images (ou la collection image active). Les drops dans `.tyrolabs-rte-content` restent délégués à TipTap `ImagePaste`.
 
 ## État du repo
 

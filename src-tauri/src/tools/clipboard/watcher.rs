@@ -108,7 +108,7 @@ fn process_image_clip(
     true
 }
 
-fn rgb_to_hue(r: f32, g: f32, b: f32) -> f32 {
+pub(crate) fn rgb_to_hue(r: f32, g: f32, b: f32) -> f32 {
     let r = r / 255.0;
     let g = g / 255.0;
     let b = b / 255.0;
@@ -149,6 +149,12 @@ pub fn start_clipboard_watcher(
 
         loop {
             thread::sleep(Duration::from_millis(800));
+
+            // Si l'app écrit actuellement dans le presse-papiers OS (ex. copie d'image),
+            // on saute ce tick pour éviter toute contention OpenClipboard sur Windows.
+            let Ok(_io_guard) = crate::tools::clipboard::clipboard_io_lock().try_lock() else {
+                continue;
+            };
 
             // 1) Bitmap clipboard data (CF_BITMAP / CF_DIB) — apps qui copient
             //    une image en mémoire (browsers, Snipping Tool, Paint…).

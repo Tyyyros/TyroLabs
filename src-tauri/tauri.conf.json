@@ -20,7 +20,8 @@
         "minHeight": 360,
         "decorations": false,
         "resizable": true,
-        "visible": false
+        "visible": false,
+        "dragDropEnabled": false
       }
     ],
     "security": {

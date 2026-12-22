@@ -12,12 +12,14 @@
 use std::path::PathBuf;
 
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HGLOBAL, HWND};
+use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
-    RegisterClipboardFormatW,
+    CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+    RegisterClipboardFormatW, SetClipboardData,
 };
-use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+use windows::Win32::System::Memory::{
+    GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
+};
 use windows::Win32::System::Ole::CF_HDROP;
 use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
 
@@ -167,4 +169,49 @@ unsafe fn read_clipboard_format_bytes(format_id: u32) -> Option<Vec<u8>> {
     let _ = GlobalUnlock(hglobal);
     let _ = CloseClipboard();
     Some(bytes)
+}
+
+/// Fallback Windows : écrit directement des bytes PNG bruts dans le format presse-papiers `"PNG"`.
+/// Utilisé si `arboard::set_image` échoue pour une raison quelconque.
+pub fn write_clipboard_png_fallback(png_bytes: &[u8]) -> Result<(), String> {
+    if png_bytes.is_empty() {
+        return Err("empty png bytes".into());
+    }
+    unsafe {
+        let format_id = RegisterClipboardFormatW(w!("PNG"));
+        if format_id == 0 {
+            return Err("RegisterClipboardFormatW(PNG) failed".into());
+        }
+        OpenClipboard(Some(HWND::default())).map_err(|e| format!("OpenClipboard: {e}"))?;
+        if let Err(e) = EmptyClipboard() {
+            let _ = CloseClipboard();
+            return Err(format!("EmptyClipboard: {e}"));
+        }
+
+        let hmem = match GlobalAlloc(GMEM_MOVEABLE, png_bytes.len()) {
+            Ok(h) => h,
+            Err(e) => {
+                let _ = CloseClipboard();
+                return Err(format!("GlobalAlloc: {e}"));
+            }
+        };
+
+        let ptr = GlobalLock(hmem) as *mut u8;
+        if ptr.is_null() {
+            let _ = GlobalFree(Some(hmem));
+            let _ = CloseClipboard();
+            return Err("GlobalLock returned null".into());
+        }
+        std::ptr::copy_nonoverlapping(png_bytes.as_ptr(), ptr, png_bytes.len());
+        let _ = GlobalUnlock(hmem);
+
+        if let Err(e) = SetClipboardData(format_id, Some(HANDLE(hmem.0))) {
+            let _ = GlobalFree(Some(hmem));
+            let _ = CloseClipboard();
+            return Err(format!("SetClipboardData: {e}"));
+        }
+
+        let _ = CloseClipboard();
+    }
+    Ok(())
 }

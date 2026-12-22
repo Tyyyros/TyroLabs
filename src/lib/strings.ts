@@ -179,8 +179,14 @@ export const STRINGS = {
     "empty.no_links": "Aucun lien",
     "empty.copy_link_or_path": "Copiez un lien ou un chemin de fichier",
     "empty.no_images": "Aucune image",
-    "empty.copy_or_capture_image": "Copiez une image ou faites une capture avec Alt+C",
+    "empty.copy_or_capture_image": "Copiez, capturez (Alt+C) ou glissez-déposez une image ici",
     "empty.thumbnail_unavailable": "Miniature indisponible",
+    "drop.images.title": "Déposez pour ajouter aux Images",
+    "drop.images.sub": "Google Images, images web ou fichiers locaux (PNG, JPG, WebP, GIF…)",
+    "drop.images.importing": "Import de l'image…",
+    "drop.images.imported": "Image importée ✓",
+    "drop.images.imported_many": "{n} images importées ✓",
+    "drop.images.failed": "Impossible d'importer l'image",
 
     // Notes
     "notes.create": "Nouvelle note",
@@ -489,8 +495,14 @@ export const STRINGS = {
     "empty.no_links": "No links",
     "empty.copy_link_or_path": "Copy a URL or a file path",
     "empty.no_images": "No images",
-    "empty.copy_or_capture_image": "Copy an image or take a screenshot with Alt+C",
+    "empty.copy_or_capture_image": "Copy, capture (Alt+C), or drag & drop an image here",
     "empty.thumbnail_unavailable": "Thumbnail unavailable",
+    "drop.images.title": "Drop to save into Images",
+    "drop.images.sub": "Google Images, web images, or local files (PNG, JPG, WebP, GIF…)",
+    "drop.images.importing": "Importing image…",
+    "drop.images.imported": "Image imported ✓",
+    "drop.images.imported_many": "{n} images imported ✓",
+    "drop.images.failed": "Could not import image",
 
     // Notes
     "notes.create": "New note",

@@ -27,6 +27,7 @@ import { useAppShellEvents, useCaptureShortcut, useTauriAppEvents } from "./hook
 import { useClipboardSelection } from "./hooks/useClipboardSelection";
 import { useClipboardShortcuts } from "./hooks/useClipboardShortcuts";
 import { useClipboardViews } from "./hooks/useClipboardViews";
+import { useExternalImageDrop } from "./hooks/useExternalImageDrop";
 import { useNoteAppend } from "./hooks/useNoteAppend";
 import { useNotesStore } from "./hooks/useNotesStore";
 import { useToast } from "./hooks/useToast";
@@ -624,6 +625,25 @@ function AppShell({
     onNavigate,
   });
 
+  const { isDraggingExternal, importing: importingImage } = useExternalImageDrop({
+    targetCollectionId: activeTab === "images" ? activeCollectionId : null,
+    onImported: useCallback(
+      (count: number, origin?: CopyOrigin | null) => {
+        setActiveTab("images");
+        triggerCopyToFlask(origin, "image");
+        fire(
+          count > 1
+            ? t("drop.images.imported_many", { n: count })
+            : t("drop.images.imported"),
+        );
+      },
+      [fire, t, triggerCopyToFlask],
+    ),
+    onError: useCallback(() => {
+      fire(t("drop.images.failed"));
+    }, [fire, t]),
+  });
+
   return (
       <div
         style={{
@@ -884,6 +904,59 @@ function AppShell({
             to { opacity: 1; }
           }
         `}</style>
+        {(isDraggingExternal || importingImage) && (
+          <div
+            style={{
+              position: "fixed",
+              inset: 0,
+              zIndex: 750,
+              background: "rgba(0,0,0,0.48)",
+              backdropFilter: "blur(8px)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              padding: 24,
+              pointerEvents: "none",
+            }}
+          >
+            <div
+              style={{
+                width: "min(380px, 100%)",
+                padding: "28px 24px",
+                borderRadius: 16,
+                background: C.surface3,
+                border: `2px dashed ${theme.accent}`,
+                boxShadow: `${C.shadowElevated}, 0 0 32px ${hexToRgba(theme.accent, 0.22)}`,
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                gap: 10,
+                textAlign: "center",
+              }}
+            >
+              <div
+                style={{
+                  width: 44,
+                  height: 44,
+                  borderRadius: 12,
+                  background: hexToRgba(theme.accent, 0.14),
+                  color: theme.accent,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                <Ic.Image width={22} height={22} strokeWidth={1.8} />
+              </div>
+              <div style={{ fontSize: 14.5, fontWeight: 600, color: C.t1 }}>
+                {importingImage ? t("drop.images.importing") : t("drop.images.title")}
+              </div>
+              <div style={{ fontSize: 11.5, color: C.t2, lineHeight: 1.45 }}>
+                {t("drop.images.sub")}
+              </div>
+            </div>
+          </div>
+        )}
         {toast && <Toast msg={toast} />}
       </div>
   );

@@ -33,12 +33,12 @@ TypeScript and Vite 7.
 - Collections with drag and drop through `@dnd-kit/core` (clipboard silos and notes silo) with confirmation modals and inline rename.
 - In-memory Rust state synchronized to a JSON store to avoid repeated disk reads.
 - Persisted clipboard settings for automatic capture and extended history limits (presets up to 25,000 items or Unlimited).
-- Image clipboard support with files stored under the app data directory and served through Tauri's `asset://` protocol, with editable captions and responsive thumbnail grid.
+- Image clipboard support with files stored under the app data directory and served through Tauri's `asset://` protocol, with editable captions, responsive thumbnail grid, reliable async clipboard copy (shared watcher lock + retries + Win32 PNG fallback), and **external image drag & drop** from web browsers (including Google Images high-res `imgurl` extraction with base64 thumbnail fallback) or Windows Explorer directly into the Images tab / active collection.
 - Inline image paste / drop in notes, persisted under `notes_assets/` and garbage collected (for both `note-asset://` and resolved `asset.localhost` URLs) when notes change or are deleted.
 - Automatic cleanup for image files removed from history or truncated by history limits.
 - Markdown export through the Tauri save dialog.
 - Windows startup launch control through the official Tauri autostart plugin.
-- Custom title bar with sleek geometric `AnimatedLogo`, persisted window bounds & always-on-top state, responsive layout down to `480×360`, tray integration and system info drawer.
+- Custom title bar with interactive Erlenmeyer lab flask `AnimatedLogo` (fills and mixes with flying droplets on each in-app copy; tilts & pours while hovered), persisted window bounds & always-on-top state, responsive layout down to `480×360`, tray integration and system info drawer.
 - Multi-tier surface design tokens with 10 themes (5 dark, 5 crisp light), locally bundled WOFF2 fonts (`@fontsource/*`), and toggleable theme-matched `AmbientBackground` glows and micro-patterns.
 - **Unified, sortable sidebar**: every navigation icon — clipboard tabs,
   Notes, Password, Translation, Capture (with normal/delayed sub-options), OCR,
@@ -147,6 +147,7 @@ tyrolabs/
 |   |   +-- useClipboardSelection.ts
 |   |   +-- useClipboardShortcuts.ts
 |   |   +-- useClipboardViews.ts
+|   |   +-- useExternalImageDrop.ts
 |   |   +-- useNotesStore.ts
 |   |   +-- useNotesViews.ts
 |   |   +-- useToast.ts
@@ -156,6 +157,7 @@ tyrolabs/
 |       +-- clips.ts
 |       +-- clipboard-store.ts
 |       +-- colors.ts
+|       +-- flask-fx.tsx
 |       +-- i18n.tsx
 |       +-- strings.ts
 |       +-- image-assets.ts

@@ -1,6 +1,8 @@
 use arboard::Clipboard;
 use std::collections::HashSet;
+use std::io::Read;
 use std::path::PathBuf;
+use std::time::Duration;
 use tauri::Emitter;
 use tauri::{AppHandle, Manager};
 
@@ -11,6 +13,7 @@ use crate::tools::clipboard::storage::{
     delete_image_file, hash_image_bytes, save_collections, save_history, save_settings,
     truncate_history, CollectionSilo,
 };
+use crate::tools::clipboard::watcher::rgb_to_hue;
 
 /// Helper : prend le verrou du silo demandé sur l'état clipboard.
 fn silo_lock<'a>(
@@ -200,36 +203,330 @@ pub fn get_image_path(app: AppHandle, hash: String) -> ToolResult<String> {
     Ok(file_path.to_string_lossy().into_owned())
 }
 
-/// Copies the actual image bitmap to the system clipboard (not text).
+/// Copies the actual image bitmap to the system clipboard (async + retries to avoid
+/// Windows OpenClipboard contention with the watcher or WebView2).
 #[tauri::command]
-pub fn copy_image_to_clipboard(
+pub async fn copy_image_to_clipboard(
     app: AppHandle,
     suppress: tauri::State<'_, SuppressState>,
     hash: String,
 ) -> ToolResult<()> {
     let file_path = resolve_image_path(&app, &hash)?;
-    let img = image::open(&file_path).map_err(|e| e.to_string())?;
-    let rgba = img.to_rgba8();
-    let (w, h) = (rgba.width() as usize, rgba.height() as usize);
-    let bytes = rgba.into_raw();
-    let clipboard_hash = hash_image_bytes(&bytes);
+    let suppress_arc = std::sync::Arc::clone(&suppress.0);
 
-    {
-        let mut guard = suppress.0.lock().unwrap();
-        guard.image_hash = Some(clipboard_hash);
+    tauri::async_runtime::spawn_blocking(move || -> ToolResult<()> {
+        let raw_file_bytes = std::fs::read(&file_path)?;
+        let img = image::ImageReader::new(std::io::Cursor::new(&raw_file_bytes))
+            .with_guessed_format()
+            .map_err(|e| ToolError::Message(format!("image format: {e}")))?
+            .decode()
+            .map_err(|e| ToolError::Message(format!("image decode: {e}")))?;
+        let rgba = img.to_rgba8();
+        let (w, h) = (rgba.width() as usize, rgba.height() as usize);
+        if w == 0 || h == 0 {
+            return Err(ToolError::InvalidInput("image vide".into()));
+        }
+        let bytes = rgba.into_raw();
+        let clipboard_hash = hash_image_bytes(&bytes);
+
+        {
+            let mut guard = suppress_arc.lock().expect("suppress lock poisoned");
+            guard.image_hash = Some(clipboard_hash);
+        }
+
+        // Coordination avec le watcher + retries contre OpenClipboard occupé sur Windows.
+        let _io_guard = crate::tools::clipboard::clipboard_io_lock()
+            .lock()
+            .expect("clipboard io lock poisoned");
+
+        let mut last_err: Option<String> = None;
+        for attempt in 0..8 {
+            if attempt > 0 {
+                std::thread::sleep(Duration::from_millis(35));
+            }
+            match Clipboard::new() {
+                Ok(mut cb) => {
+                    let img_data = arboard::ImageData {
+                        width: w,
+                        height: h,
+                        bytes: std::borrow::Cow::Borrowed(&bytes),
+                    };
+                    match cb.set_image(img_data) {
+                        Ok(()) => return Ok(()),
+                        Err(e) => last_err = Some(e.to_string()),
+                    }
+                }
+                Err(e) => last_err = Some(e.to_string()),
+            }
+        }
+
+        // Fallback natif Win32 PNG si arboard a échoué malgré les retries.
+        #[cfg(windows)]
+        {
+            let mut png_buf = Vec::new();
+            if img
+                .write_to(&mut std::io::Cursor::new(&mut png_buf), image::ImageFormat::Png)
+                .is_ok()
+            {
+                for attempt in 0..4 {
+                    if attempt > 0 {
+                        std::thread::sleep(Duration::from_millis(35));
+                    }
+                    if crate::tools::clipboard::win_files::write_clipboard_png_fallback(&png_buf)
+                        .is_ok()
+                    {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+
+        suppress_arc.lock().expect("suppress lock poisoned").image_hash = None;
+        Err(ToolError::Message(
+            last_err.unwrap_or_else(|| "échec copie image".into()),
+        ))
+    })
+    .await
+    .map_err(|e| ToolError::Message(format!("join error: {e}")))?
+}
+
+// ──── External Image Import (Drag & Drop from Browser / Explorer) ────
+
+const MAX_IMPORT_IMAGE_BYTES: u64 = 25 * 1024 * 1024; // 25 MB safety cap
+
+fn insert_imported_image(
+    app: &AppHandle,
+    state: &ClipboardState,
+    raw_bytes: &[u8],
+    name: Option<String>,
+    collection_id: Option<String>,
+) -> ToolResult<Clip> {
+    if raw_bytes.is_empty() {
+        return Err(ToolError::InvalidInput("image vide".into()));
+    }
+    let dyn_img = image::load_from_memory(raw_bytes)
+        .map_err(|e| ToolError::Message(format!("format d'image non reconnu: {e}")))?;
+    let rgba = dyn_img.to_rgba8();
+    let w = rgba.width();
+    let h = rgba.height();
+    if w == 0 || h == 0 {
+        return Err(ToolError::InvalidInput("dimensions d'image invalides".into()));
+    }
+    let rgba_bytes = rgba.as_raw();
+    let img_hash = hash_image_bytes(rgba_bytes);
+    let dims = format!("{w}x{h}");
+
+    let center_idx = ((h / 2) * w + (w / 2)) as usize * 4;
+    let mut hue: u32 = 220;
+    if center_idx + 2 < rgba_bytes.len() {
+        hue = rgb_to_hue(
+            rgba_bytes[center_idx] as f32,
+            rgba_bytes[center_idx + 1] as f32,
+            rgba_bytes[center_idx + 2] as f32,
+        ) as u32;
     }
 
-    let img_data = arboard::ImageData {
-        width: w,
-        height: h,
-        bytes: std::borrow::Cow::Owned(bytes),
+    let app_data = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| ToolError::Message(e.to_string()))?;
+    let img_dir = app_data.join("images");
+    std::fs::create_dir_all(&img_dir)?;
+    let file_path = img_dir.join(format!("{img_hash}.png"));
+    if !file_path.exists() {
+        rgba.save(&file_path)
+            .map_err(|e| ToolError::Message(format!("sauvegarde image: {e}")))?;
+    }
+
+    // Valider que la collection cible existe dans le silo image (sinon None).
+    let valid_collection = collection_id.filter(|cid| {
+        !cid.is_empty()
+            && state
+                .image_collections
+                .lock()
+                .expect("image_collections lock poisoned")
+                .iter()
+                .any(|c| &c.id == cid)
+    });
+
+    let clean_name = name
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_default();
+
+    let (date, time) = now_date_time();
+    let id = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+
+    let clip = Clip {
+        id,
+        text: clean_name,
+        date,
+        time,
+        clip_type: "image".to_string(),
+        pinned: false,
+        hash: Some(img_hash.clone()),
+        dims: Some(dims),
+        hue: Some(hue),
+        collection_id: valid_collection.clone(),
+        sort_order: 0,
     };
-    let mut cb = Clipboard::new().map_err(|e| e.to_string())?;
-    if let Err(e) = cb.set_image(img_data) {
-        suppress.0.lock().unwrap().image_hash = None;
-        return Err(ToolError::Message(e.to_string()));
+
+    let max_history = state
+        .settings
+        .lock()
+        .expect("clipboard settings lock poisoned")
+        .max_history;
+
+    let mut history = state.clips.lock().expect("clips lock poisoned");
+    // Si l'image exacte existe déjà dans la même collection, on la remonte en tête.
+    if let Some(pos) = history
+        .iter()
+        .position(|c| c.hash.as_deref() == Some(&img_hash) && c.collection_id == valid_collection)
+    {
+        let existing = history.remove(pos);
+        history.insert(0, existing.clone());
+        save_history(app, &history);
+        drop(history);
+        let _ = app.emit("clipboard://new-item", &existing);
+        return Ok(existing);
     }
-    Ok(())
+
+    history.insert(0, clip.clone());
+    let removed = truncate_history(&mut history, max_history);
+    for h in removed {
+        delete_image_file(app, &h);
+    }
+    save_history(app, &history);
+    drop(history);
+
+    let _ = app.emit("clipboard://new-item", &clip);
+    Ok(clip)
+}
+
+#[tauri::command]
+pub async fn import_image_from_bytes(
+    app: AppHandle,
+    bytes: Vec<u8>,
+    name: Option<String>,
+    collection_id: Option<String>,
+) -> ToolResult<Clip> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<ClipboardState>();
+        insert_imported_image(&app, &state, &bytes, name, collection_id)
+    })
+    .await
+    .map_err(|e| ToolError::Message(format!("join error: {e}")))?
+}
+
+#[tauri::command]
+pub async fn import_image_from_url(
+    app: AppHandle,
+    urls: Vec<String>,
+    name: Option<String>,
+    collection_id: Option<String>,
+) -> ToolResult<Clip> {
+    if urls.is_empty() {
+        return Err(ToolError::InvalidInput("aucune URL fournie".into()));
+    }
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let agent = ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(12))
+            .build();
+
+        let mut last_err = String::from("aucune image téléchargeable");
+        for raw_url in urls {
+            let url = raw_url.trim();
+            if !url.starts_with("http://") && !url.starts_with("https://") {
+                continue;
+            }
+            let resp = match agent
+                .get(url)
+                .set(
+                    "User-Agent",
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                )
+                .set(
+                    "Accept",
+                    "image/webp,image/png,image/jpeg,image/gif,image/bmp,image/*;q=0.8,*/*;q=0.5",
+                )
+                .call()
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    last_err = format!("HTTP: {e}");
+                    continue;
+                }
+            };
+
+            let mut buf = Vec::new();
+            if let Err(e) = resp
+                .into_reader()
+                .take(MAX_IMPORT_IMAGE_BYTES)
+                .read_to_end(&mut buf)
+            {
+                last_err = format!("read: {e}");
+                continue;
+            }
+
+            let derived_name = name.clone().or_else(|| {
+                let without_query = url.split('?').next().unwrap_or(url);
+                let seg = without_query.rsplit('/').next().unwrap_or("");
+                let stem = seg.split('.').next().unwrap_or("").trim();
+                if !stem.is_empty() && stem.len() <= 48 && !stem.eq_ignore_ascii_case("images") {
+                    Some(stem.to_string())
+                } else {
+                    None
+                }
+            });
+
+            let state = app.state::<ClipboardState>();
+            match insert_imported_image(&app, &state, &buf, derived_name, collection_id.clone()) {
+                Ok(clip) => return Ok(clip),
+                Err(e) => {
+                    last_err = e.to_string();
+                }
+            }
+        }
+
+        Err(ToolError::Message(last_err))
+    })
+    .await
+    .map_err(|e| ToolError::Message(format!("join error: {e}")))?
+}
+
+#[tauri::command]
+pub async fn import_image_from_paths(
+    app: AppHandle,
+    paths: Vec<String>,
+    collection_id: Option<String>,
+) -> ToolResult<Vec<Clip>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<ClipboardState>();
+        let mut imported = Vec::new();
+        for p in paths {
+            let path = PathBuf::from(&p);
+            let Ok(bytes) = std::fs::read(&path) else {
+                continue;
+            };
+            let name = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .map(|s| s.to_string());
+            if let Ok(clip) = insert_imported_image(&app, &state, &bytes, name, collection_id.clone()) {
+                imported.push(clip);
+            }
+        }
+        if imported.is_empty() {
+            return Err(ToolError::InvalidInput("aucun fichier image valide".into()));
+        }
+        Ok(imported)
+    })
+    .await
+    .map_err(|e| ToolError::Message(format!("join error: {e}")))?
 }
 
 // ──── Collections (silo-bound) ───────────────────────────────────────
