@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useTheme } from "../../lib/theme";
@@ -16,17 +16,27 @@ interface Props {
   search: string;
   onSearch: (v: string) => void;
   onSettings: () => void;
+  searchInputRef?: RefObject<HTMLInputElement | null>;
 }
 
-export function TitleBar({ pinned, onPin, search, onSearch, onSettings }: Props) {
+export function TitleBar({
+  pinned,
+  onPin,
+  search,
+  onSearch,
+  onSettings,
+  searchInputRef,
+}: Props) {
   const theme = useTheme();
   const { t } = useI18n();
   const [searchFocused, setSearchFocused] = useState(false);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const localRef = useRef<HTMLInputElement | null>(null);
+  const inputRef = searchInputRef ?? localRef;
 
   useEffect(() => {
-    invoke("set_always_on_top", { value: pinned })
-      .catch((e) => console.error("[Pin] invoke FAILED:", e));
+    invoke("set_always_on_top", { value: pinned }).catch((e) =>
+      console.error("[Pin] invoke FAILED:", e),
+    );
   }, [pinned]);
 
   const onTitlebarPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -37,45 +47,54 @@ export function TitleBar({ pinned, onPin, search, onSearch, onSettings }: Props)
     inputRef.current?.blur();
   };
 
-  const restingBorder = hexToRgba(theme.accent, 0.35);
-
-
+  const restingBorder = hexToRgba(theme.accent, theme.light ? 0.3 : 0.28);
 
   return (
     <div
       data-tauri-drag-region
       onPointerDown={onTitlebarPointerDown}
       style={{
-        height: 52,
-        background: "var(--sidebar)",
+        height: 48,
+        background: C.surface1,
         display: "flex",
         alignItems: "center",
-        padding: "0 14px",
+        padding: "0 12px",
         justifyContent: "space-between",
+        gap: 8,
         flexShrink: 0,
         userSelect: "none",
         position: "relative",
         borderBottom: `1px solid ${C.border}`,
+        minWidth: 0,
       }}
     >
-      {/* Left section: Logo + Separator */}
-      <div data-tauri-drag-region style={{ display: "flex", alignItems: "center", gap: 12, pointerEvents: "none" }}>
+      {/* Left section: Logo */}
+      <div
+        data-tauri-drag-region
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 10,
+          pointerEvents: "none",
+          flexShrink: 0,
+        }}
+      >
         <AnimatedLogo />
 
-        {/* Separator */}
         <div
+          className="tyro-titlebar-sep"
           data-tauri-drag-region
           aria-hidden="true"
           style={{
             width: 1,
-            height: 24,
+            height: 20,
             background: C.border,
             flexShrink: 0,
           }}
         />
       </div>
 
-      {/* Search Container (Flex center — constrained) */}
+      {/* Search Container — responsive across all widths down to 480px */}
       <div
         data-tauri-drag-region
         style={{
@@ -84,33 +103,35 @@ export function TitleBar({ pinned, onPin, search, onSearch, onSettings }: Props)
           justifyContent: "center",
           alignItems: "center",
           minWidth: 0,
-          padding: "0 12px",
+          padding: "0 4px",
         }}
       >
         <div
           data-search-container
           style={{
-            width: searchFocused || search ? 320 : 160,
-            transition: "all 0.25s ease-out",
+            width: searchFocused || search ? "min(320px, 100%)" : "min(190px, 100%)",
+            transition: "width 0.22s cubic-bezier(.22,1,.36,1), border-color 0.15s, box-shadow 0.15s",
             maxWidth: "100%",
             display: "flex",
             alignItems: "center",
-            gap: 10,
-            background: "var(--row-hov)",
+            gap: 8,
+            background: C.surface2,
             border: `1px solid ${searchFocused ? theme.accent : restingBorder}`,
+            boxShadow: searchFocused ? `0 0 0 2px ${hexToRgba(theme.accent, 0.16)}` : "none",
             borderRadius: 8,
-            padding: "6px 12px",
+            padding: "5px 10px",
             overflow: "hidden",
             position: "relative",
             pointerEvents: "auto",
           }}
         >
           <Ic.Search
-            width={14}
-            height={14}
+            width={13}
+            height={13}
             style={{
-              color: searchFocused ? theme.accent : hexToRgba(theme.accent, 0.7),
+              color: searchFocused ? theme.accent : C.t3,
               flexShrink: 0,
+              transition: "color 0.15s",
             }}
           />
           <input
@@ -125,10 +146,11 @@ export function TitleBar({ pinned, onPin, search, onSearch, onSettings }: Props)
               border: "none",
               outline: "none",
               color: C.t1,
-              fontSize: 13.5,
+              fontSize: 12.5,
               fontFamily: theme.fontUI,
               width: "100%",
               minWidth: 0,
+              paddingRight: search ? 18 : 0,
             }}
           />
           {search && (
@@ -139,14 +161,14 @@ export function TitleBar({ pinned, onPin, search, onSearch, onSettings }: Props)
                 border: "none",
                 cursor: "pointer",
                 color: C.t3,
-                padding: 0,
+                padding: 2,
                 lineHeight: 1,
                 display: "flex",
                 position: "absolute",
-                right: 12,
+                right: 7,
               }}
             >
-              <Ic.X width={16} height={16} />
+              <Ic.X width={14} height={14} />
             </button>
           )}
         </div>
@@ -160,29 +182,29 @@ export function TitleBar({ pinned, onPin, search, onSearch, onSettings }: Props)
           display: "flex",
           alignItems: "stretch",
           alignSelf: "stretch",
-          marginRight: -14,
+          marginRight: -12,
           gap: 0,
           flexShrink: 0,
           justifyContent: "flex-end",
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", padding: "0 6px", gap: 4 }}>
+        <div style={{ display: "flex", alignItems: "center", padding: "0 4px", gap: 2 }}>
           <WinBtn onClick={onPin} active={pinned} title={t("titlebar.pin")}>
-            <Ic.Pin width={20} height={20} strokeWidth={theme.iconStroke} />
+            <Ic.Pin width={17} height={17} strokeWidth={theme.iconStroke} />
           </WinBtn>
           <WinBtn onClick={onSettings} title={t("settings.title")}>
-            <Ic.Settings width={20} height={20} strokeWidth={theme.iconStroke} />
+            <Ic.Settings width={17} height={17} strokeWidth={theme.iconStroke} />
           </WinBtn>
-          <div style={{ width: 1, height: 20, background: C.border, margin: "0 6px" }} />
+          <div style={{ width: 1, height: 18, background: C.border, margin: "0 4px" }} />
         </div>
         <WinBtn isWinCtrl onClick={() => win.minimize()} title={t("titlebar.minimize")}>
-          <Ic.Min width={18} height={18} strokeWidth={2.5} />
+          <Ic.Min width={15} height={15} strokeWidth={2.2} />
         </WinBtn>
         <WinBtn isWinCtrl onClick={() => win.toggleMaximize()} title={t("titlebar.maximize")}>
-          <Ic.Max width={16} height={16} strokeWidth={2.5} />
+          <Ic.Max width={13} height={13} strokeWidth={2.2} />
         </WinBtn>
         <WinBtn isWinCtrl danger onClick={() => win.close()} title={t("titlebar.close")}>
-          <Ic.X width={18} height={18} strokeWidth={2.5} />
+          <Ic.X width={15} height={15} strokeWidth={2.2} />
         </WinBtn>
       </div>
     </div>

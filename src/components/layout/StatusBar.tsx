@@ -43,34 +43,56 @@ export function StatusBar({ tab, visibleCount, selectedCount, collectionName }: 
     return () => clearInterval(timer);
   }, [lang]);
 
-  const labelKey = LABEL_KEYS[tab] ?? ("status.label.fallback" as StringKey);
-  const countLabel = useMemo(() => {
+  const statusText = useMemo(() => {
+    if (tab === "password") return t("status.password");
+    if (tab === "translation") return t("status.translation");
+    const labelKey = LABEL_KEYS[tab] ?? ("status.label.fallback" as StringKey);
     const label = t(labelKey);
-    const suffix = visibleCount > 1 && lang === "fr" ? "s" : "";
+    const suffix = visibleCount > 1 ? "s" : "";
     return `${visibleCount} ${label}${suffix}`;
-  }, [labelKey, visibleCount, t, lang]);
+  }, [tab, visibleCount, t]);
 
   return (
     <div
       style={{
         height: 24,
-        background: "var(--sidebar)",
+        background: C.surface1,
         borderTop: `1px solid ${C.border}`,
         display: "flex",
         alignItems: "center",
         gap: 10,
         padding: "0 10px",
         flexShrink: 0,
+        minWidth: 0,
+        overflow: "hidden",
       }}
     >
-      <span style={{ fontFamily: theme.fontMono, fontSize: 10, color: C.t2 }}>
-        {countLabel}
+      <span
+        style={{
+          fontFamily: theme.fontMono,
+          fontSize: 10,
+          color: C.t2,
+          whiteSpace: "nowrap",
+          overflow: "hidden",
+          textOverflow: "ellipsis",
+        }}
+      >
+        {statusText}
       </span>
 
       {collectionName && (
         <>
-          <span style={{ width: 1, height: 10, background: C.border, opacity: 0.7 }} />
-          <span style={{ fontFamily: theme.fontMono, fontSize: 10, color: C.t3 }}>
+          <span style={{ width: 1, height: 10, background: C.border, opacity: 0.7, flexShrink: 0 }} />
+          <span
+            style={{
+              fontFamily: theme.fontMono,
+              fontSize: 10,
+              color: C.t3,
+              whiteSpace: "nowrap",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+            }}
+          >
             {collectionName}
           </span>
         </>
@@ -78,16 +100,16 @@ export function StatusBar({ tab, visibleCount, selectedCount, collectionName }: 
 
       {selectedCount > 0 && (
         <>
-          <span style={{ width: 1, height: 10, background: C.border, opacity: 0.7 }} />
-          <span style={{ fontFamily: theme.fontMono, fontSize: 10, color: theme.accent }}>
-            {t("status.selected", { n: selectedCount, s: selectedCount > 1 && lang === "fr" ? "s" : "" })}
+          <span style={{ width: 1, height: 10, background: C.border, opacity: 0.7, flexShrink: 0 }} />
+          <span style={{ fontFamily: theme.fontMono, fontSize: 10, color: theme.accent, flexShrink: 0 }}>
+            {t("status.selected", { n: selectedCount, s: selectedCount > 1 ? "s" : "" })}
           </span>
         </>
       )}
 
-      <div style={{ flex: 1 }} />
+      <div style={{ flex: 1, minWidth: 8 }} />
 
-      <div style={{ display: "flex", alignItems: "center", gap: 4, opacity: 0.5 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 4, opacity: 0.65, flexShrink: 0 }}>
         <Ic.Clock width={11} height={11} style={{ color: C.t2 }} strokeWidth={theme.iconStroke} />
         <span style={{ fontFamily: theme.fontMono, fontSize: 10, color: C.t2 }}>{time}</span>
       </div>

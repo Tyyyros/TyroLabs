@@ -102,7 +102,7 @@ function LinkRow({
     if (selected) return hexToRgba(theme.accent, 0.18);
     if (clip.pinned) return hexToRgba(theme.accent, 0.04);
     if (hov) return C.rowHov;
-    return index % 2 === 0 ? "rgba(128,128,128,0.04)" : "transparent";
+    return index % 2 === 0 ? "rgba(128,128,128,0.025)" : "transparent";
   })();
 
   const style = {
@@ -203,7 +203,7 @@ function LinkRow({
         style={{
           fontFamily: theme.fontMono,
           fontSize: 9.5,
-          color: "#A1A1AA",
+          color: C.t3,
           flexShrink: 0,
           display: "flex",
           flexDirection: "column",

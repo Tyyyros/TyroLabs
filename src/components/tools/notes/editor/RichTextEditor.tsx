@@ -2,8 +2,12 @@ import { useEffect, useMemo, useRef } from "react";
 import { useEditor, EditorContent } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import Placeholder from "@tiptap/extension-placeholder";
+import Link from "@tiptap/extension-link";
+import { invoke } from "@tauri-apps/api/core";
 
 import { useTheme } from "../../../../lib/theme";
+import { useI18n } from "../../../../lib/i18n";
+import type { StringKey } from "../../../../lib/strings";
 import { C, hexToRgba } from "../../../../lib/colors";
 import { Ic } from "../../../icons";
 import { SlashCommand } from "./extensions/SlashCommand";
@@ -28,58 +32,74 @@ function safeParse(value: string): unknown {
   }
 }
 
-const slashItems = ({ query: _query }: { query: string }): SlashItem[] => [
+interface SlashDef {
+  titleKey: StringKey;
+  descKey: StringKey;
+  keywords: string[];
+  icon: React.ReactNode;
+  shortcut: string;
+  command: SlashItem["command"];
+}
+
+const SLASH_DEFS: SlashDef[] = [
   {
-    title: "Titre 1",
-    description: "Grand titre de section",
+    titleKey: "notes.slash.h1",
+    descKey: "notes.slash.h1.desc",
+    keywords: ["h1", "titre", "heading", "title", "#"],
     icon: <Ic.H1 width={16} height={16} />,
     shortcut: "#",
     command: ({ editor, range }) =>
       editor.chain().focus().deleteRange(range).setNode("heading", { level: 1 }).run(),
   },
   {
-    title: "Titre 2",
-    description: "Sous-section",
+    titleKey: "notes.slash.h2",
+    descKey: "notes.slash.h2.desc",
+    keywords: ["h2", "titre", "heading", "subtitle", "##"],
     icon: <Ic.H2 width={16} height={16} />,
     shortcut: "##",
     command: ({ editor, range }) =>
       editor.chain().focus().deleteRange(range).setNode("heading", { level: 2 }).run(),
   },
   {
-    title: "Titre 3",
-    description: "Sous-titre",
+    titleKey: "notes.slash.h3",
+    descKey: "notes.slash.h3.desc",
+    keywords: ["h3", "titre", "heading", "subheading", "###"],
     icon: <Ic.H2 width={14} height={14} />,
     shortcut: "###",
     command: ({ editor, range }) =>
       editor.chain().focus().deleteRange(range).setNode("heading", { level: 3 }).run(),
   },
   {
-    title: "Liste à puces",
-    description: "Liste non ordonnée",
+    titleKey: "notes.slash.bullet",
+    descKey: "notes.slash.bullet.desc",
+    keywords: ["ul", "bullet", "list", "liste", "puce", "*"],
     icon: <Ic.ListBullet width={15} height={15} />,
     shortcut: "*",
     command: ({ editor, range }) =>
       editor.chain().focus().deleteRange(range).toggleBulletList().run(),
   },
   {
-    title: "Liste numérotée",
-    description: "Liste ordonnée 1. 2. 3.",
+    titleKey: "notes.slash.ordered",
+    descKey: "notes.slash.ordered.desc",
+    keywords: ["ol", "number", "ordered", "list", "liste", "num", "1."],
     icon: <Ic.ListNumber width={15} height={15} />,
     shortcut: "1.",
     command: ({ editor, range }) =>
       editor.chain().focus().deleteRange(range).toggleOrderedList().run(),
   },
   {
-    title: "Citation",
-    description: "Bloc de citation",
+    titleKey: "notes.slash.quote",
+    descKey: "notes.slash.quote.desc",
+    keywords: ["quote", "blockquote", "citation", ">"],
     icon: <Ic.Quote width={15} height={15} />,
     shortcut: ">",
     command: ({ editor, range }) =>
       editor.chain().focus().deleteRange(range).toggleBlockquote().run(),
   },
   {
-    title: "Bloc de code",
-    description: "Code monospace pré-formaté",
+    titleKey: "notes.slash.code",
+    descKey: "notes.slash.code.desc",
+    keywords: ["code", "pre", "bloc", "snippet", "```"],
     icon: <Ic.Code width={15} height={15} />,
     shortcut: "```",
     command: ({ editor, range }) =>
@@ -89,20 +109,59 @@ const slashItems = ({ query: _query }: { query: string }): SlashItem[] => [
 
 export function RichTextEditor({ value, onChange }: Props) {
   const theme = useTheme();
+  const { t } = useI18n();
   const onChangeRef = useRef(onChange);
+  const tRef = useRef(t);
+
   useEffect(() => {
     onChangeRef.current = onChange;
   }, [onChange]);
 
+  useEffect(() => {
+    tRef.current = t;
+  }, [t]);
+
   const initialContent = useMemo(() => safeParse(value) ?? value ?? "", [value]);
+
+  const slashItems = useMemo(
+    () =>
+      ({ query }: { query: string }): SlashItem[] => {
+        const q = query.trim().toLowerCase();
+        const tr = tRef.current;
+        return SLASH_DEFS.filter((def) => {
+          if (!q) return true;
+          const title = tr(def.titleKey).toLowerCase();
+          const desc = tr(def.descKey).toLowerCase();
+          return (
+            title.includes(q) ||
+            desc.includes(q) ||
+            def.shortcut.includes(q) ||
+            def.keywords.some((kw) => kw.includes(q))
+          );
+        }).map((def) => ({
+          title: tr(def.titleKey),
+          description: tr(def.descKey),
+          icon: def.icon,
+          shortcut: def.shortcut,
+          command: def.command,
+        }));
+      },
+    [],
+  );
 
   const editor = useEditor({
     extensions: [
-      StarterKit.configure({
-        // history is on by default
+      StarterKit.configure({}),
+      Link.configure({
+        openOnClick: false,
+        autolink: true,
+        HTMLAttributes: {
+          rel: "noopener noreferrer",
+          class: "tyrolabs-rte-link",
+        },
       }),
       Placeholder.configure({
-        placeholder: "Tapez '/' pour les commandes…",
+        placeholder: () => tRef.current("notes.editor.body.placeholder"),
       }),
       ResizableImage.configure({ inline: false, allowBase64: false }),
       ImagePaste,
@@ -113,6 +172,18 @@ export function RichTextEditor({ value, onChange }: Props) {
       attributes: {
         class: "tyrolabs-rte-content",
       },
+      handleClick(_view, _pos, event) {
+        const target = (event.target as HTMLElement | null)?.closest("a.tyrolabs-rte-link");
+        if (target && (event.ctrlKey || event.metaKey)) {
+          const href = target.getAttribute("href");
+          if (href) {
+            event.preventDefault();
+            invoke("open_file_or_url", { path: href }).catch(console.error);
+            return true;
+          }
+        }
+        return false;
+      },
     },
     onUpdate({ editor }) {
       const json = editor.getJSON();
@@ -120,7 +191,7 @@ export function RichTextEditor({ value, onChange }: Props) {
     },
   });
 
-  // Sync external value (note swap) without rebuilding the editor.
+  // Sync external value (note swap or external clip append) without rebuilding the editor.
   const lastSyncedValueRef = useRef(value);
   useEffect(() => {
     if (!editor) return;
@@ -140,16 +211,16 @@ export function RichTextEditor({ value, onChange }: Props) {
         display: "flex",
         flexDirection: "column",
         position: "relative",
-        background: "var(--bg)",
+        background: "transparent",
       }}
     >
       <style>{`
         .tyrolabs-rte-content {
-          padding: 16px 24px;
+          padding: 16px 22px;
           font-family: ${theme.fontUI};
           font-size: 14px;
           color: ${C.t1};
-          line-height: 1.6;
+          line-height: 1.65;
           outline: none;
           min-height: 100%;
           overflow-y: auto;
@@ -160,26 +231,34 @@ export function RichTextEditor({ value, onChange }: Props) {
         .tyrolabs-rte-content h3 { font-size: 15px; font-weight: 700; margin: 12px 0 4px; }
         .tyrolabs-rte-content ul, .tyrolabs-rte-content ol { padding-left: 22px; margin: 4px 0 8px; }
         .tyrolabs-rte-content li { margin: 2px 0; }
+        .tyrolabs-rte-link {
+          color: ${theme.accent};
+          text-decoration: underline;
+          text-underline-offset: 2px;
+          cursor: pointer;
+        }
         .tyrolabs-rte-content blockquote {
           border-left: 3px solid ${theme.accent};
           padding: 4px 12px;
           margin: 8px 0;
           color: ${C.t2};
-          background: ${hexToRgba(theme.accent, 0.05)};
+          background: ${hexToRgba(theme.accent, 0.06)};
+          border-radius: 0 4px 4px 0;
         }
         .tyrolabs-rte-content code {
           font-family: ${theme.fontMono};
           font-size: 12.5px;
           background: ${C.rowHov};
-          padding: 1px 4px;
-          border-radius: 3px;
+          padding: 1px 5px;
+          border-radius: 4px;
         }
         .tyrolabs-rte-content pre {
           font-family: ${theme.fontMono};
           font-size: 12.5px;
-          background: ${C.rowHov};
+          background: ${C.surface2};
+          border: 1px solid ${C.borderDim};
           padding: 10px 14px;
-          border-radius: 6px;
+          border-radius: 7px;
           overflow-x: auto;
           margin: 6px 0 10px;
         }
@@ -201,10 +280,6 @@ export function RichTextEditor({ value, onChange }: Props) {
           width: auto;
           height: auto;
         }
-        /* Default cap when no explicit width persisted yet — keeps newly
-           inserted images sensibly small (Notion / Word style). Once the
-           user drags the handle, the inline style.width takes over and
-           this cap no longer applies. */
         .tyrolabs-resizable-image img:not([style*="width"]) {
           max-height: 360px;
         }
@@ -228,7 +303,6 @@ export function RichTextEditor({ value, onChange }: Props) {
           opacity: 1;
         }
         .tyrolabs-resizable-image.is-resizing img {
-          /* Pendant le drag, on ignore le cap par défaut pour suivre le pointeur. */
           max-height: none;
         }
         .tyrolabs-resizable-image.ProseMirror-selectednode {

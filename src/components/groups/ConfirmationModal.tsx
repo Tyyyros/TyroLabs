@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { C } from "../../lib/colors";
 import { useTheme } from "../../lib/theme";
+import { useI18n } from "../../lib/i18n";
 import { Ic } from "../icons";
 
 export function ConfirmationModal({
@@ -17,15 +18,24 @@ export function ConfirmationModal({
   onCancel: () => void;
 }) {
   const theme = useTheme();
+  const { t } = useI18n();
 
   const [anim, setAnim] = useState(false);
   useEffect(() => {
     if (open) {
       requestAnimationFrame(() => setAnim(true));
+      const onKey = (e: KeyboardEvent) => {
+        if (e.key === "Escape") {
+          e.stopPropagation();
+          onCancel();
+        }
+      };
+      document.addEventListener("keydown", onKey, true);
+      return () => document.removeEventListener("keydown", onKey, true);
     } else {
       setAnim(false);
     }
-  }, [open]);
+  }, [open, onCancel]);
 
   if (!open) return null;
 
@@ -34,97 +44,99 @@ export function ConfirmationModal({
       onClick={onCancel}
       style={{
         opacity: anim ? 1 : 0,
-        transition: "opacity 0.18s ease-out",
-          position: "fixed",
-          inset: 0,
-          background: "rgba(0,0,0,0.6)",
-          zIndex: 800,
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          backdropFilter: "blur(4px)",
+        transition: "opacity 0.16s ease-out",
+        position: "fixed",
+        inset: 0,
+        background: "rgba(0,0,0,0.55)",
+        zIndex: 800,
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        padding: 16,
+        backdropFilter: "blur(10px)",
+      }}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          transform: anim ? "scale(1) translateY(0)" : "scale(0.95) translateY(6px)",
+          opacity: anim ? 1 : 0,
+          transition: "all 0.16s cubic-bezier(.22,1,.36,1)",
+          width: "min(340px, 100%)",
+          background: C.surface3,
+          border: `1px solid ${C.border}`,
+          borderRadius: 12,
+          boxShadow: C.shadowElevated,
+          overflow: "hidden",
+          color: C.t1,
         }}
       >
         <div
-          onClick={(e) => e.stopPropagation()}
           style={{
-            transform: anim ? "scale(1) translateY(0)" : "scale(0.92) translateY(10px)",
-            opacity: anim ? 1 : 0,
-            transition: "all 0.18s ease-out",
-            width: 320,
-            background: theme.bg,
-            border: `1px solid ${theme.accent}`,
-            borderRadius: 10,
-            boxShadow: "0 20px 60px rgba(0,0,0,0.6)",
-            overflow: "hidden",
-            color: C.t1,
+            padding: "13px 16px",
+            borderBottom: `1px solid ${C.borderDim}`,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 8,
           }}
         >
-          {/* Header */}
-          <div
+          <h2 style={{ margin: 0, fontSize: 14.5, fontWeight: 600, color: C.t1 }}>{title}</h2>
+          <button
+            onClick={onCancel}
+            title={t("common.close")}
             style={{
-              padding: "14px 18px",
-              borderBottom: `1px solid ${C.borderDim}`,
+              background: "transparent",
+              border: "none",
+              color: C.t3,
+              cursor: "pointer",
               display: "flex",
               alignItems: "center",
-              justifyContent: "space-between",
+              padding: 4,
+              borderRadius: 6,
             }}
           >
-            <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600, color: C.t1 }}>{title}</h2>
-            <button
-              onClick={onCancel}
-              style={{
-                background: "transparent",
-                border: "none",
-                color: C.t3,
-                cursor: "pointer",
-                display: "flex",
-                alignItems: "center",
-              }}
-            >
-              <Ic.X width={16} height={16} strokeWidth={theme.iconStroke} />
-            </button>
-          </div>
+            <Ic.X width={15} height={15} strokeWidth={theme.iconStroke} />
+          </button>
+        </div>
 
-          {/* Body */}
-          <div style={{ padding: "16px 18px", fontSize: 13, color: C.t2, lineHeight: 1.5 }}>
-            {message}
-          </div>
+        <div style={{ padding: "14px 16px", fontSize: 12.5, color: C.t2, lineHeight: 1.55 }}>
+          {message}
+        </div>
 
-          {/* Footer */}
-          <div style={{ padding: "0 18px 18px", display: "flex", justifyContent: "flex-end", gap: 10 }}>
-            <button
-              onClick={onCancel}
-              style={{
-                padding: "8px 16px",
-                background: "transparent",
-                color: C.t2,
-                border: `1px solid ${C.border}`,
-                borderRadius: 6,
-                cursor: "pointer",
-                fontSize: 13,
-              }}
-            >
-              Annuler
-            </button>
-            <button
-              onClick={onConfirm}
-              style={{
-                padding: "8px 16px",
-                background: C.danger,
-                color: "#fff",
-                border: "none",
-                borderRadius: 6,
-                cursor: "pointer",
-                fontSize: 13,
-                fontWeight: 600,
-                transition: "background 0.2s",
-              }}
-            >
-              Supprimer
-            </button>
-          </div>
+        <div style={{ padding: "0 16px 16px", display: "flex", justifyContent: "flex-end", gap: 8 }}>
+          <button
+            onClick={onCancel}
+            style={{
+              padding: "7px 14px",
+              background: "transparent",
+              color: C.t2,
+              border: `1px solid ${C.border}`,
+              borderRadius: 7,
+              cursor: "pointer",
+              fontSize: 12.5,
+            }}
+          >
+            {t("common.cancel")}
+          </button>
+          <button
+            onClick={onConfirm}
+            style={{
+              padding: "7px 14px",
+              background: C.danger,
+              color: "#fff",
+              border: "none",
+              borderRadius: 7,
+              cursor: "pointer",
+              fontSize: 12.5,
+              fontWeight: 600,
+              transition: "opacity 0.15s",
+            }}
+          >
+            {t("common.delete")}
+          </button>
         </div>
       </div>
+    </div>
   );
 }

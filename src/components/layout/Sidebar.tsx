@@ -105,7 +105,7 @@ function SbBtn({ Icon, label, active, onClick, isDragging }: SbBtnProps) {
           : isDragging
             ? `rgba(${theme.accentRGB}, 0.18)`
             : hov
-              ? "rgba(255,255,255,0.035)"
+              ? C.hover
               : "transparent",
         border: "none",
         borderLeft: active ? `2px solid ${C.accent}` : "2px solid transparent",
@@ -220,6 +220,14 @@ function CaptureBtn({ onCapture, pulse, delayedTrigger, isDragging }: CaptureBtn
     setShowMenu(false);
   };
 
+  const cancelDelayed = () => {
+    if (timerRef.current) {
+      clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+    setCountdown(null);
+  };
+
   const startDelayed = () => {
     setShowMenu(false);
     setCountdown(5);
@@ -266,8 +274,8 @@ function CaptureBtn({ onCapture, pulse, delayedTrigger, isDragging }: CaptureBtn
     >
       <button
         ref={buttonRef}
-        onClick={() => (countdown === null ? startCapture() : null)}
-        title={t("nav.capture")}
+        onClick={() => (countdown === null ? startCapture() : cancelDelayed())}
+        title={countdown === null ? t("nav.capture") : t("nav.capture.cancel_delayed")}
         style={{
           width: "100%",
           height: 46,
@@ -282,8 +290,8 @@ function CaptureBtn({ onCapture, pulse, delayedTrigger, isDragging }: CaptureBtn
                 ? `rgba(${theme.accentRGB}, 0.15)`
                 : "transparent",
           border: "none",
-          cursor: isDragging ? "grabbing" : countdown === null ? "pointer" : "default",
-          color: pulsing ? theme.accent : hov ? theme.accent : `rgba(${theme.accentRGB}, 0.7)`,
+          cursor: isDragging ? "grabbing" : "pointer",
+          color: pulsing ? theme.accent : hov ? theme.accent : `rgba(${theme.accentRGB}, 0.72)`,
           transition: "all 0.18s",
           position: "relative",
           flexShrink: 0,
@@ -291,7 +299,9 @@ function CaptureBtn({ onCapture, pulse, delayedTrigger, isDragging }: CaptureBtn
         }}
       >
         {countdown !== null ? (
-          <span style={{ fontSize: 16, fontWeight: "bold", color: theme.accent }}>{countdown}</span>
+          <span style={{ fontSize: 15, fontWeight: 700, color: theme.accent, fontFamily: theme.fontMono }}>
+            {countdown}
+          </span>
         ) : (
           <Ic.Camera width={SB_ICON} height={SB_ICON} strokeWidth={theme.iconStroke} />
         )}
@@ -304,25 +314,25 @@ function CaptureBtn({ onCapture, pulse, delayedTrigger, isDragging }: CaptureBtn
           }}
           style={{
             position: "absolute",
-            right: -4,
-            bottom: -6,
-            padding: 5,
+            right: 2,
+            bottom: 2,
+            padding: 3,
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
             cursor: "pointer",
             transition: "all 0.15s",
             color: theme.accent,
-            opacity: hov || showMenu ? 1 : 0.4,
+            opacity: hov || showMenu ? 1 : 0.45,
           }}
           onMouseEnter={(e) => {
-            e.currentTarget.style.transform = "scale(1.2)";
+            e.currentTarget.style.transform = "scale(1.18)";
           }}
           onMouseLeave={(e) => {
             e.currentTarget.style.transform = "scale(1)";
           }}
         >
-          <Ic.ChevD width={14} height={14} strokeWidth={3} />
+          <Ic.ChevD width={11} height={11} strokeWidth={2.8} />
         </div>
       </button>
 
@@ -334,16 +344,17 @@ function CaptureBtn({ onCapture, pulse, delayedTrigger, isDragging }: CaptureBtn
             style={{
               position: "fixed",
               left: menuPos.left,
-              bottom: menuPos.bottom,
-              background: "var(--bg)",
+              bottom: Math.max(12, Math.min(menuPos.bottom, window.innerHeight - 100)),
+              background: C.surface3,
               color: C.t1,
               border: `1px solid ${C.border}`,
-              borderRadius: 8,
+              borderRadius: 9,
               padding: 4,
               zIndex: 1000,
-              width: 160,
+              width: 168,
               fontFamily: theme.fontUI,
-              boxShadow: `0 12px 28px -8px rgba(0,0,0,0.55), 0 0 0 1px ${theme.accent}10`,
+              boxShadow: C.shadowElevated,
+              backdropFilter: "blur(12px)",
             }}
           >
             <CaptureMenuItem

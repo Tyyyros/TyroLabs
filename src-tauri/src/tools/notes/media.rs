@@ -89,14 +89,27 @@ pub fn delete_note_asset(app: &AppHandle, hash: &str, ext: &str) {
 }
 
 /// Extrait toutes les paires (hash, ext) référencées dans le body d'une note.
-/// Recherche les patterns `note-asset://<hash>.<ext>` (utilisés en RTE et MD).
+/// Supporte à la fois le schéma `note-asset://<hash>.<ext>` (Markdown) et les
+/// URLs résolues `.../notes_assets/<hash>.<ext>` (ou séparateur URL-encodé `%5C` / `%2F`)
+/// stockées dans les documents TipTap RichText.
 pub fn extract_asset_refs(body: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    let needle = "note-asset://";
+    let needles = [
+        "note-asset://",
+        "notes_assets/",
+        "notes_assets\\",
+        "notes_assets%5C",
+        "notes_assets%5c",
+        "notes_assets%2F",
+        "notes_assets%2f",
+    ];
     let bytes = body.as_bytes();
     let mut i = 0;
-    while i + needle.len() <= bytes.len() {
-        if &bytes[i..i + needle.len()] == needle.as_bytes() {
+    while i < bytes.len() {
+        let matched = needles
+            .iter()
+            .find(|n| i + n.len() <= bytes.len() && &bytes[i..i + n.len()] == n.as_bytes());
+        if let Some(needle) = matched {
             let start = i + needle.len();
             // lire hash : alphanum, _, -
             let mut j = start;
@@ -108,7 +121,7 @@ pub fn extract_asset_refs(body: &str) -> Vec<(String, String)> {
                     break;
                 }
             }
-            if j < bytes.len() && bytes[j] == b'.' {
+            if j > start && j < bytes.len() && bytes[j] == b'.' {
                 let hash = body[start..j].to_string();
                 let ext_start = j + 1;
                 let mut k = ext_start;
@@ -158,5 +171,12 @@ mod tests {
         let body = "note-asset:// note-asset://no_ext note-asset://has.png trailing";
         let refs = extract_asset_refs(body);
         assert_eq!(refs, vec![("has".to_string(), "png".to_string())]);
+    }
+
+    #[test]
+    fn extracts_asset_localhost_urls_from_richtext() {
+        let body = r#"{"type":"image","attrs":{"src":"http://asset.localhost/C%3A%5CUsers%5Cnotes_assets%5Cimg_999.png"}}"#;
+        let refs = extract_asset_refs(body);
+        assert_eq!(refs, vec![("img_999".to_string(), "png".to_string())]);
     }
 }

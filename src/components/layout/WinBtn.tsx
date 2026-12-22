@@ -19,13 +19,13 @@ export function WinBtn({ children, onClick, active, danger, title, isWinCtrl }: 
       onMouseEnter={() => setHov(true)}
       onMouseLeave={() => setHov(false)}
       style={{
-        width: isWinCtrl ? 46 : 40,
-        height: isWinCtrl ? "100%" : 40,
+        width: isWinCtrl ? 42 : 34,
+        height: isWinCtrl ? "100%" : 34,
         border: "none",
         cursor: "pointer",
-        borderRadius: isWinCtrl ? 0 : 6,
-        background: hov ? (danger ? "#E81123" : "rgba(128,128,128,0.2)") : "transparent",
-        color: active ? C.accent : danger && hov ? "#fff" : "var(--t1)",
+        borderRadius: isWinCtrl ? 0 : 7,
+        background: hov ? (danger ? "#E81123" : C.hover) : "transparent",
+        color: active ? C.accent : danger && hov ? "#fff" : C.t1,
         display: "flex",
         alignItems: "center",
         justifyContent: "center",

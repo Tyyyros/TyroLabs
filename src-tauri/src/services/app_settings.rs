@@ -1,13 +1,11 @@
-//! Préférences d'application transverses (langue, thème, etc.).
+//! Préférences d'application transverses (langue, thème, ambiance, fenêtre, etc.).
 //!
 //! Persistées dans le store partagé sous la clé `app.settings`. Lues au boot
-//! par le frontend pour hydrater la langue active (I18nProvider) et le thème
-//! actif (App).
+//! par le frontend et le backend pour hydrater la langue, le thème, les effets
+//! d'ambiance, l'ordre de la sidebar et la géométrie de fenêtre.
 //!
 //! Le setter accepte un *patch partiel* : seuls les champs fournis sont
-//! écrasés, les autres conservent leur valeur actuelle. Indispensable pour
-//! que I18nProvider et App puissent persister leur préférence respective
-//! sans se marcher dessus.
+//! écrasés, les autres conservent leur valeur actuelle.
 
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
@@ -15,20 +13,38 @@ use tauri_plugin_store::StoreExt;
 
 use crate::error::{ToolError, ToolResult};
 use crate::services::store::STORE_FILE;
+use crate::services::tray;
 
 const KEY: &str = "app.settings";
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct WindowBounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct AppSettings {
     pub language: String,
     pub theme: String,
     /// Ordre custom des items de la sidebar (par id). `None` ⇒ ordre canonique.
-    /// Les ids inconnus côté frontend sont ignorés au chargement, et les
-    /// canoniques absents sont append à la fin (résilient aux ajouts futurs).
     #[serde(default)]
     pub sidebar_order: Option<Vec<String>>,
+    /// Active les effets d'ambiance (halos subtils & textures par thème).
+    #[serde(default = "default_true")]
+    pub ambient_effects: bool,
+    /// État "toujours au premier plan" persisté entre les sessions.
+    #[serde(default = "default_true")]
+    pub always_on_top: bool,
+    /// Dernière position et taille (en pixels physiques) de la fenêtre principale.
     #[serde(default)]
-    pub deepl_api_key: Option<String>,
+    pub window_bounds: Option<WindowBounds>,
 }
 
 impl Default for AppSettings {
@@ -37,7 +53,9 @@ impl Default for AppSettings {
             language: "fr".into(),
             theme: "command".into(),
             sidebar_order: None,
-            deepl_api_key: None,
+            ambient_effects: true,
+            always_on_top: true,
+            window_bounds: None,
         }
     }
 }
@@ -51,7 +69,32 @@ pub struct AppSettingsPatch {
     #[serde(default)]
     pub sidebar_order: Option<Vec<String>>,
     #[serde(default)]
-    pub deepl_api_key: Option<String>,
+    pub ambient_effects: Option<bool>,
+    #[serde(default)]
+    pub always_on_top: Option<bool>,
+    #[serde(default)]
+    pub window_bounds: Option<WindowBounds>,
+}
+
+pub fn load_app_settings(app: &AppHandle) -> AppSettings {
+    let Ok(store) = app.store(STORE_FILE) else {
+        return AppSettings::default();
+    };
+    store
+        .get(KEY)
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_window_bounds(app: &AppHandle, bounds: WindowBounds) {
+    let mut current = load_app_settings(app);
+    current.window_bounds = Some(bounds);
+    if let Ok(store) = app.store(STORE_FILE) {
+        if let Ok(val) = serde_json::to_value(&current) {
+            store.set(KEY, val);
+            let _ = store.save();
+        }
+    }
 }
 
 fn load(app: &AppHandle) -> ToolResult<AppSettings> {
@@ -72,7 +115,11 @@ pub fn get_app_settings(app: AppHandle) -> ToolResult<AppSettings> {
 #[tauri::command]
 pub fn set_app_settings(app: AppHandle, settings: AppSettingsPatch) -> ToolResult<()> {
     let mut current = load(&app)?;
+    let mut lang_changed = false;
     if let Some(language) = settings.language {
+        if current.language != language {
+            lang_changed = true;
+        }
         current.language = language;
     }
     if let Some(theme) = settings.theme {
@@ -81,9 +128,16 @@ pub fn set_app_settings(app: AppHandle, settings: AppSettingsPatch) -> ToolResul
     if let Some(sidebar_order) = settings.sidebar_order {
         current.sidebar_order = Some(sidebar_order);
     }
-    if let Some(deepl_api_key) = settings.deepl_api_key {
-        current.deepl_api_key = Some(deepl_api_key);
+    if let Some(ambient_effects) = settings.ambient_effects {
+        current.ambient_effects = ambient_effects;
     }
+    if let Some(always_on_top) = settings.always_on_top {
+        current.always_on_top = always_on_top;
+    }
+    if let Some(window_bounds) = settings.window_bounds {
+        current.window_bounds = Some(window_bounds);
+    }
+
     let store = app
         .store(STORE_FILE)
         .map_err(|e| ToolError::Message(format!("store: {e}")))?;
@@ -91,5 +145,10 @@ pub fn set_app_settings(app: AppHandle, settings: AppSettingsPatch) -> ToolResul
     store
         .save()
         .map_err(|e| ToolError::Message(format!("store save: {e}")))?;
+
+    if lang_changed {
+        tray::rebuild_tray_menu(&app, &current.language);
+    }
+
     Ok(())
 }

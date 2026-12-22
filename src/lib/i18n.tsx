@@ -49,6 +49,13 @@ interface ProviderProps {
 export function I18nProvider({ children, initialLang }: ProviderProps) {
   const [lang, setLangState] = useState<Lang>(initialLang ?? "fr");
 
+  // Synchronise si initialLang arrive en différé depuis le parent.
+  useEffect(() => {
+    if (initialLang !== undefined) {
+      setLangState(initialLang);
+    }
+  }, [initialLang]);
+
   // Hydrate la langue depuis le store backend au mount UNIQUEMENT si initialLang
   // n'a pas été fourni (ex. CaptureOverlay, qui n'a pas de parent qui fetch).
   useEffect(() => {

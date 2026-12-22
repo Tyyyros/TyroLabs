@@ -5,6 +5,7 @@ import { useTheme } from "../../../lib/theme";
 import { useI18n } from "../../../lib/i18n";
 import type { StringKey } from "../../../lib/strings";
 import { C, hexToRgba } from "../../../lib/colors";
+import { copyTextSilently } from "../../../lib/clipboard-store";
 import { Ic } from "../../icons";
 
 type Mode = "random" | "passphrase";
@@ -68,20 +69,34 @@ export function PasswordPanel({ fire }: Props) {
     append_symbol: false,
   });
   const [result, setResult] = useState<PasswordResult | null>(null);
+  const [sessionHistory, setSessionHistory] = useState<string[]>([]);
+  const [autoClear, setAutoClear] = useState(false);
   const [running, setRunning] = useState(false);
   const generationSeq = useRef(0);
+  const clearTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (clearTimerRef.current) window.clearTimeout(clearTimerRef.current);
+    };
+  }, []);
 
   const generate = useCallback(async () => {
     const seq = generationSeq.current + 1;
     generationSeq.current = seq;
     setRunning(true);
     try {
-      if (mode === "random") {
-        const r = await invoke<PasswordResult>("generate_password", { opts: random });
-        if (generationSeq.current === seq) setResult(r);
-      } else {
-        const r = await invoke<PasswordResult>("generate_passphrase", { opts: passphrase });
-        if (generationSeq.current === seq) setResult(r);
+      const r =
+        mode === "random"
+          ? await invoke<PasswordResult>("generate_password", { opts: random })
+          : await invoke<PasswordResult>("generate_passphrase", { opts: passphrase });
+      if (generationSeq.current === seq) {
+        setResult((prev) => {
+          if (prev && prev.value !== r.value) {
+            setSessionHistory((h) => [prev.value, ...h.filter((x) => x !== prev.value)].slice(0, 5));
+          }
+          return r;
+        });
       }
     } catch (e) {
       if (generationSeq.current !== seq) return;
@@ -92,21 +107,37 @@ export function PasswordPanel({ fire }: Props) {
     }
   }, [mode, random, passphrase, fire, t]);
 
-  // Régénère automatiquement à chaque changement de config.
   useEffect(() => {
     generate();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, random, passphrase]);
 
-  const copyValue = () => {
-    if (!result) return;
-    navigator.clipboard
-      .writeText(result.value)
-      .then(() => fire(t("password.copied")))
+  const copySecret = (secret: string) => {
+    copyTextSilently(secret)
+      .then(() => {
+        fire(t("password.copied"));
+        if (clearTimerRef.current) {
+          window.clearTimeout(clearTimerRef.current);
+          clearTimerRef.current = null;
+        }
+        if (autoClear) {
+          clearTimerRef.current = window.setTimeout(() => {
+            clearTimerRef.current = null;
+            copyTextSilently("")
+              .then(() => fire(t("password.autoclear.cleared")))
+              .catch(() => {});
+          }, 30_000);
+        }
+      })
       .catch((e) => {
         console.error("[clipboard.writeText] failed:", e);
         fire(t("toast.copy.failed"));
       });
+  };
+
+  const copyValue = () => {
+    if (!result) return;
+    copySecret(result.value);
   };
 
   return (
@@ -114,15 +145,16 @@ export function PasswordPanel({ fire }: Props) {
       style={{
         flex: 1,
         minHeight: 0,
+        minWidth: 0,
         overflowY: "auto",
-        padding: 18,
+        padding: "16px 18px 20px",
         display: "flex",
         flexDirection: "column",
-        gap: 18,
+        gap: 14,
       }}
     >
       <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-        <Ic.Lock width={18} height={18} strokeWidth={theme.iconStroke} style={{ color: theme.accent }} />
+        <Ic.Lock width={17} height={17} strokeWidth={theme.iconStroke} style={{ color: theme.accent }} />
         <span style={{ fontSize: 15, fontWeight: 600 }}>{t("password.title")}</span>
       </div>
 
@@ -134,6 +166,74 @@ export function PasswordPanel({ fire }: Props) {
         <RandomConfig opts={random} setOpts={setRandom} />
       ) : (
         <PassphraseConfig opts={passphrase} setOpts={setPassphrase} />
+      )}
+
+      <div
+        style={{
+          padding: "8px 14px",
+          background: C.surface2,
+          border: `1px solid ${C.border}`,
+          borderRadius: 9,
+        }}
+      >
+        <CheckRow
+          label={t("password.autoclear")}
+          value={autoClear}
+          onChange={setAutoClear}
+          last
+        />
+      </div>
+
+      {sessionHistory.length > 0 && (
+        <Section title={t("password.history.title")}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+            {sessionHistory.map((item, i) => (
+              <div
+                key={`${i}-${item.slice(0, 8)}`}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 8,
+                  padding: "5px 8px",
+                  borderRadius: 6,
+                  background: C.bg,
+                  border: `1px solid ${C.borderDim}`,
+                }}
+              >
+                <span
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                    fontFamily: theme.fontMono,
+                    fontSize: 11.5,
+                    color: C.t2,
+                  }}
+                >
+                  {item}
+                </span>
+                <button
+                  onClick={() => copySecret(item)}
+                  title={t("password.copy")}
+                  style={{
+                    background: "transparent",
+                    border: "none",
+                    color: C.t3,
+                    cursor: "pointer",
+                    padding: 4,
+                    display: "flex",
+                    borderRadius: 4,
+                    flexShrink: 0,
+                  }}
+                >
+                  <Ic.Copy width={13} height={13} strokeWidth={2} />
+                </button>
+              </div>
+            ))}
+          </div>
+        </Section>
       )}
     </div>
   );
@@ -152,10 +252,10 @@ function ModeToggle({ mode, setMode }: { mode: Mode; setMode: (m: Mode) => void 
           padding: "8px 12px",
           fontSize: 12,
           fontFamily: theme.fontUI,
-          background: active ? hexToRgba(theme.accent, 0.18) : "transparent",
+          background: active ? hexToRgba(theme.accent, 0.16) : C.surface2,
           border: `1px solid ${active ? theme.accent : C.border}`,
           color: active ? theme.accent : C.t1,
-          borderRadius: 6,
+          borderRadius: 8,
           cursor: "pointer",
           fontWeight: active ? 600 : 400,
           transition: "all 0.12s",
@@ -194,28 +294,23 @@ function Output({
         flexDirection: "column",
         gap: 10,
         padding: "14px 16px",
-        background: "var(--row-hov)",
+        background: C.surface2,
         border: `1px solid ${C.border}`,
-        borderRadius: 8,
+        borderRadius: 10,
       }}
     >
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: 8,
-        }}
-      >
+      <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
         <input
           readOnly
           value={result?.value ?? ""}
           style={{
             flex: 1,
-            background: "var(--bg)",
+            minWidth: 0,
+            background: C.bg,
             border: `1px solid ${C.border}`,
-            borderRadius: 6,
+            borderRadius: 7,
             color: C.t1,
-            fontSize: 14,
+            fontSize: 13.5,
             fontFamily: theme.fontMono,
             padding: "10px 12px",
             outline: "none",
@@ -227,16 +322,16 @@ function Output({
           title={t("password.regenerate")}
           style={iconBtnStyle(theme.accent)}
         >
-          <Ic.RefreshCw width={18} height={18} strokeWidth={2} />
+          <Ic.RefreshCw width={17} height={17} strokeWidth={2} />
         </button>
         <button onClick={onCopy} disabled={!result} title={t("password.copy")} style={iconBtnStyle(theme.accent)}>
-          <Ic.Copy width={18} height={18} strokeWidth={2} />
+          <Ic.Copy width={17} height={17} strokeWidth={2} />
         </button>
       </div>
 
       <StrengthMeter score={score} />
 
-      <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, gap: 8, flexWrap: "wrap" }}>
         <span style={{ color: C.t2, fontFamily: theme.fontMono }}>
           {result ? t("password.entropy", { bits: Math.round(result.entropy_bits) }) : ""}
         </span>
@@ -258,7 +353,7 @@ function StrengthMeter({ score }: { score: number }) {
             flex: 1,
             height: 4,
             borderRadius: 2,
-            background: i <= score ? STRENGTH_COLORS[score] : "rgba(255,255,255,0.08)",
+            background: i <= score ? STRENGTH_COLORS[score] : C.border,
             transition: "background 0.18s",
           }}
         />
@@ -285,26 +380,10 @@ function RandomConfig({
           onChange={(v) => setOpts({ ...opts, length: v })}
         />
       </Row>
-      <CheckRow
-        label={t("password.classes.upper")}
-        value={opts.upper}
-        onChange={(v) => setOpts({ ...opts, upper: v })}
-      />
-      <CheckRow
-        label={t("password.classes.lower")}
-        value={opts.lower}
-        onChange={(v) => setOpts({ ...opts, lower: v })}
-      />
-      <CheckRow
-        label={t("password.classes.digits")}
-        value={opts.digits}
-        onChange={(v) => setOpts({ ...opts, digits: v })}
-      />
-      <CheckRow
-        label={t("password.classes.symbols")}
-        value={opts.symbols}
-        onChange={(v) => setOpts({ ...opts, symbols: v })}
-      />
+      <CheckRow label={t("password.classes.upper")} value={opts.upper} onChange={(v) => setOpts({ ...opts, upper: v })} />
+      <CheckRow label={t("password.classes.lower")} value={opts.lower} onChange={(v) => setOpts({ ...opts, lower: v })} />
+      <CheckRow label={t("password.classes.digits")} value={opts.digits} onChange={(v) => setOpts({ ...opts, digits: v })} />
+      <CheckRow label={t("password.classes.symbols")} value={opts.symbols} onChange={(v) => setOpts({ ...opts, symbols: v })} />
       <Row label={t("password.extra")}>
         <TextInput
           value={opts.extra_chars}
@@ -316,6 +395,7 @@ function RandomConfig({
         label={t("password.exclude_ambiguous")}
         value={opts.exclude_ambiguous}
         onChange={(v) => setOpts({ ...opts, exclude_ambiguous: v })}
+        last
       />
     </Section>
   );
@@ -340,26 +420,11 @@ function PassphraseConfig({
         />
       </Row>
       <Row label={t("password.passphrase.separator")}>
-        <SeparatorPicker
-          value={opts.separator}
-          onChange={(v) => setOpts({ ...opts, separator: v })}
-        />
+        <SeparatorPicker value={opts.separator} onChange={(v) => setOpts({ ...opts, separator: v })} />
       </Row>
-      <CheckRow
-        label={t("password.passphrase.capitalize")}
-        value={opts.capitalize}
-        onChange={(v) => setOpts({ ...opts, capitalize: v })}
-      />
-      <CheckRow
-        label={t("password.passphrase.digits")}
-        value={opts.append_digits}
-        onChange={(v) => setOpts({ ...opts, append_digits: v })}
-      />
-      <CheckRow
-        label={t("password.passphrase.symbol")}
-        value={opts.append_symbol}
-        onChange={(v) => setOpts({ ...opts, append_symbol: v })}
-      />
+      <CheckRow label={t("password.passphrase.capitalize")} value={opts.capitalize} onChange={(v) => setOpts({ ...opts, capitalize: v })} />
+      <CheckRow label={t("password.passphrase.digits")} value={opts.append_digits} onChange={(v) => setOpts({ ...opts, append_digits: v })} />
+      <CheckRow label={t("password.passphrase.symbol")} value={opts.append_symbol} onChange={(v) => setOpts({ ...opts, append_symbol: v })} last />
     </Section>
   );
 }
@@ -371,16 +436,16 @@ function Section({ title, children }: { title: string; children: React.ReactNode
       style={{
         display: "flex",
         flexDirection: "column",
-        gap: 4,
-        padding: "12px 16px",
-        background: "var(--sidebar)",
+        gap: 2,
+        padding: "12px 14px",
+        background: C.surface2,
         border: `1px solid ${C.border}`,
-        borderRadius: 8,
+        borderRadius: 10,
       }}
     >
       <div
         style={{
-          fontSize: 10.5,
+          fontSize: 10,
           letterSpacing: "0.08em",
           color: C.t3,
           fontFamily: theme.fontMono,
@@ -402,7 +467,8 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
         display: "flex",
         alignItems: "center",
         justifyContent: "space-between",
-        gap: 16,
+        flexWrap: "wrap",
+        gap: 10,
         padding: "8px 0",
         borderBottom: `1px solid ${C.borderDim}`,
       }}
@@ -417,10 +483,12 @@ function CheckRow({
   label,
   value,
   onChange,
+  last,
 }: {
   label: string;
   value: boolean;
   onChange: (v: boolean) => void;
+  last?: boolean;
 }) {
   const theme = useTheme();
   return (
@@ -430,7 +498,7 @@ function CheckRow({
         alignItems: "center",
         gap: 10,
         padding: "8px 0",
-        borderBottom: `1px solid ${C.borderDim}`,
+        borderBottom: last ? "none" : `1px solid ${C.borderDim}`,
         cursor: "pointer",
       }}
     >
@@ -465,7 +533,7 @@ function RangeSlider({
         max={max}
         value={value}
         onChange={(e) => onChange(+e.target.value)}
-        style={{ width: 120, accentColor: theme.accent }}
+        style={{ width: 110, accentColor: theme.accent }}
       />
       <span
         style={{
@@ -498,10 +566,10 @@ function TextInput({
       placeholder={placeholder}
       onChange={(e) => onChange(e.target.value)}
       style={{
-        width: 130,
-        background: "var(--bg)",
+        width: 124,
+        background: C.bg,
         border: `1px solid ${C.border}`,
-        borderRadius: 5,
+        borderRadius: 6,
         color: C.t1,
         fontSize: 12,
         fontFamily: theme.fontMono,
@@ -532,9 +600,9 @@ function SeparatorPicker({
             style={{
               width: 28,
               height: 28,
-              borderRadius: 4,
+              borderRadius: 6,
               border: `1px solid ${active ? theme.accent : C.border}`,
-              background: active ? hexToRgba(theme.accent, 0.18) : "transparent",
+              background: active ? hexToRgba(theme.accent, 0.16) : C.bg,
               color: active ? theme.accent : C.t1,
               fontSize: 13,
               fontFamily: theme.fontMono,
@@ -552,14 +620,15 @@ function SeparatorPicker({
 
 function iconBtnStyle(color: string): React.CSSProperties {
   return {
-    background: "transparent",
+    background: C.bg,
     border: `1px solid ${C.border}`,
     color,
     cursor: "pointer",
     padding: 8,
-    borderRadius: 6,
+    borderRadius: 7,
     display: "flex",
     alignItems: "center",
     justifyContent: "center",
+    flexShrink: 0,
   };
 }

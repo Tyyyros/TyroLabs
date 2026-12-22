@@ -16,14 +16,15 @@ import { getLinkInfo } from "./clips";
 
 const DEFAULT_CLIPBOARD_SETTINGS: ClipboardSettings = {
   capture_enabled: true,
-  max_history: 200,
+  max_history: 500,
 };
 
 function isTextualItemType(itemType: ItemType): itemType is Exclude<ItemType, "image"> {
   return itemType !== "image";
 }
 
-async function copyTextToClipboard(text: string): Promise<void> {
+/** Copie du texte dans le presse-papiers OS sans déclencher de doublon dans l'historique. */
+export async function copyTextSilently(text: string): Promise<void> {
   await invoke("suppress_next", { text }).catch(() => {});
   try {
     await navigator.clipboard.writeText(text);
@@ -38,6 +39,8 @@ async function copyTextToClipboard(text: string): Promise<void> {
     document.body.removeChild(ta);
   }
 }
+
+const copyTextToClipboard = copyTextSilently;
 
 function liftToHead<T extends { id: number }>(items: T[], id: number): T[] {
   const item = items.find((clip) => clip.id === id);
@@ -168,6 +171,7 @@ export function useClipboardStore() {
         invoke("reorder_clip", { id }).catch(console.error);
       } else {
         setImageClips((prev) => liftToHead(prev, id));
+        invoke("reorder_clip", { id }).catch(console.error);
       }
 
       return true;

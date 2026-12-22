@@ -21,198 +21,196 @@ export function EditorPanel({ item, itemType, onSave, onClose }: Props) {
   const initial = item.text || "";
   const [text, setText] = useState(initial);
   const [anim, setAnim] = useState(false);
+
   useEffect(() => {
     requestAnimationFrame(() => setAnim(true));
   }, []);
 
-  const handleClean = () => setText((t) => t.split('\n').map(l => l.trim()).filter(Boolean).join('\n'));
-  const handleUpper = () => setText((t) => t.toUpperCase());
-  const handleLower = () => setText((t) => t.toLowerCase());
-  const handleTrim = () => setText((t) => t.replace(/[ \t]+/g, ' ').trim());
+  const handleClean = () => setText((v) => v.split("\n").map((l) => l.trim()).filter(Boolean).join("\n"));
+  const handleUpper = () => setText((v) => v.toUpperCase());
+  const handleLower = () => setText((v) => v.toLowerCase());
+  const handleTrim = () => setText((v) => v.replace(/[ \t]+/g, " ").trim());
 
   return (
     <div
       style={{
         flexShrink: 0,
-        background: "var(--bg)",
+        maxHeight: "55vh",
+        background: C.surface3,
         borderTop: `1px solid ${C.border}`,
-        boxShadow: "0 -8px 40px rgba(0,0,0,0.4)",
-        transform: anim ? "translateY(0)" : "translateY(20px)",
+        boxShadow: C.shadowElevated,
+        transform: anim ? "translateY(0)" : "translateY(16px)",
         opacity: anim ? 1 : 0,
-        transition: "all 0.2s ease-out",
+        transition: "all 0.18s cubic-bezier(.22,1,.36,1)",
         display: "flex",
         flexDirection: "column",
-        zIndex: 10,
+        zIndex: 15,
       }}
     >
+      <div
+        style={{
+          padding: "8px 14px",
+          borderBottom: `1px solid ${C.borderDim}`,
+          background: C.surface1,
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          flexShrink: 0,
+        }}
+      >
+        <span style={{ fontSize: 13, fontWeight: 600 }}>
+          {itemType === "image"
+            ? t("editor.title.image")
+            : itemType === "link"
+              ? t("editor.title.link")
+              : t("editor.title.text")}
+        </span>
+        <WinBtn onClick={onClose} title={t("common.close")}>
+          <Ic.X width={15} height={15} strokeWidth={theme.iconStroke} />
+        </WinBtn>
+      </div>
+      <div style={{ padding: "12px 14px 14px", display: "flex", flexDirection: "column", gap: 10, overflowY: "auto" }}>
+        <textarea
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          autoFocus
+          style={{
+            width: "100%",
+            minHeight: itemType === "image" ? 42 : 110,
+            maxHeight: "32vh",
+            background: C.surface2,
+            border: `1px solid ${C.border}`,
+            borderRadius: 7,
+            color: C.t1,
+            fontSize: 13,
+            fontFamily: theme.fontUI,
+            padding: "9px 11px",
+            outline: "none",
+            resize: itemType === "image" ? "none" : "vertical",
+            lineHeight: 1.55,
+          }}
+        />
         <div
           style={{
-            padding: "10px 18px",
-            borderBottom: `1px solid ${C.border}`,
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
+            flexWrap: "wrap",
+            gap: 8,
           }}
         >
-          <span style={{ fontSize: 13, fontWeight: 600 }}>
-            {itemType === "image" ? t("editor.title.image") : itemType === "link" ? t("editor.title.link") : t("editor.title.text")}
-          </span>
-          <WinBtn onClick={onClose} title={t("common.close")}>
-            <Ic.X width={16} height={16} strokeWidth={theme.iconStroke} />
-          </WinBtn>
-        </div>
-        <div style={{ padding: "16px 18px", display: "flex", flexDirection: "column", gap: 12 }}>
-          <textarea
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            autoFocus
-            style={{
-              width: "100%",
-              minHeight: itemType === "image" ? 40 : 140,
-              background: "var(--sidebar)",
-              border: `1px solid ${C.border}`,
-              borderRadius: 6,
-              color: C.t1,
-              fontSize: 13,
-              fontFamily: theme.fontUI,
-              padding: "10px 12px",
-              outline: "none",
-              resize: itemType === "image" ? "none" : "vertical",
-              lineHeight: 1.6,
-            }}
-          />
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-            <div style={{ display: "flex", gap: 4 }}>
-              <button
-                onClick={handleClean}
-                title={t("editor.tool.clean")}
-                style={{
-                  padding: "6px 8px",
-                  background: "transparent",
-                  border: "none",
-                  borderRadius: 4,
-                  color: C.t2,
-                  cursor: "pointer",
-                  display: "flex",
-                  alignItems: "center",
-                }}
-                onMouseEnter={(e) => (e.currentTarget.style.color = C.t1)}
-                onMouseLeave={(e) => (e.currentTarget.style.color = C.t2)}
-              >
-                <Ic.Wand width={18} height={18} strokeWidth={theme.iconStroke} />
-              </button>
-              <button
-                onClick={handleUpper}
-                title={t("editor.tool.upper")}
-                style={{
-                  padding: "6px 8px",
-                  background: "transparent",
-                  border: "none",
-                  borderRadius: 4,
-                  color: C.t2,
-                  cursor: "pointer",
-                  display: "flex",
-                  alignItems: "center",
-                }}
-                onMouseEnter={(e) => (e.currentTarget.style.color = C.t1)}
-                onMouseLeave={(e) => (e.currentTarget.style.color = C.t2)}
-              >
-                <Ic.CaseUpper width={18} height={18} strokeWidth={theme.iconStroke} />
-              </button>
-              <button
-                onClick={handleLower}
-                title={t("editor.tool.lower")}
-                style={{
-                  padding: "6px 8px",
-                  background: "transparent",
-                  border: "none",
-                  borderRadius: 4,
-                  color: C.t2,
-                  cursor: "pointer",
-                  display: "flex",
-                  alignItems: "center",
-                }}
-                onMouseEnter={(e) => (e.currentTarget.style.color = C.t1)}
-                onMouseLeave={(e) => (e.currentTarget.style.color = C.t2)}
-              >
-                <Ic.CaseLower width={18} height={18} strokeWidth={theme.iconStroke} />
-              </button>
-              <button
-                onClick={handleTrim}
-                title={t("editor.tool.trim")}
-                style={{
-                  padding: "6px 8px",
-                  background: "transparent",
-                  border: "none",
-                  borderRadius: 4,
-                  color: C.t2,
-                  cursor: "pointer",
-                  display: "flex",
-                  alignItems: "center",
-                }}
-                onMouseEnter={(e) => (e.currentTarget.style.color = C.t1)}
-                onMouseLeave={(e) => (e.currentTarget.style.color = C.t2)}
-              >
-                <Ic.AlignLeft width={18} height={18} strokeWidth={theme.iconStroke} />
-              </button>
-            </div>
-            
-            <div style={{ display: "flex", gap: 8 }}>
-              <button
-                onClick={onClose}
-                style={{
-                  padding: "7px 18px",
-                  background: "transparent",
-                  border: `1px solid ${C.border}`,
-                  borderRadius: 5,
-                  color: C.t2,
-                  cursor: "pointer",
-                  fontSize: 12,
-                }}
-              >
-                {t("editor.cancel")}
-              </button>
-              {itemType !== "image" && (
-                <button
-                  onClick={() => {
-                    onSave(item.id, text, itemType, true);
-                    onClose();
-                  }}
-                  style={{
-                    padding: "7px 18px",
-                    background: C.accentDim,
-                    border: `1px solid ${C.accent}`,
-                    borderRadius: 5,
-                    color: C.accent,
-                    cursor: "pointer",
-                    fontSize: 12,
-                    fontWeight: 500,
-                  }}
-                >
-                  {t("editor.save.copy")}
-                </button>
-              )}
+          <div style={{ display: "flex", gap: 3 }}>
+            {itemType !== "image" && (
+              <>
+                <ToolBtn onClick={handleClean} title={t("editor.tool.clean")}>
+                  <Ic.Wand width={16} height={16} strokeWidth={theme.iconStroke} />
+                </ToolBtn>
+                <ToolBtn onClick={handleUpper} title={t("editor.tool.upper")}>
+                  <Ic.CaseUpper width={16} height={16} strokeWidth={theme.iconStroke} />
+                </ToolBtn>
+                <ToolBtn onClick={handleLower} title={t("editor.tool.lower")}>
+                  <Ic.CaseLower width={16} height={16} strokeWidth={theme.iconStroke} />
+                </ToolBtn>
+                <ToolBtn onClick={handleTrim} title={t("editor.tool.trim")}>
+                  <Ic.AlignLeft width={16} height={16} strokeWidth={theme.iconStroke} />
+                </ToolBtn>
+              </>
+            )}
+          </div>
+
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginLeft: "auto" }}>
+            <button
+              onClick={onClose}
+              style={{
+                padding: "6px 13px",
+                background: "transparent",
+                border: `1px solid ${C.border}`,
+                borderRadius: 6,
+                color: C.t2,
+                cursor: "pointer",
+                fontSize: 12,
+              }}
+            >
+              {t("editor.cancel")}
+            </button>
+            {itemType !== "image" && (
               <button
                 onClick={() => {
-                  onSave(item.id, text, itemType);
+                  onSave(item.id, text, itemType, true);
                   onClose();
                 }}
                 style={{
-                  padding: "7px 18px",
-                  background: C.accent,
+                  padding: "6px 13px",
+                  background: C.accentDim,
                   border: `1px solid ${C.accent}`,
-                  borderRadius: 5,
-                  color: "#fff",
+                  borderRadius: 6,
+                  color: C.accent,
                   cursor: "pointer",
                   fontSize: 12,
                   fontWeight: 500,
                 }}
               >
-                {t("editor.save")}
+                {t("editor.save.copy")}
               </button>
-            </div>
+            )}
+            <button
+              onClick={() => {
+                onSave(item.id, text, itemType);
+                onClose();
+              }}
+              style={{
+                padding: "6px 13px",
+                background: C.accent,
+                border: `1px solid ${C.accent}`,
+                borderRadius: 6,
+                color: "#fff",
+                cursor: "pointer",
+                fontSize: 12,
+                fontWeight: 600,
+              }}
+            >
+              {t("editor.save")}
+            </button>
           </div>
         </div>
       </div>
+    </div>
+  );
+}
+
+function ToolBtn({
+  onClick,
+  title,
+  children,
+}: {
+  onClick: () => void;
+  title: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      onClick={onClick}
+      title={title}
+      style={{
+        padding: "5px 7px",
+        background: "transparent",
+        border: "none",
+        borderRadius: 5,
+        color: C.t2,
+        cursor: "pointer",
+        display: "flex",
+        alignItems: "center",
+      }}
+      onMouseEnter={(e) => {
+        e.currentTarget.style.color = C.t1;
+        e.currentTarget.style.background = C.rowHov;
+      }}
+      onMouseLeave={(e) => {
+        e.currentTarget.style.color = C.t2;
+        e.currentTarget.style.background = "transparent";
+      }}
+    >
+      {children}
+    </button>
   );
 }

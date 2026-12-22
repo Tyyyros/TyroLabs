@@ -98,10 +98,13 @@ pub fn save_settings(app: &AppHandle, settings: &ClipboardSettings) {
 }
 
 /// Truncate history while preserving grouped (permanent) items.
+/// `max_history == 0` disables truncation (unlimited history).
 /// Returns the list of hashes for images that were removed.
 pub fn truncate_history(history: &mut Vec<Clip>, max_history: usize) -> Vec<String> {
     let mut removed_hashes = Vec::new();
-    let max_history = max_history.max(1);
+    if max_history == 0 {
+        return removed_hashes;
+    }
 
     let (mut ungrouped, grouped): (Vec<_>, Vec<_>) = std::mem::take(history)
         .into_iter()

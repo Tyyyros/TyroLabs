@@ -17,19 +17,47 @@ interface Props {
   images: ImageClip[];
   onCtx: (a: CtxArgs) => void;
   onDoubleClick: (id: number, type: ItemType) => void;
-  gridCols: number;
   selection: Set<number>;
   onSelect: (id: number, e: React.MouseEvent, list: ImageClip[]) => void;
 }
 
-export function ImagesTab({ images, onCtx, onDoubleClick, gridCols, selection, onSelect }: Props) {
+export function ImagesTab({ images, onCtx, onDoubleClick, selection, onSelect }: Props) {
   const theme = useTheme();
+  const { t } = useI18n();
   const sorted = images;
+
+  if (!sorted.length) {
+    return (
+      <div
+        style={{
+          flex: 1,
+          display: "flex",
+          flexDirection: "column",
+          alignItems: "center",
+          justifyContent: "center",
+          gap: 12,
+          color: C.t3,
+          padding: 20,
+          textAlign: "center",
+        }}
+      >
+        <Ic.Image width={32} height={32} style={{ opacity: 0.28 }} />
+        <span style={{ fontSize: 14, color: C.t2 }}>{t("empty.no_images")}</span>
+        <span style={{ fontSize: 11, fontFamily: theme.fontMono }}>
+          {t("empty.copy_or_capture_image")}
+        </span>
+      </div>
+    );
+  }
 
   return (
     <div style={{ flex: 1, overflowY: "auto", padding: 12 }}>
       <div
-        style={{ display: "grid", gridTemplateColumns: `repeat(${gridCols},1fr)`, gap: 10 }}
+        style={{
+          display: "grid",
+          gridTemplateColumns: "repeat(auto-fill, minmax(150px, 1fr))",
+          gap: 10,
+        }}
       >
         {sorted.map((img, i) => (
           <ImgRow
@@ -78,17 +106,20 @@ function ImgRow({
     data: { clipId: img.id, type: "image" },
   });
 
+  const displayName = img.text?.trim() || img.hash;
+
   const style = {
     cursor: isDragging ? "grabbing" : "pointer",
     userSelect: "none" as const,
     outline: img.pinned ? `2px solid ${theme.accent}` : "none",
     outlineOffset: 1,
-    borderRadius: 6,
+    borderRadius: 8,
     transition: "opacity 0.12s",
     transform: toTranslate(transform),
     opacity: isDragging ? 0.5 : 1,
     zIndex: isDragging ? 10 : 1,
     position: "relative" as const,
+    minWidth: 0,
   };
 
   return (
@@ -110,7 +141,7 @@ function ImgRow({
       <div
         style={{
           aspectRatio: "16/10",
-          borderRadius: 5,
+          borderRadius: 7,
           border: `1px solid ${
             hov
               ? C.accent
@@ -121,8 +152,8 @@ function ImgRow({
           position: "relative",
           overflow: "hidden",
           transition: "border-color 0.12s, box-shadow 0.12s",
-          background: `linear-gradient(135deg, hsl(${img.hue},18%,6%) 0%, hsl(${img.hue},12%,10%) 100%)`,
-          boxShadow: selected ? `0 0 0 2px ${hexToRgba(theme.accent, img.pinned ? 0.24 : 0.18)}` : "none",
+          background: `linear-gradient(135deg, hsl(${img.hue},18%,${theme.light ? "92%" : "8%"}) 0%, hsl(${img.hue},12%,${theme.light ? "86%" : "12%"}) 100%)`,
+          boxShadow: selected ? `0 0 0 2px ${hexToRgba(theme.accent, img.pinned ? 0.28 : 0.22)}` : "none",
         }}
       >
         <ImgView hash={img.hash} />
@@ -138,19 +169,20 @@ function ImgRow({
           />
         )}
         {img.pinned && (
-          <div style={{ position: "absolute", top: 4, left: 4, color: theme.accent, zIndex: 1 }}>
-            <Ic.PinFill width={10} height={10} />
+          <div style={{ position: "absolute", top: 5, left: 5, color: theme.accent, zIndex: 1 }}>
+            <Ic.PinFill width={11} height={11} />
           </div>
         )}
         <div
           style={{
             position: "absolute",
             bottom: 4,
-            left: 4,
+            left: 5,
             fontSize: 9,
             color: "#fff",
+            textShadow: "0 1px 3px rgba(0,0,0,0.8)",
             fontFamily: theme.fontMono,
-            opacity: 0.4,
+            opacity: 0.75,
             userSelect: "none",
             zIndex: 1,
           }}
@@ -158,18 +190,19 @@ function ImgRow({
           #{index + 1}
         </div>
       </div>
-      <div style={{ marginTop: 5, padding: "0 1px" }}>
+      <div style={{ marginTop: 5, padding: "0 2px" }}>
         <div
+          title={displayName}
           style={{
-            fontSize: 9.5,
-            color: C.t2,
+            fontSize: 10.5,
+            color: C.t1,
             fontFamily: theme.fontMono,
             whiteSpace: "nowrap",
             overflow: "hidden",
             textOverflow: "ellipsis",
           }}
         >
-          {img.hash}
+          {displayName}
         </div>
         <div
           style={{
@@ -179,17 +212,18 @@ function ImgRow({
             color: C.t3,
             fontFamily: theme.fontMono,
             marginTop: 2,
+            gap: 6,
           }}
         >
           <span>{img.dims}</span>
-          <span>{img.date} {img.time}</span>
+          <span>
+            {img.date} {img.time}
+          </span>
         </div>
       </div>
     </div>
   );
 }
-
-
 
 type ImageLoadState = "loading" | "ready" | "error";
 
@@ -212,7 +246,9 @@ function ImgView({ hash }: { hash: string }) {
         console.error("Failed to resolve image path:", e);
         setStatus("error");
       });
-    return () => { active = false; };
+    return () => {
+      active = false;
+    };
   }, [hash]);
 
   if (status === "error") {
@@ -224,9 +260,8 @@ function ImgView({ hash }: { hash: string }) {
           display: "grid",
           placeItems: "center",
           gap: 6,
-          color: "rgba(255,255,255,0.72)",
+          color: C.t2,
           fontSize: 11,
-          fontFamily: "Inter, system-ui, sans-serif",
           textAlign: "center",
           padding: 12,
         }}
@@ -266,11 +301,10 @@ function ImgView({ hash }: { hash: string }) {
           style={{
             position: "absolute",
             inset: 0,
-            background: "linear-gradient(135deg, rgba(255,255,255,0.05), rgba(255,255,255,0.02))",
+            background: "linear-gradient(135deg, rgba(128,128,128,0.08), rgba(128,128,128,0.02))",
           }}
         />
       )}
     </>
   );
 }
-

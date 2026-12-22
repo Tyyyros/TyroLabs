@@ -16,35 +16,36 @@ TypeScript and Vite 7.
 - **Add to a note** from the right-click context menu on any clip (text, link, image). Opens a centered picker with search + recent notes + "+ New note". Multi-selection of same-type items is honored — every selected clip is appended in one update, in visible order.
 - Password generator tool: random charset mode (length, classes, custom chars,
   ambiguous-char filter) and passphrase mode (EFF-style wordlist, separator,
-  digits, symbol). Strength meter via `zxcvbn`.
-- **Translation tool**: Translate text directly within the application using the free Google Translate API (no API key required). Features automatic source language detection, swap languages, copy to clipboard, and responsive layout.
+  digits, symbol). Strength meter via `zxcvbn`, privacy-safe clipboard copy
+  (`suppress_next`), optional 30 s clipboard auto-clear, and ephemeral session history.
+- **Translation tool**: Translate text directly within the application using the free Google Translate API (no API key required, async POST for long texts). Features automatic source language detection with detected-language badge, language swap, copy without polluting clipboard history, `Ctrl+Enter` shortcut, and right-click "Translate" from clipboard items.
 - Screen capture with two **dedicated sidebar buttons**: regular image
-  capture (with normal / 5s-delayed sub-modes) and **OCR capture** that
+  capture (with normal / cancelable 5s-delayed sub-modes) and **OCR capture** that
   extracts text from the selected region via `Windows.Media.Ocr` and drops
-  it into the clipboard. Mode is decided at trigger time — the overlay has
-  no UI of its own beyond the selection rectangle.
-- System info drawer with full diagnostics: hostname, local IPs, public IP
-  (lazy), MAC addresses, DNS servers, OS, CPU, RAM, disks, GPU + driver,
-  installed Java versions, top processes (with kill).
-- Bilingual interface: full FR/EN i18n with the language toggle in Settings.
-- Collections with drag and drop through `@dnd-kit/core` (clipboard silos and notes silo).
+  it into the clipboard. Targets the monitor under the mouse cursor, shows a
+  distinct Image vs OCR mode badge in the overlay, copies screenshots directly
+  to the OS clipboard, and respects background visibility when triggered from the tray.
+- System info drawer with full diagnostics (Windows 11 24H2+ CIM GPU detection,
+  `ureq` public IP lookup, `CREATE_NO_WINDOW` subprocesses, and live refresh):
+  hostname, local IPs, public IP (lazy), MAC addresses, DNS servers, OS, CPU,
+  RAM, disks, GPU + driver, installed Java versions.
+- Bilingual interface: full FR/EN i18n with the language toggle in Settings (updates the system tray menu live without restart).
+- Collections with drag and drop through `@dnd-kit/core` (clipboard silos and notes silo) with confirmation modals and inline rename.
 - In-memory Rust state synchronized to a JSON store to avoid repeated disk reads.
-- Persisted clipboard settings for automatic capture and history limits.
-- Image clipboard support with files stored under the app data directory and served through Tauri's `asset://` protocol.
-- Inline image paste / drop in notes, persisted under `notes_assets/` and garbage collected when notes change or are deleted.
+- Persisted clipboard settings for automatic capture and extended history limits (presets up to 25,000 items or Unlimited).
+- Image clipboard support with files stored under the app data directory and served through Tauri's `asset://` protocol, with editable captions and responsive thumbnail grid.
+- Inline image paste / drop in notes, persisted under `notes_assets/` and garbage collected (for both `note-asset://` and resolved `asset.localhost` URLs) when notes change or are deleted.
 - Automatic cleanup for image files removed from history or truncated by history limits.
 - Markdown export through the Tauri save dialog.
 - Windows startup launch control through the official Tauri autostart plugin.
-- Custom title bar, tray integration and system info drawer.
-- Theme switching through local theme tokens. The selected theme and
-  language are persisted across launches; scrollbars follow the active
-  accent color.
+- Custom title bar with sleek geometric `AnimatedLogo`, persisted window bounds & always-on-top state, responsive layout down to `480×360`, tray integration and system info drawer.
+- Multi-tier surface design tokens with 10 themes (5 dark, 5 crisp light), locally bundled WOFF2 fonts (`@fontsource/*`), and toggleable theme-matched `AmbientBackground` glows and micro-patterns.
 - **Unified, sortable sidebar**: every navigation icon — clipboard tabs,
-  Notes, Password, Capture (with normal/delayed/OCR sub-options),
+  Notes, Password, Translation, Capture (with normal/delayed sub-options), OCR,
   System — lives in a single drag-to-reorder column. Order persists per
   user. Settings is located on the Titlebar to the right of the pin button.
 - **System tray menu**: redesigned with a Capture submenu (Normal / Delayed
-  / OCR) and labels in the active language at boot.
+  / OCR) and labels updated live when switching language.
 
 ## Stack
 
@@ -54,17 +55,18 @@ TypeScript and Vite 7.
 | Backend | Rust |
 | Frontend | React 19 + TypeScript |
 | Build tool | Vite 7 |
-| Styling | Inline theme tokens and CSS variables |
+| Styling | Inline multi-tier theme tokens, CSS variables, optional `AmbientBackground` |
+| Fonts | Self-hosted WOFF2 via `@fontsource/*` (`Space Grotesk`, `JetBrains Mono`, `Outfit`, `Syne`, `IBM Plex Mono`) |
 | Icons | Local SVG icon set in `src/components/icons.tsx` |
 | Drag and drop | `@dnd-kit/core` |
-| Notes Rich Text editor | TipTap 2 (`@tiptap/core`, `@tiptap/react`, `@tiptap/starter-kit`, `@tiptap/extension-image`, `@tiptap/suggestion`) |
+| Notes Rich Text editor | TipTap 2 (`@tiptap/core`, `@tiptap/react`, `@tiptap/starter-kit`, `@tiptap/extension-image`, `@tiptap/extension-link`, `@tiptap/suggestion`) |
 | Notes Markdown export | `tiptap-markdown` (TipTap JSON → Markdown for `.md` export only) |
 | Save dialog | `tauri-plugin-dialog`, `@tauri-apps/plugin-dialog` |
 | Startup integration | `tauri-plugin-autostart`, `@tauri-apps/plugin-autostart` |
 | OCR | `windows` (features `Media_Ocr` + `Graphics_Imaging` + `Security_Cryptography`) + `windows-future` |
 | Password generator | `rand`, `zxcvbn`, embedded EFF-style wordlist |
 | Translator | `ureq` (version 2.10, with JSON and TLS features) |
-| System diagnostics | `sysinfo`, `local-ip-address`, `ipconfig`/`wmic` parsing |
+| System diagnostics | `sysinfo`, `local-ip-address`, `ipconfig` + PowerShell CIM (`CREATE_NO_WINDOW`), `ureq` public IP |
 | i18n | In-house `useI18n()` hook + `STRINGS` dictionary (`src/lib/i18n.tsx`, `src/lib/strings.ts`) |
 
 ## Requirements

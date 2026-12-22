@@ -5,25 +5,28 @@ export function Toast({ msg }: { msg: string }) {
     <div
       style={{
         position: "fixed",
-        bottom: 38,
+        bottom: 36,
         left: "50%",
         transform: "translateX(-50%)",
-        background: "var(--sidebar)",
+        background: C.surface3,
         border: `1px solid ${C.border}`,
-        borderRadius: 6,
-        padding: "7px 18px",
+        borderRadius: 8,
+        padding: "7px 16px",
         fontSize: 11.5,
         color: C.t1,
         fontFamily: "var(--font-mono)",
         zIndex: 900,
-        boxShadow: "0 4px 20px rgba(0,0,0,0.6)",
+        maxWidth: "calc(100vw - 32px)",
+        textAlign: "center",
+        boxShadow: C.shadowElevated,
+        backdropFilter: "blur(12px)",
         pointerEvents: "none",
-        animation: "toastFade 0.2s ease-out forwards",
+        animation: "toastFade 0.18s ease-out forwards",
       }}
     >
       <style>{`
         @keyframes toastFade {
-          from { opacity: 0; transform: translate(-50%, 10px); }
+          from { opacity: 0; transform: translate(-50%, 8px); }
           to { opacity: 1; transform: translate(-50%, 0); }
         }
       `}</style>

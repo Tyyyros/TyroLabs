@@ -47,11 +47,10 @@ export function useClipboardViews({
     const countClip = (clip: AnyClip) => {
       if (clip.collection_id) counts[clip.collection_id] = (counts[clip.collection_id] || 0) + 1;
     };
+    // Les clips Links sont déjà dans textClips avec un collection_id unique globalement :
+    // compter textClips + imageClips couvre les 3 silos sans double comptage.
     textClips.forEach(countClip);
     imageClips.forEach(countClip);
-    // Les clips Links sont des TextClip filtrés — ils ont leur propre silo de
-    // collections, il faut les compter séparément pour que les badges s'affichent.
-    textClips.filter((c) => isLinkOrPath(c.text)).forEach(countClip);
     return counts;
   }, [textClips, imageClips]);
 
@@ -127,6 +126,9 @@ function filterByQuery(clips: AnyClip[], query: string) {
   if (!query) return clips;
   return clips.filter((clip) => {
     if (clip.type !== "image") return clip.text.toLowerCase().includes(query);
-    return clip.hash.toLowerCase().includes(query);
+    return (
+      (clip.text || "").toLowerCase().includes(query) ||
+      clip.hash.toLowerCase().includes(query)
+    );
   });
 }

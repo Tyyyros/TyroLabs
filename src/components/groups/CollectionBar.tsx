@@ -37,6 +37,7 @@ function CollectionSlot({
   const [editName, setEditName] = useState(collection.name);
   const inputRef = useRef<HTMLInputElement>(null);
   const theme = useTheme();
+  const { t } = useI18n();
   const { isOver, setNodeRef } = useDroppable({ id: `collection-drop-${collection.id}`, data: { collectionId: collection.id } });
 
   useEffect(() => {
@@ -69,8 +70,12 @@ function CollectionSlot({
         maxWidth: 140,
         height: 36,
         borderRadius: 8,
-        border: isOver ? `2px solid ${collection.color}` : `1px solid ${collection.color}`,
-        background: isOver ? hexToRgba(collection.color, 0.18) : "transparent",
+        border: isOver ? `2px solid ${collection.color}` : `1px solid ${active ? collection.color : hexToRgba(collection.color, 0.55)}`,
+        background: isOver
+          ? hexToRgba(collection.color, 0.2)
+          : active
+            ? hexToRgba(collection.color, 0.14)
+            : C.surface2,
         display: "flex",
         alignItems: "center",
         padding: "0 10px",
@@ -107,7 +112,7 @@ function CollectionSlot({
             color: collection.color,
             fontFamily: theme.fontUI,
             fontWeight: 600,
-            background: "rgba(255,255,255,0.06)",
+            background: C.surface2,
             border: `1px solid ${collection.color}`,
             borderRadius: 4,
             outline: "none",
@@ -116,6 +121,7 @@ function CollectionSlot({
         />
       ) : (
         <span
+          title={t("collections.rename.hint")}
           onDoubleClick={(e) => {
             e.stopPropagation();
             setEditName(collection.name);
@@ -130,7 +136,6 @@ function CollectionSlot({
             textOverflow: "ellipsis",
             flex: 1,
             fontWeight: active ? 600 : 400,
-            pointerEvents: "none",
           }}
         >
           {collection.name}

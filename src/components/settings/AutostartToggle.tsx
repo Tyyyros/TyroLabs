@@ -65,7 +65,7 @@ export function AutostartToggle() {
         <div
           style={{
             padding: "6px 0 10px",
-            color: "#FCA5A5",
+            color: C.danger,
             fontSize: 11,
             lineHeight: "15px",
             display: "flex",
@@ -80,7 +80,7 @@ export function AutostartToggle() {
             style={{
               background: "none",
               border: "none",
-              color: "#FCA5A5",
+              color: C.danger,
               fontSize: 11,
               fontWeight: 600,
               textDecoration: "underline",

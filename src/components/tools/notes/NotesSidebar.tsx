@@ -6,6 +6,7 @@ import { useTheme } from "../../../lib/theme";
 import { useI18n } from "../../../lib/i18n";
 import { C, hexToRgba } from "../../../lib/colors";
 import { Ic } from "../../icons";
+import { ConfirmationModal } from "../../groups/ConfirmationModal";
 
 interface Props {
   collections: Collection[];
@@ -38,16 +39,17 @@ export function NotesSidebar({
 }: Props) {
   const theme = useTheme();
   const { t } = useI18n();
+  const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
 
   return (
     <aside
       style={{
-        width: 200,
+        width: "clamp(156px, 24vw, 200px)",
         flexShrink: 0,
         borderRight: `1px solid ${C.border}`,
         display: "flex",
         flexDirection: "column",
-        background: "var(--sidebar)",
+        background: C.surface1,
         overflowY: "auto",
       }}
     >
@@ -75,7 +77,7 @@ export function NotesSidebar({
             count={collectionCounts[c.id] ?? 0}
             onSelect={() => onSelectCollection(c.id)}
             onRename={(name) => onRenameCollection(c.id, name)}
-            onDelete={() => onDeleteCollection(c.id)}
+            onDelete={() => setDeleteConfirmId(c.id)}
           />
         ))}
       </Section>
@@ -124,6 +126,19 @@ export function NotesSidebar({
           </div>
         )}
       </Section>
+
+      <ConfirmationModal
+        open={!!deleteConfirmId}
+        title={t("notes.collection.delete.confirm.title")}
+        message={t("notes.collection.delete.confirm.message")}
+        onConfirm={() => {
+          if (deleteConfirmId) {
+            onDeleteCollection(deleteConfirmId);
+            setDeleteConfirmId(null);
+          }
+        }}
+        onCancel={() => setDeleteConfirmId(null)}
+      />
     </aside>
   );
 }

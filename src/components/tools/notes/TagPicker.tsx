@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useTheme } from "../../../lib/theme";
+import { useI18n } from "../../../lib/i18n";
 import { C, hexToRgba } from "../../../lib/colors";
 import { Ic } from "../../icons";
 
@@ -12,6 +13,7 @@ interface Props {
 /** Compact, inline tag input. Suggestions come from the existing note set. */
 export function TagPicker({ tags, suggestions = [], onChange }: Props) {
   const theme = useTheme();
+  const { t } = useI18n();
   const [draft, setDraft] = useState("");
   const [open, setOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -90,7 +92,7 @@ export function TagPicker({ tags, suggestions = [], onChange }: Props) {
           }
         }}
         onFocus={() => setOpen(true)}
-        placeholder={tags.length ? "" : "Ajouter un tag…"}
+        placeholder={tags.length ? "" : t("notes.tag.placeholder")}
         style={{
           flex: 1,
           minWidth: 80,
@@ -109,12 +111,12 @@ export function TagPicker({ tags, suggestions = [], onChange }: Props) {
             top: "100%",
             left: 0,
             marginTop: 4,
-            background: "var(--bg)",
+            background: C.surface3,
             border: `1px solid ${C.border}`,
-            borderRadius: 6,
+            borderRadius: 8,
             padding: 4,
             minWidth: 140,
-            boxShadow: "0 10px 24px rgba(0,0,0,0.35)",
+            boxShadow: C.shadowElevated,
             zIndex: 50,
           }}
         >

@@ -18,10 +18,12 @@ interface TipTapDoc {
   content: TipTapNode[];
 }
 
-const EMPTY_DOC: TipTapDoc = { type: "doc", content: [] };
+function emptyDoc(): TipTapDoc {
+  return { type: "doc", content: [] };
+}
 
 function parseDoc(body: string): TipTapDoc {
-  if (!body.trim()) return { ...EMPTY_DOC };
+  if (!body.trim()) return emptyDoc();
   try {
     const parsed = JSON.parse(body);
     if (parsed && typeof parsed === "object" && parsed.type === "doc") {
@@ -29,9 +31,9 @@ function parseDoc(body: string): TipTapDoc {
       if (!Array.isArray(doc.content)) doc.content = [];
       return doc;
     }
-    return { ...EMPTY_DOC };
+    return emptyDoc();
   } catch {
-    return { ...EMPTY_DOC };
+    return emptyDoc();
   }
 }
 

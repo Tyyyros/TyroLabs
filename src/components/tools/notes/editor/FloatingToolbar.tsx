@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { Editor } from "@tiptap/core";
 
 import { useTheme } from "../../../../lib/theme";
+import { useI18n } from "../../../../lib/i18n";
 import { C } from "../../../../lib/colors";
 import { Ic } from "../../../icons";
 
@@ -17,6 +18,7 @@ interface ToolbarPosition {
 /** Bubble-style floating toolbar that appears above the current selection. */
 export function FloatingToolbar({ editor }: Props) {
   const theme = useTheme();
+  const { t } = useI18n();
   const [pos, setPos] = useState<ToolbarPosition | null>(null);
 
   useEffect(() => {
@@ -34,19 +36,23 @@ export function FloatingToolbar({ editor }: Props) {
       try {
         const start = view.coordsAtPos(from);
         const end = view.coordsAtPos(to);
-        const top = Math.min(start.top, end.top);
-        const left = (start.left + end.left) / 2;
-        setPos({ top, left });
+        const rawTop = Math.min(start.top, end.top) - 42;
+        const clampedTop = rawTop < 56 ? Math.max(start.bottom, end.bottom) + 8 : rawTop;
+        const rawLeft = (start.left + end.left) / 2;
+        const clampedLeft = Math.max(116, Math.min(window.innerWidth - 116, rawLeft));
+        setPos({ top: clampedTop, left: clampedLeft });
       } catch {
         setPos(null);
       }
     };
+    const handleBlur = () => setPos(null);
     editor.on("selectionUpdate", update);
     editor.on("transaction", update);
-    editor.on("blur", () => setPos(null));
+    editor.on("blur", handleBlur);
     return () => {
       editor.off("selectionUpdate", update);
       editor.off("transaction", update);
+      editor.off("blur", handleBlur);
     };
   }, [editor]);
 
@@ -77,7 +83,7 @@ export function FloatingToolbar({ editor }: Props) {
         color: active ? "#fff" : C.t1,
         border: "none",
         padding: "4px 6px",
-        borderRadius: 4,
+        borderRadius: 5,
         cursor: "pointer",
         display: "flex",
         alignItems: "center",
@@ -91,53 +97,54 @@ export function FloatingToolbar({ editor }: Props) {
     <div
       style={{
         position: "fixed",
-        top: pos.top - 38,
+        top: pos.top,
         left: pos.left,
         transform: "translateX(-50%)",
-        background: "var(--bg)",
+        background: C.surface3,
         border: `1px solid ${C.border}`,
-        borderRadius: 6,
+        borderRadius: 8,
         padding: 3,
         display: "flex",
         gap: 1,
-        boxShadow: "0 8px 22px rgba(0,0,0,0.45)",
+        boxShadow: C.shadowElevated,
+        backdropFilter: "blur(12px)",
         zIndex: 200,
       }}
     >
       <Btn
         icon={<Ic.Bold width={13} height={13} />}
-        title="Gras"
+        title={t("notes.toolbar.bold")}
         active={isActive("bold")}
         onClick={() => editor.chain().focus().toggleBold().run()}
       />
       <Btn
         icon={<Ic.Italic width={13} height={13} />}
-        title="Italique"
+        title={t("notes.toolbar.italic")}
         active={isActive("italic")}
         onClick={() => editor.chain().focus().toggleItalic().run()}
       />
       <Btn
         icon={<Ic.Code width={13} height={13} />}
-        title="Code"
+        title={t("notes.toolbar.code")}
         active={isActive("code")}
         onClick={() => editor.chain().focus().toggleCode().run()}
       />
       <div style={{ width: 1, background: C.borderDim, margin: "2px 2px" }} />
       <Btn
         icon={<Ic.H1 width={13} height={13} />}
-        title="Titre 1"
+        title={t("notes.toolbar.h1")}
         active={isActive("heading", { level: 1 })}
         onClick={() => editor.chain().focus().toggleHeading({ level: 1 }).run()}
       />
       <Btn
         icon={<Ic.H2 width={13} height={13} />}
-        title="Titre 2"
+        title={t("notes.toolbar.h2")}
         active={isActive("heading", { level: 2 })}
         onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}
       />
       <Btn
         icon={<Ic.Quote width={13} height={13} />}
-        title="Citation"
+        title={t("notes.toolbar.quote")}
         active={isActive("blockquote")}
         onClick={() => editor.chain().focus().toggleBlockquote().run()}
       />

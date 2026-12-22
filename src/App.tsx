@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { MouseEvent } from "react";
 import { DndContext, DragOverlay, PointerSensor, pointerWithin, useSensor, useSensors } from "@dnd-kit/core";
 import type { DragEndEvent, DragStartEvent, Modifier } from "@dnd-kit/core";
@@ -7,6 +7,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { Ic } from "./components/icons";
 import { CollectionBar } from "./components/groups/CollectionBar";
 import { CreateCollectionModal } from "./components/groups/CreateCollectionModal";
+import { AmbientBackground } from "./components/layout/AmbientBackground";
 import { Sidebar } from "./components/layout/Sidebar";
 import { StatusBar } from "./components/layout/StatusBar";
 import { TitleBar } from "./components/layout/TitleBar";
@@ -67,12 +68,29 @@ const snapOverlayToCursor: Modifier = ({
   };
 };
 
-export default function App({ initialTheme = "command" }: { initialTheme?: ThemeId }) {
+interface AppProps {
+  initialTheme?: ThemeId;
+  initialAmbientEffects?: boolean;
+  initialAlwaysOnTop?: boolean;
+}
+
+export default function App({
+  initialTheme = "command",
+  initialAmbientEffects = true,
+  initialAlwaysOnTop = true,
+}: AppProps) {
   const [activeTab, setActiveTab] = useState<TabId>("text");
   const [search, setSearch] = useState("");
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [ctx, setCtx] = useState<{ x: number; y: number; item: AnyClip; itemType: ItemType } | null>(null);
-  // Thème initialisé via prop (main.tsx a déjà fetch get_app_settings).
   const [themeName, setThemeName] = useState<ThemeId>(initialTheme);
+  const [ambientEffects, setAmbientEffects] = useState<boolean>(initialAmbientEffects);
+  const [alwaysOnTop, setAlwaysOnTop] = useState<boolean>(initialAlwaysOnTop);
+
+  // Sync if boot props arrive/change later.
+  useEffect(() => setThemeName(initialTheme), [initialTheme]);
+  useEffect(() => setAmbientEffects(initialAmbientEffects), [initialAmbientEffects]);
+  useEffect(() => setAlwaysOnTop(initialAlwaysOnTop), [initialAlwaysOnTop]);
 
   const handleThemeChange = useCallback((next: ThemeId) => {
     setThemeName(next);
@@ -80,6 +98,24 @@ export default function App({ initialTheme = "command" }: { initialTheme?: Theme
       console.error("[set_app_settings] theme failed:", error);
     });
   }, []);
+
+  const handleAmbientEffectsChange = useCallback((enabled: boolean) => {
+    setAmbientEffects(enabled);
+    invoke("set_app_settings", { settings: { ambient_effects: enabled } }).catch((error) => {
+      console.error("[set_app_settings] ambient_effects failed:", error);
+    });
+  }, []);
+
+  const handleToggleAlwaysOnTop = useCallback(() => {
+    setAlwaysOnTop((prev) => {
+      const next = !prev;
+      invoke("set_app_settings", { settings: { always_on_top: next } }).catch((error) => {
+        console.error("[set_app_settings] always_on_top failed:", error);
+      });
+      return next;
+    });
+  }, []);
+
   const [sysOpen, setSysOpen] = useState(false);
   const [settOpen, setSettOpen] = useState(false);
   const [activeCollectionId, setActiveCollectionId] = useState<string | null>(null);
@@ -87,17 +123,19 @@ export default function App({ initialTheme = "command" }: { initialTheme?: Theme
   type DragItem = { id: number | string; type: ItemType | "note" };
   const [activeDragItem, setActiveDragItem] = useState<DragItem | null>(null);
   const [editingItem, setEditingItem] = useState<{ item: AnyClip; type: ItemType } | null>(null);
-  const [alwaysOnTop, setAlwaysOnTop] = useState(true);
   const [notePickerClip, setNotePickerClip] = useState<{ items: AnyClip[]; type: ItemType } | null>(null);
   const [pendingOpenNoteId, setPendingOpenNoteId] = useState<string | null>(null);
+  const [pendingTranslateText, setPendingTranslateText] = useState<string | null>(null);
 
   const theme = THEMES[themeName];
   const { toast, fire } = useToast();
-  const { t, lang } = useI18n();
+  const { t } = useI18n();
   const {
+    selectedId,
     selection,
     clearSelection,
     selectOnly,
+    selectAll,
     handleSelect,
   } = useClipboardSelection();
   const store = useClipboardStore();
@@ -154,17 +192,37 @@ export default function App({ initialTheme = "command" }: { initialTheme?: Theme
     clearSelection();
   }, [clearSelection]);
 
-  const dismissAll = useCallback(() => {
-    dismissMenus();
-    setEditingItem(null);
-  }, [dismissMenus]);
+  // Pile Escape hiérarchique : ferme toujours l'overlay/modal le plus au-dessus d'abord.
+  const handleEscape = useCallback(() => {
+    if (ctx) {
+      setCtx(null);
+      return;
+    }
+    if (notePickerClip) {
+      setNotePickerClip(null);
+      return;
+    }
+    if (createCollectionOpen) {
+      setCreateCollectionOpen(false);
+      return;
+    }
+    if (editingItem) {
+      setEditingItem(null);
+      return;
+    }
+    if (settOpen) {
+      setSettOpen(false);
+      return;
+    }
+    if (sysOpen) {
+      setSysOpen(false);
+      return;
+    }
+    clearSelection();
+  }, [clearSelection, createCollectionOpen, ctx, editingItem, notePickerClip, settOpen, sysOpen]);
 
-  useAppShellEvents({ onDismiss: dismissMenus, onEscape: dismissAll });
+  useAppShellEvents({ onDismiss: dismissMenus, onEscape: handleEscape });
 
-  // Ferme le menu contextuel au mousedown en dehors du menu.
-  // dnd-kit appelle preventDefault() sur pointerdown des lignes triables,
-  // ce qui supprime l'événement click — donc le handler click global ne
-  // se déclenche pas de façon fiable. mousedown n'est pas affecté.
   useEffect(() => {
     if (!ctx) return;
     const closeOnOutside = (event: globalThis.MouseEvent) => {
@@ -184,6 +242,7 @@ export default function App({ initialTheme = "command" }: { initialTheme?: Theme
       fire(t("capture.prepare.failed"));
     });
   }, [fire, t]);
+
   const handleOcrCapture = useCallback(() => {
     invoke("prepare_capture", { mode: "ocr" }).catch((error) => {
       console.error(error);
@@ -193,7 +252,10 @@ export default function App({ initialTheme = "command" }: { initialTheme?: Theme
 
   useTauriAppEvents({
     onOpenSettings: useCallback(() => setSettOpen(true), []),
-    onCaptureDone: useCallback(() => setActiveTab("images"), []),
+    onCaptureDone: useCallback(() => {
+      setActiveTab("images");
+      fire(t("capture.save.success"));
+    }, [fire, t]),
     onOcrDone: useCallback(
       (count: number) => fire(t("capture.ocr.success", { count })),
       [fire, t],
@@ -219,6 +281,13 @@ export default function App({ initialTheme = "command" }: { initialTheme?: Theme
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
 
+  const activeClipList = useCallback((): AnyClip[] => {
+    if (activeTab === "text") return filteredText;
+    if (activeTab === "images") return filteredImages;
+    if (activeTab === "links") return filteredLinks;
+    return [];
+  }, [activeTab, filteredImages, filteredLinks, filteredText]);
+
   const selectedTextItems = useCallback(() => {
     const source = activeTab === "links" ? filteredLinks : filteredText;
     return source.filter((clip) => selection.has(clip.id));
@@ -242,13 +311,27 @@ export default function App({ initialTheme = "command" }: { initialTheme?: Theme
     ])
       .then(() => {
         clearSelection();
-        fire(t("toast.deleted.batch", { n: total, s: total > 1 && lang === "fr" ? "s" : "" }));
+        fire(t("toast.deleted.batch", { n: total, s: total > 1 ? "s" : "" }));
       })
       .catch((error) => {
         console.error("[delete_clips] failed:", error);
         fire(t("toast.delete.failed"));
       });
-  }, [activeTab, clearSelection, deleteClips, fire, selectedImageItems, selectedTextItems, t, lang]);
+  }, [activeTab, clearSelection, deleteClips, fire, selectedImageItems, selectedTextItems, t]);
+
+  const handleDoubleClick = useCallback(
+    (id: number, type: ItemType) => {
+      copyAndPromoteClip(id, type)
+        .then((copied) => {
+          if (copied) fire(type === "image" ? t("toast.image_copied") : t("toast.copied"));
+        })
+        .catch((error) => {
+          console.error("[copy_clip] failed:", error);
+          fire(t("toast.copy.failed"));
+        });
+    },
+    [copyAndPromoteClip, fire, t],
+  );
 
   const handleBatchCopy = useCallback(() => {
     const selectedText = selectedTextItems();
@@ -258,9 +341,13 @@ export default function App({ initialTheme = "command" }: { initialTheme?: Theme
     if (!hasText && !hasImages) return;
 
     if (hasImages && !hasText) {
+      if (selectedImages.length === 1) {
+        handleDoubleClick(selectedImages[0].id, "image");
+        return;
+      }
       copyMergedClips(selectedImages, "image")
         .then((copied) => {
-          if (copied) fire(selectedImages.length > 1 ? t("toast.merge.first_image") : t("toast.image_copied"));
+          if (copied) fire(t("toast.merge.first_image"));
         })
         .catch((error) => {
           console.error("[copy_image] failed:", error);
@@ -270,20 +357,67 @@ export default function App({ initialTheme = "command" }: { initialTheme?: Theme
     }
 
     const textType: ItemType = activeTab === "links" ? "link" : "text";
+    if (selectedText.length === 1) {
+      handleDoubleClick(selectedText[0].id, textType);
+      return;
+    }
     copyMergedClips(selectedText, textType)
       .then((copied) => {
-        if (copied) fire(t("toast.merge.batch", { n: selectedText.length, s: selectedText.length > 1 && lang === "fr" ? "s" : "" }));
+        if (copied) fire(t("toast.merge.batch", { n: selectedText.length, s: selectedText.length > 1 ? "s" : "" }));
       })
       .catch((error) => {
         console.error("[copy_text] failed:", error);
         fire(t("toast.copy.failed"));
       });
-  }, [activeTab, copyMergedClips, fire, selectedImageItems, selectedTextItems, t, lang]);
+  }, [activeTab, copyMergedClips, fire, handleDoubleClick, selectedImageItems, selectedTextItems, t]);
+
+  const handleSelectAll = useCallback(() => {
+    const list = activeClipList();
+    if (list.length === 0) return;
+    selectAll(list.map((c) => c.id));
+  }, [activeClipList, selectAll]);
+
+  const handleFocusSearch = useCallback(() => {
+    searchInputRef.current?.focus();
+    searchInputRef.current?.select();
+  }, []);
+
+  const handleArrowNavigate = useCallback(
+    (direction: "up" | "down") => {
+      const list = activeClipList();
+      if (list.length === 0) return;
+      const currentIdx = selectedId !== null ? list.findIndex((c) => c.id === selectedId) : -1;
+      let nextIdx: number;
+      if (currentIdx === -1) {
+        nextIdx = direction === "down" ? 0 : list.length - 1;
+      } else {
+        nextIdx = direction === "down"
+          ? Math.min(list.length - 1, currentIdx + 1)
+          : Math.max(0, currentIdx - 1);
+      }
+      selectOnly(list[nextIdx].id);
+    },
+    [activeClipList, selectedId, selectOnly],
+  );
+
+  const handleEnterActivate = useCallback(() => {
+    if (selectedId === null) return;
+    if (activeTab === "images") handleDoubleClick(selectedId, "image");
+    else if (activeTab === "links") handleDoubleClick(selectedId, "link");
+    else if (activeTab === "text") handleDoubleClick(selectedId, "text");
+  }, [activeTab, handleDoubleClick, selectedId]);
+
+  const anyModalOpen = Boolean(settOpen || sysOpen || createCollectionOpen || notePickerClip || editingItem);
 
   useClipboardShortcuts({
     selectedCount: selection.size,
+    disabled: anyModalOpen,
     onDelete: handleBatchDelete,
     onCopy: handleBatchCopy,
+    onSelectAll: activeSilo ? handleSelectAll : undefined,
+    onFocusSearch: handleFocusSearch,
+    onArrowNavigate: activeSilo ? handleArrowNavigate : undefined,
+    onEnterActivate: activeSilo ? handleEnterActivate : undefined,
   });
 
   const handleDragStart = (event: DragStartEvent) => {
@@ -312,7 +446,6 @@ export default function App({ initialTheme = "command" }: { initialTheme?: Theme
     const activeData = event.active.data.current;
     if (!overData || !activeData) return;
 
-    // Notes drag: { type: "note", noteId } → { collectionId, silo: "notes" }.
     if (
       activeData.type === "note" &&
       typeof activeData.noteId === "string" &&
@@ -329,7 +462,6 @@ export default function App({ initialTheme = "command" }: { initialTheme?: Theme
       return;
     }
 
-    // Clipboard drag (silos text/image/link).
     if (!activeSilo) return;
     const collectionId = overData.collectionId;
     const draggedClipId = activeData.clipId;
@@ -338,23 +470,12 @@ export default function App({ initialTheme = "command" }: { initialTheme?: Theme
     const clipIds = selection.has(draggedClipId) ? Array.from(selection) : [draggedClipId];
     setClipsCollection(clipIds, collectionId, activeSilo)
       .then(() => {
-        fire(t("toast.move.batch", { n: clipIds.length, s: clipIds.length > 1 && lang === "fr" ? "s" : "" }));
+        fire(t("toast.move.batch", { n: clipIds.length, s: clipIds.length > 1 ? "s" : "" }));
         clearSelection();
       })
       .catch((error) => {
         console.error("Move failed:", error);
         fire(t("toast.move.failed"));
-      });
-  };
-
-  const handleDoubleClick = (id: number, type: ItemType) => {
-    copyAndPromoteClip(id, type)
-      .then((copied) => {
-        if (copied) fire(type === "image" ? t("toast.image_copied") : t("toast.copied"));
-      })
-      .catch((error) => {
-        console.error("[copy_clip] failed:", error);
-        fire(t("toast.copy.failed"));
       });
   };
 
@@ -401,23 +522,29 @@ export default function App({ initialTheme = "command" }: { initialTheme?: Theme
               });
           }
         : undefined,
-      open: type === "image"
+      translate: isTextual
         ? () => {
             setCtx(null);
-            openClip(item, "image");
+            const txt = (item as TextClip).text?.trim();
+            if (!txt) return;
+            setPendingTranslateText(txt);
+            setActiveTab("translation");
           }
-        : type === "link"
+        : undefined,
+      open:
+        type === "image"
           ? () => {
               setCtx(null);
-              openClip(item, "link");
+              openClip(item, "image");
             }
-          : undefined,
+          : type === "link"
+            ? () => {
+                setCtx(null);
+                openClip(item, "link");
+              }
+            : undefined,
       addToNote: () => {
         setCtx(null);
-        // Collect every selected item of the same type (preserves visible
-        // order by filtering from the source list rather than the unordered
-        // Set). If selection is empty for any reason, fall back to the
-        // single right-clicked item.
         const source =
           type === "image"
             ? filteredImages
@@ -452,15 +579,27 @@ export default function App({ initialTheme = "command" }: { initialTheme?: Theme
 
   return (
     <ThemeProvider theme={theme}>
-      <div style={{ width: "100vw", height: "100vh", background: "var(--bg)", display: "flex", flexDirection: "column", fontFamily: theme.fontUI, color: C.t1, overflow: "hidden" }}>
+      <div
+        style={{
+          width: "100vw",
+          height: "100vh",
+          background: C.bg,
+          display: "flex",
+          flexDirection: "column",
+          fontFamily: theme.fontUI,
+          color: C.t1,
+          overflow: "hidden",
+        }}
+      >
         <TitleBar
           pinned={alwaysOnTop}
-          onPin={() => setAlwaysOnTop(!alwaysOnTop)}
+          onPin={handleToggleAlwaysOnTop}
           search={search}
           onSearch={setSearch}
           onSettings={() => setSettOpen(true)}
+          searchInputRef={searchInputRef}
         />
-        <div style={{ flex: 1, display: "flex", minHeight: 0 }}>
+        <div style={{ flex: 1, display: "flex", minHeight: 0, minWidth: 0 }}>
           <Sidebar
             activeTab={activeTab}
             onTab={setActiveTab}
@@ -470,111 +609,201 @@ export default function App({ initialTheme = "command" }: { initialTheme?: Theme
             capturePulse={capturePulse}
             delayedCaptureTrigger={delayedCaptureTrigger}
           />
-          <main style={{ flex: 1, position: "relative", display: "flex", flexDirection: "column", minWidth: 0, background: "var(--bg)" }}>
-            <DndContext sensors={sensors} collisionDetection={pointerWithin} onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
-              {activeSilo && (
-                <CollectionBar
-                  collections={activeCollections}
-                  activeCollectionId={activeCollectionId}
-                  onSelectCollection={setActiveCollectionId}
-                  onCreateCollection={() => setCreateCollectionOpen(true)}
-                  onDeleteCollection={(id) => {
-                    deleteCollection(activeSilo, id);
-                    if (activeCollectionId === id) setActiveCollectionId(null);
-                  }}
-                  onRenameCollection={(id, name) => {
-                    const current = activeCollections.find((collection) => collection.id === id);
-                    if (current) updateCollection(activeSilo, id, name, current.icon, current.color);
-                  }}
-                  collectionClipCounts={collectionCounts}
-                />
-              )}
-              <div style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0 }}>
-                {activeTab === "text" && <TextTab clips={filteredText} onCtx={handleCtx} onDoubleClick={handleDoubleClick} selection={selection} onSelect={handleSelect} />}
-                {activeTab === "images" && <ImagesTab images={filteredImages} gridCols={3} onCtx={handleCtx} onDoubleClick={handleDoubleClick} selection={selection} onSelect={handleSelect} />}
-                {activeTab === "links" && <LinksTab links={filteredLinks} onCtx={handleCtx} onDoubleClick={handleDoubleClick} selection={selection} onSelect={handleSelect} />}
-                {activeTab === "notes" && (
-                  <NotesPanel
-                    store={notesStore}
-                    search={search}
-                    fire={fire}
-                    pendingOpenNoteId={pendingOpenNoteId}
-                    onPendingOpenConsumed={() => setPendingOpenNoteId(null)}
+          <main
+            style={{
+              flex: 1,
+              position: "relative",
+              display: "flex",
+              flexDirection: "column",
+              minWidth: 0,
+              minHeight: 0,
+              background: C.bg,
+              overflow: "hidden",
+            }}
+          >
+            <AmbientBackground enabled={ambientEffects} />
+
+            <div
+              style={{
+                flex: 1,
+                position: "relative",
+                zIndex: 1,
+                display: "flex",
+                flexDirection: "column",
+                minWidth: 0,
+                minHeight: 0,
+              }}
+            >
+              <DndContext
+                sensors={sensors}
+                collisionDetection={pointerWithin}
+                onDragStart={handleDragStart}
+                onDragEnd={handleDragEnd}
+              >
+                {activeSilo && (
+                  <CollectionBar
+                    collections={activeCollections}
+                    activeCollectionId={activeCollectionId}
+                    onSelectCollection={setActiveCollectionId}
+                    onCreateCollection={() => setCreateCollectionOpen(true)}
+                    onDeleteCollection={(id) => {
+                      deleteCollection(activeSilo, id);
+                      if (activeCollectionId === id) setActiveCollectionId(null);
+                    }}
+                    onRenameCollection={(id, name) => {
+                      const current = activeCollections.find((collection) => collection.id === id);
+                      if (current) updateCollection(activeSilo, id, name, current.icon, current.color);
+                    }}
+                    collectionClipCounts={collectionCounts}
                   />
                 )}
-                {activeTab === "password" && <PasswordPanel fire={fire} />}
-                {activeTab === "translation" && <TranslationTab />}
-                <DragOverlay adjustScale={false} modifiers={[snapOverlayToCursor]}>
-                  {activeDragItem && (
-                    <div
-                      style={{
-                        height: 22,
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        padding: "0 7px",
-                        background: hexToRgba(theme.accent, 0.95),
-                        color: "#fff",
-                        border: `1px solid ${theme.accent}`,
-                        borderRadius: 11,
-                        fontSize: 10.5,
-                        fontFamily: theme.fontMono,
-                        fontWeight: 600,
-                        boxShadow: "0 3px 10px rgba(0,0,0,0.32)",
-                        gap: 4,
-                        pointerEvents: "none",
-                        animation: "dragOverlayFadeIn 100ms ease-out",
-                      }}
-                    >
-                      {activeDragItem.type === "image" ? (
-                        <Ic.Image width={10} height={10} />
-                      ) : activeDragItem.type === "note" ? (
-                        <Ic.Note width={10} height={10} />
-                      ) : (
-                        <Ic.Text width={10} height={10} />
-                      )}
-                      <span>
-                        {activeDragItem.type === "note"
-                          ? 1
-                          : selection.size > 1
-                            ? selection.size
-                            : 1}
-                      </span>
-                    </div>
+                <div style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0, minWidth: 0 }}>
+                  {activeTab === "text" && (
+                    <TextTab
+                      clips={filteredText}
+                      onCtx={handleCtx}
+                      onDoubleClick={handleDoubleClick}
+                      selection={selection}
+                      onSelect={handleSelect}
+                    />
                   )}
-                </DragOverlay>
-              </div>
-              {editingItem && (
-                <EditorPanel
-                  item={editingItem.item}
-                  itemType={editingItem.type}
-                  onClose={() => setEditingItem(null)}
-                  onSave={(id, text, type, copyAfter) => {
-                    updateTextClip(id, text, type, copyAfter)
-                      .then(() => fire(t("toast.save.success")))
-                      .catch((error) => {
-                        console.error("[update_clip] failed:", error);
-                        fire(t("toast.save.failed"));
-                      });
-                  }}
-                />
-              )}
-            </DndContext>
+                  {activeTab === "images" && (
+                    <ImagesTab
+                      images={filteredImages}
+                      onCtx={handleCtx}
+                      onDoubleClick={handleDoubleClick}
+                      selection={selection}
+                      onSelect={handleSelect}
+                    />
+                  )}
+                  {activeTab === "links" && (
+                    <LinksTab
+                      links={filteredLinks}
+                      onCtx={handleCtx}
+                      onDoubleClick={handleDoubleClick}
+                      selection={selection}
+                      onSelect={handleSelect}
+                    />
+                  )}
+                  {activeTab === "notes" && (
+                    <NotesPanel
+                      store={notesStore}
+                      search={search}
+                      fire={fire}
+                      pendingOpenNoteId={pendingOpenNoteId}
+                      onPendingOpenConsumed={() => setPendingOpenNoteId(null)}
+                    />
+                  )}
+
+                  {/* Gardés montés pour ne jamais perdre l'état lors des changements d'onglets */}
+                  <div
+                    style={{
+                      flex: 1,
+                      minHeight: 0,
+                      minWidth: 0,
+                      display: activeTab === "password" ? "flex" : "none",
+                      flexDirection: "column",
+                    }}
+                  >
+                    <PasswordPanel fire={fire} />
+                  </div>
+                  <div
+                    style={{
+                      flex: 1,
+                      minHeight: 0,
+                      minWidth: 0,
+                      display: activeTab === "translation" ? "flex" : "none",
+                      flexDirection: "column",
+                    }}
+                  >
+                    <TranslationTab
+                      pendingText={pendingTranslateText}
+                      onPendingConsumed={() => setPendingTranslateText(null)}
+                    />
+                  </div>
+
+                  <DragOverlay adjustScale={false} modifiers={[snapOverlayToCursor]}>
+                    {activeDragItem && (
+                      <div
+                        style={{
+                          height: 22,
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                          padding: "0 7px",
+                          background: hexToRgba(theme.accent, 0.95),
+                          color: "#fff",
+                          border: `1px solid ${theme.accent}`,
+                          borderRadius: 11,
+                          fontSize: 10.5,
+                          fontFamily: theme.fontMono,
+                          fontWeight: 600,
+                          boxShadow: "0 3px 10px rgba(0,0,0,0.32)",
+                          gap: 4,
+                          pointerEvents: "none",
+                          animation: "dragOverlayFadeIn 100ms ease-out",
+                        }}
+                      >
+                        {activeDragItem.type === "image" ? (
+                          <Ic.Image width={10} height={10} />
+                        ) : activeDragItem.type === "note" ? (
+                          <Ic.Note width={10} height={10} />
+                        ) : (
+                          <Ic.Text width={10} height={10} />
+                        )}
+                        <span>
+                          {activeDragItem.type === "note"
+                            ? 1
+                            : selection.size > 1
+                              ? selection.size
+                              : 1}
+                        </span>
+                      </div>
+                    )}
+                  </DragOverlay>
+                </div>
+                {editingItem && (
+                  <EditorPanel
+                    item={editingItem.item}
+                    itemType={editingItem.type}
+                    onClose={() => setEditingItem(null)}
+                    onSave={(id, text, type, copyAfter) => {
+                      updateTextClip(id, text, type, copyAfter)
+                        .then(() => fire(t("toast.save.success")))
+                        .catch((error) => {
+                          console.error("[update_clip] failed:", error);
+                          fire(t("toast.save.failed"));
+                        });
+                    }}
+                  />
+                )}
+              </DndContext>
+            </div>
           </main>
         </div>
         <StatusBar
           tab={activeTab}
           visibleCount={activeTab === "notes" ? notesStore.notes.length : statusCount}
-          selectedCount={activeTab === "notes" ? 0 : selection.size}
+          selectedCount={activeTab === "notes" || !activeSilo ? 0 : selection.size}
           collectionName={activeTab === "notes" ? null : activeCollectionName}
         />
-        {ctx && <CtxMenu x={ctx.x} y={ctx.y} item={ctx.item} itemType={ctx.itemType} handlers={getHandlers(ctx.item, ctx.itemType)} />}
+        {ctx && (
+          <CtxMenu
+            x={ctx.x}
+            y={ctx.y}
+            item={ctx.item}
+            itemType={ctx.itemType}
+            handlers={getHandlers(ctx.item, ctx.itemType)}
+          />
+        )}
         {sysOpen && <SysDrawer onClose={() => setSysOpen(false)} />}
         {settOpen && (
           <Settings
             onClose={() => setSettOpen(false)}
             themeName={themeName}
             onThemeChange={handleThemeChange}
+            ambientEffects={ambientEffects}
+            onAmbientEffectsChange={handleAmbientEffectsChange}
             clipboardSettings={clipboardSettings}
             onClipboardSettingsChange={handleSettingsChange}
           />

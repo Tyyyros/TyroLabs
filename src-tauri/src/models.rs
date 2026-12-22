@@ -2,9 +2,9 @@ use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_CAPTURE_ENABLED: bool = true;
-pub const DEFAULT_MAX_HISTORY: usize = 200;
-pub const MIN_MAX_HISTORY: usize = 100;
-pub const MAX_MAX_HISTORY: usize = 5000;
+pub const DEFAULT_MAX_HISTORY: usize = 500;
+pub const MIN_MAX_HISTORY: usize = 50;
+pub const MAX_MAX_HISTORY: usize = 50_000;
 
 fn default_capture_enabled() -> bool {
     DEFAULT_CAPTURE_ENABLED
@@ -33,7 +33,10 @@ impl Default for ClipboardSettings {
 
 impl ClipboardSettings {
     pub fn normalized(mut self) -> Self {
-        self.max_history = self.max_history.clamp(MIN_MAX_HISTORY, MAX_MAX_HISTORY);
+        // 0 signifie historique illimité ; sinon borné entre MIN et MAX.
+        if self.max_history != 0 {
+            self.max_history = self.max_history.clamp(MIN_MAX_HISTORY, MAX_MAX_HISTORY);
+        }
         self
     }
 }

@@ -40,6 +40,10 @@ pub struct StagedCapture {
     /// (évite un re-décodage PNG depuis le disque). Non sérialisé vers le frontend.
     #[serde(skip)]
     pub image: Option<Arc<RgbaImage>>,
+    /// Indique si la fenêtre principale était visible avant la capture, afin de ne pas
+    /// la forcer à s'ouvrir après une capture lancée depuis le tray ou Alt+C en arrière-plan.
+    #[serde(skip)]
+    pub main_was_visible: bool,
 }
 
 #[derive(Default)]

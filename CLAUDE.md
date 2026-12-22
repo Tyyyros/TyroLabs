@@ -10,14 +10,14 @@ un handler Tauri unique côté backend et par un onglet/registre côté frontend
 - **Tauri v2** (backend Rust, fenêtre native Windows)
 - **React 19 + TypeScript** (frontend)
 - **Vite 7** (build)
-- **Styles inline + tokens de thème** via CSS variables (pas de Tailwind, pas
+- **Styles inline + tokens multi-surfaces** via CSS variables (`--bg`, `--surface-1/2/3`, `--hover`, `--shadow-elevated`), `AmbientBackground` optionnel et polices WOFF2 locales (`@fontsource/*`) — pas de Tailwind, tout passe par `useTheme()` et `C` dans `src/lib/colors.ts`
   de framework CSS — tout passe par `useTheme()` et `C` dans
   `src/lib/colors.ts`)
 - **i18n FR/EN** maison via `src/lib/i18n.tsx` + dico `src/lib/strings.ts` ;
   langue persistée via `services/app_settings.rs` (clé store `app.settings`)
 - **Icônes locales SVG** dans `src/components/icons.tsx` (`Ic.*`)
 - `@dnd-kit/core` pour le drag & drop
-- **TipTap 2** pour l'éditeur RTE des Notes (seul éditeur, pas de mode Markdown)
+- **TipTap 2** (`@tiptap/extension-link` inclus) pour l'éditeur RTE des Notes (seul éditeur, pas de mode Markdown)
 - `tiptap-markdown` uniquement pour le pipeline d'export `.md`
 - `tauri-plugin-store` pour la persistance JSON partagée
 - `tauri-plugin-dialog` pour le save dialog (export `.md`)
@@ -25,7 +25,7 @@ un handler Tauri unique côté backend et par un onglet/registre côté frontend
 - **Windows.Media.Ocr** (via `windows-rs` features `Media_Ocr` + `Graphics_Imaging`,
   bloquage via `windows-future::AsyncStatus`) pour l'OCR du tool Capture
 - `zxcvbn` + `rand` + wordlist embarquée pour le tool Password generator
-- `local-ip-address` + parsing `ipconfig` / `wmic` pour les diagnostics système
+- `local-ip-address` + `ipconfig` / PowerShell CIM (`CREATE_NO_WINDOW`, compatible Win11 24H2+) + `ureq` (IP publique) pour les diagnostics système
 - `ureq` (2.10, features `json` + `tls`) pour l'outil Traduction (API Google Translate sans clé)
 
 ## Structure de dossiers
@@ -175,7 +175,7 @@ processus listés peuvent être terminés (commande `kill_process`). L'IP
 publique est résolue en lazy via `get_public_ip` (PowerShell + ipify).
 
 Le service **`services/app_settings.rs`** persiste les préférences globales
-(langue, thème, ordre de la sidebar) sous la clé store `app.settings`. Le
+(langue, thème, `sidebar_order`, `ambient_effects`, `always_on_top`, `window_bounds`) sous la clé store `app.settings`. Le changement de langue reconstruit le menu tray à chaud (`tray::rebuild_tray_menu`), et `max_history` accepte `0` (illimité) ou `50..=50_000`. Le
 setter accepte un `AppSettingsPatch` avec champs optionnels et merge dans
 l'état courant — `I18nProvider`, `App` (thème) et `Sidebar` (ordre)
 hydratent indépendamment au boot et persistent leurs changements sans se

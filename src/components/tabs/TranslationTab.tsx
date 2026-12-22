@@ -1,8 +1,10 @@
-import { useState, useCallback } from "react";
+import { useState, useCallback, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useTheme } from "../../lib/theme";
 import { useI18n } from "../../lib/i18n";
-import { C } from "../../lib/colors";
+import { C, hexToRgba } from "../../lib/colors";
+import { copyTextSilently } from "../../lib/clipboard-store";
+import type { TranslationResult } from "../../types";
 import { Ic } from "../icons";
 
 const LANGUAGES = [
@@ -11,76 +13,110 @@ const LANGUAGES = [
   { code: "DE", name: "Deutsch" },
   { code: "ES", name: "Español" },
   { code: "IT", name: "Italiano" },
+  { code: "PT", name: "Português" },
+  { code: "NL", name: "Nederlands" },
   { code: "JA", name: "日本語" },
   { code: "ZH", name: "中文" },
 ] as const;
 
-export function TranslationTab() {
+interface Props {
+  pendingText?: string | null;
+  onPendingConsumed?: () => void;
+}
+
+export function TranslationTab({ pendingText, onPendingConsumed }: Props) {
   const theme = useTheme();
   const { t, lang } = useI18n();
 
-  // Inputs/Outputs
   const [sourceText, setSourceText] = useState("");
   const [targetText, setTargetText] = useState("");
   const [sourceLang, setSourceLang] = useState<string>("auto");
-  // Par défaut, cible = l'autre langue si fr/en
+  const [detectedLang, setDetectedLang] = useState<string | null>(null);
   const [targetLang, setTargetLang] = useState<string>(lang === "fr" ? "EN" : "FR");
 
-  // UX States
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copyFeedback, setCopyFeedback] = useState(false);
 
-  // Traduire le texte
-  const handleTranslate = useCallback(async () => {
-    if (!sourceText.trim()) {
-      setTargetText("");
-      return;
-    }
+  const runTranslate = useCallback(
+    async (textToTranslate: string, srcLang: string, tgtLang: string) => {
+      if (!textToTranslate.trim()) {
+        setTargetText("");
+        setDetectedLang(null);
+        return;
+      }
 
-    setLoading(true);
+      setLoading(true);
+      setError(null);
+
+      try {
+        const src = srcLang === "auto" ? "" : srcLang;
+        const result = await invoke<TranslationResult>("translate_text", {
+          text: textToTranslate,
+          sourceLang: src,
+          targetLang: tgtLang,
+        });
+        setTargetText(result.translated_text);
+        setDetectedLang(result.detected_lang);
+      } catch (err) {
+        console.error("Translation failed:", err);
+        setError(t("translation.error.generic", { error: String(err) }));
+      } finally {
+        setLoading(false);
+      }
+    },
+    [t],
+  );
+
+  const handleTranslate = useCallback(() => {
+    void runTranslate(sourceText, sourceLang, targetLang);
+  }, [runTranslate, sourceText, sourceLang, targetLang]);
+
+  // Pré-remplit et traduit automatiquement lorsqu'un clip est envoyé via le clic droit "Traduire".
+  useEffect(() => {
+    if (!pendingText) return;
+    setSourceText(pendingText);
+    setSourceLang("auto");
+    setTargetText("");
     setError(null);
+    onPendingConsumed?.();
+    void runTranslate(pendingText, "auto", targetLang);
+  }, [pendingText, onPendingConsumed, runTranslate, targetLang]);
 
-    try {
-      // Si sourceLang === "auto", on laisse détecter (donc on envoie blank en Rust)
-      const src = sourceLang === "auto" ? "" : sourceLang;
-      const result = await invoke<string>("translate_text", {
-        text: sourceText,
-        sourceLang: src,
-        targetLang,
-      });
-      setTargetText(result);
-    } catch (err) {
-      console.error("Translation failed:", err);
-      setError(String(err));
-    } finally {
-      setLoading(false);
-    }
-  }, [sourceText, sourceLang, targetLang]);
-
-  // Copier le résultat
   const handleCopy = useCallback(async () => {
     if (!targetText) return;
     try {
-      await navigator.clipboard.writeText(targetText);
+      await copyTextSilently(targetText);
       setCopyFeedback(true);
-      setTimeout(() => setCopyFeedback(false), 2000);
+      window.setTimeout(() => setCopyFeedback(false), 1800);
     } catch (err) {
       console.error("Failed to copy:", err);
     }
   }, [targetText]);
 
-  // Permuter les langues
+  const effectiveSource = sourceLang === "auto" ? detectedLang : sourceLang;
+  const canSwap = Boolean(effectiveSource && effectiveSource !== targetLang);
+
   const handleSwap = useCallback(() => {
-    if (sourceLang === "auto") return;
-    const prevSource = sourceLang;
+    if (!effectiveSource) return;
+    const matchedCode =
+      LANGUAGES.find((l) => l.code === effectiveSource.slice(0, 2).toUpperCase())?.code ?? null;
+    if (!matchedCode) return;
     setSourceLang(targetLang);
-    setTargetLang(prevSource);
+    setTargetLang(matchedCode);
+    setDetectedLang(null);
     if (targetText) {
       setSourceText(targetText);
-      setTargetText("");
+      setTargetText(sourceText);
     }
-  }, [sourceLang, targetLang, targetText]);
+  }, [effectiveSource, sourceText, targetLang, targetText]);
+
+  const handleClear = () => {
+    setSourceText("");
+    setTargetText("");
+    setDetectedLang(null);
+    setError(null);
+  };
 
   return (
     <div
@@ -88,193 +124,268 @@ export function TranslationTab() {
         flex: 1,
         display: "flex",
         flexDirection: "column",
-        padding: "16px 20px 20px 20px",
+        padding: "14px 16px 16px",
         minHeight: 0,
-        gap: 14,
-        background: "var(--bg)",
+        minWidth: 0,
+        gap: 12,
+        background: "transparent",
+        overflowY: "auto",
       }}
     >
-
-      {/* Main Panels (Source vs Target Split) */}
-      <div style={{ flex: 1, display: "flex", gap: 16, minHeight: 0 }}>
-        {/* Source Text Area (Input) */}
-        <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 8, minWidth: 0 }}>
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-            <span style={{ fontSize: 11, fontWeight: 600, color: C.t2, letterSpacing: "0.03em" }}>
-              {t("translation.source_lang")}
-            </span>
+      {/* Main Panels — responsive flex-wrap so narrow windows stack cleanly */}
+      <div
+        className="tyro-translation-grid"
+        style={{
+          flex: 1,
+          display: "flex",
+          flexWrap: "wrap",
+          gap: 12,
+          minHeight: 200,
+          alignItems: "stretch",
+        }}
+      >
+        {/* Source Panel */}
+        <div
+          style={{
+            flex: "1 1 240px",
+            display: "flex",
+            flexDirection: "column",
+            gap: 8,
+            minWidth: 0,
+            minHeight: 160,
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+              <span style={{ fontSize: 11, fontWeight: 600, color: C.t2, letterSpacing: "0.03em" }}>
+                {t("translation.source_lang")}
+              </span>
+              {sourceLang === "auto" && detectedLang && (
+                <span
+                  style={{
+                    fontSize: 9.5,
+                    fontFamily: theme.fontMono,
+                    color: theme.accent,
+                    background: hexToRgba(theme.accent, 0.12),
+                    padding: "1px 6px",
+                    borderRadius: 99,
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {t("translation.detected", { lang: detectedLang })}
+                </span>
+              )}
+            </div>
             <select
               value={sourceLang}
-              onChange={(e) => setSourceLang(e.target.value)}
-              style={{
-                height: 24,
-                borderRadius: 4,
-                border: `1px solid ${C.borderDim}`,
-                background: "var(--bg)",
-                color: C.t1,
-                fontSize: 11,
-                padding: "0 6px",
-                outline: "none",
-                cursor: "pointer",
+              onChange={(e) => {
+                setSourceLang(e.target.value);
+                setDetectedLang(null);
               }}
+              style={selectStyle(theme.fontUI)}
             >
-              <option value="auto" style={{ background: "var(--bg)", color: C.t1 }}>
+              <option value="auto" style={optionStyle}>
                 {t("translation.detect")}
               </option>
               {LANGUAGES.map((l) => (
-                <option key={l.code} value={l.code} style={{ background: "var(--bg)", color: C.t1 }}>
+                <option key={l.code} value={l.code} style={optionStyle}>
                   {l.name}
                 </option>
               ))}
             </select>
           </div>
 
-          <textarea
-            value={sourceText}
-            onChange={(e) => setSourceText(e.target.value)}
-            placeholder={t("translation.source.placeholder")}
-            style={{
-              flex: 1,
-              borderRadius: 6,
-              border: `1px solid ${C.borderDim}`,
-              background: "rgba(0, 0, 0, 0.12)",
-              color: C.t1,
-              padding: 12,
-              fontSize: 12.5,
-              lineHeight: "1.5",
-              resize: "none",
-              outline: "none",
-              fontFamily: "inherit",
-            }}
-          />
+          <div style={{ flex: 1, position: "relative", display: "flex", minHeight: 120 }}>
+            <textarea
+              value={sourceText}
+              onChange={(e) => setSourceText(e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+                  e.preventDefault();
+                  handleTranslate();
+                }
+              }}
+              placeholder={t("translation.source.placeholder")}
+              style={{
+                flex: 1,
+                borderRadius: 9,
+                border: `1px solid ${C.border}`,
+                background: C.surface2,
+                color: C.t1,
+                padding: "12px 12px 32px 12px",
+                fontSize: 13,
+                lineHeight: 1.55,
+                resize: "none",
+                outline: "none",
+                fontFamily: "inherit",
+              }}
+            />
+            <div
+              style={{
+                position: "absolute",
+                bottom: 8,
+                left: 12,
+                right: 10,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                pointerEvents: "none",
+              }}
+            >
+              <span style={{ fontSize: 10, fontFamily: theme.fontMono, color: C.t3 }}>
+                {t("translation.chars", { count: sourceText.length })}
+              </span>
+              {sourceText && (
+                <button
+                  onClick={handleClear}
+                  title={t("translation.clear")}
+                  style={{
+                    pointerEvents: "auto",
+                    background: "transparent",
+                    border: "none",
+                    color: C.t3,
+                    cursor: "pointer",
+                    padding: "2px 6px",
+                    borderRadius: 4,
+                    fontSize: 10.5,
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 4,
+                  }}
+                >
+                  <Ic.X width={11} height={11} />
+                  <span>{t("translation.clear")}</span>
+                </button>
+              )}
+            </div>
+          </div>
         </div>
 
-        {/* Swap Buttons / Action Area */}
+        {/* Swap Button */}
         <div
           style={{
             display: "flex",
-            flexDirection: "column",
-            justifyContent: "center",
-            gap: 12,
-            width: 32,
             alignItems: "center",
+            justifyContent: "center",
+            flexShrink: 0,
+            alignSelf: "center",
           }}
         >
           <button
             onClick={handleSwap}
-            disabled={sourceLang === "auto"}
-            title="Permuter les langues"
+            disabled={!canSwap}
+            title={t("translation.swap")}
             style={{
               width: 32,
               height: 32,
               borderRadius: "50%",
-              background: "rgba(128, 128, 128, 0.08)",
-              border: `1px solid ${C.borderDim}`,
-              color: sourceLang === "auto" ? C.t3 : C.t2,
+              background: C.surface2,
+              border: `1px solid ${C.border}`,
+              color: canSwap ? C.t2 : C.t3,
+              opacity: canSwap ? 1 : 0.45,
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
-              cursor: sourceLang === "auto" ? "not-allowed" : "pointer",
+              cursor: canSwap ? "pointer" : "not-allowed",
               outline: "none",
               transition: "all 0.15s ease",
             }}
             onMouseEnter={(e) => {
-              if (sourceLang !== "auto") {
-                e.currentTarget.style.background = "rgba(128, 128, 128, 0.15)";
-                e.currentTarget.style.color = C.t1;
+              if (canSwap) {
+                e.currentTarget.style.borderColor = theme.accent;
+                e.currentTarget.style.color = theme.accent;
               }
             }}
             onMouseLeave={(e) => {
-              if (sourceLang !== "auto") {
-                e.currentTarget.style.background = "rgba(128, 128, 128, 0.08)";
+              if (canSwap) {
+                e.currentTarget.style.borderColor = C.border;
                 e.currentTarget.style.color = C.t2;
               }
             }}
           >
-            ⇄
+            <Ic.ArrowLeftRight width={14} height={14} strokeWidth={2} />
           </button>
         </div>
 
-        {/* Target Text Area (Output) */}
-        <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 8, minWidth: 0 }}>
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+        {/* Target Panel */}
+        <div
+          style={{
+            flex: "1 1 240px",
+            display: "flex",
+            flexDirection: "column",
+            gap: 8,
+            minWidth: 0,
+            minHeight: 160,
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
             <span style={{ fontSize: 11, fontWeight: 600, color: C.t2, letterSpacing: "0.03em" }}>
               {t("translation.target_lang")}
             </span>
             <select
               value={targetLang}
               onChange={(e) => setTargetLang(e.target.value)}
-              style={{
-                height: 24,
-                borderRadius: 4,
-                border: `1px solid ${C.borderDim}`,
-                background: "var(--bg)",
-                color: C.t1,
-                fontSize: 11,
-                padding: "0 6px",
-                outline: "none",
-                cursor: "pointer",
-              }}
+              style={selectStyle(theme.fontUI)}
             >
               {LANGUAGES.map((l) => (
-                <option key={l.code} value={l.code} style={{ background: "var(--bg)", color: C.t1 }}>
+                <option key={l.code} value={l.code} style={optionStyle}>
                   {l.name}
                 </option>
               ))}
             </select>
           </div>
 
-          <div style={{ flex: 1, position: "relative", minHeight: 0, display: "flex" }}>
+          <div style={{ flex: 1, position: "relative", minHeight: 120, display: "flex" }}>
             <textarea
               readOnly
               value={targetText}
               placeholder={t("translation.target.placeholder")}
               style={{
                 flex: 1,
-                borderRadius: 6,
-                border: `1px solid ${C.borderDim}`,
-                background: "rgba(0, 0, 0, 0.16)",
+                borderRadius: 9,
+                border: `1px solid ${C.border}`,
+                background: C.surface1,
                 color: C.t1,
-                padding: 12,
-                fontSize: 12.5,
-                lineHeight: "1.5",
+                padding: "12px 12px 38px 12px",
+                fontSize: 13,
+                lineHeight: 1.55,
                 resize: "none",
                 outline: "none",
                 fontFamily: "inherit",
               }}
             />
 
-            {/* Quick copy overlay button */}
             {targetText && (
               <button
                 onClick={handleCopy}
                 style={{
                   position: "absolute",
-                  bottom: 12,
-                  right: 12,
-                  height: 26,
+                  bottom: 10,
+                  right: 10,
+                  height: 28,
                   padding: "0 10px",
-                  borderRadius: 4,
-                  background: "rgba(128, 128, 128, 0.12)",
-                  border: `1px solid ${C.borderDim}`,
+                  borderRadius: 6,
+                  background: copyFeedback ? hexToRgba(theme.accent, 0.18) : C.surface2,
+                  border: `1px solid ${copyFeedback ? theme.accent : C.border}`,
                   color: copyFeedback ? theme.accent : C.t2,
-                  fontSize: 10,
+                  fontSize: 11,
                   fontWeight: 600,
                   cursor: "pointer",
                   display: "flex",
                   alignItems: "center",
-                  gap: 4,
+                  gap: 5,
                   outline: "none",
                   transition: "all 0.15s ease",
                 }}
-                onMouseEnter={(e) => (e.currentTarget.style.background = "rgba(128, 128, 128, 0.22)")}
-                onMouseLeave={(e) => (e.currentTarget.style.background = "rgba(128, 128, 128, 0.12)")}
               >
                 {copyFeedback ? (
-                  <>✓ {t("sys.copy.success")}</>
+                  <>
+                    <Ic.Check width={12} height={12} strokeWidth={2.5} />
+                    <span>{t("sys.copy.success")}</span>
+                  </>
                 ) : (
                   <>
-                    <span style={{ fontSize: 11 }}>📋</span>
+                    <Ic.Copy width={12} height={12} strokeWidth={2} />
                     <span>{t("common.copy")}</span>
                   </>
                 )}
@@ -290,7 +401,9 @@ export function TranslationTab() {
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
-          gap: 20,
+          gap: 14,
+          flexWrap: "wrap",
+          flexShrink: 0,
         }}
       >
         <div style={{ flex: 1, minWidth: 0 }}>
@@ -298,13 +411,16 @@ export function TranslationTab() {
             <span
               style={{
                 color: C.danger,
-                fontSize: 11,
+                fontSize: 11.5,
                 fontWeight: 500,
-                display: "inline-block",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 6,
                 wordBreak: "break-word",
               }}
             >
-              ⚠️ {error}
+              <Ic.AlertTriangle width={13} height={13} strokeWidth={2} style={{ flexShrink: 0 }} />
+              <span>{error}</span>
             </span>
           )}
         </div>
@@ -314,11 +430,11 @@ export function TranslationTab() {
           disabled={loading || !sourceText.trim()}
           style={{
             height: 36,
-            padding: "0 22px",
-            borderRadius: 6,
-            background: loading || !sourceText.trim() ? "rgba(128,128,128,0.15)" : theme.accent,
+            padding: "0 20px",
+            borderRadius: 8,
+            background: loading || !sourceText.trim() ? C.rowHov : theme.accent,
             color: loading || !sourceText.trim() ? C.t3 : "#FFFFFF",
-            border: "none",
+            border: `1px solid ${loading || !sourceText.trim() ? C.border : theme.accent}`,
             fontWeight: 600,
             fontSize: 12.5,
             cursor: loading || !sourceText.trim() ? "not-allowed" : "pointer",
@@ -326,14 +442,8 @@ export function TranslationTab() {
             alignItems: "center",
             justifyContent: "center",
             gap: 8,
-            transition: "opacity 0.15s ease",
+            transition: "opacity 0.15s ease, transform 0.12s ease",
             outline: "none",
-          }}
-          onMouseEnter={(e) => {
-            if (!loading && sourceText.trim()) e.currentTarget.style.opacity = "0.85";
-          }}
-          onMouseLeave={(e) => {
-            if (!loading && sourceText.trim()) e.currentTarget.style.opacity = "1";
           }}
         >
           {loading ? (
@@ -346,7 +456,7 @@ export function TranslationTab() {
                   border: "2px solid currentColor",
                   borderTopColor: "transparent",
                   borderRadius: "50%",
-                  animation: "spin 1s linear infinite",
+                  animation: "spin 0.8s linear infinite",
                 }}
               />
               <span>{t("translation.btn.translating")}</span>
@@ -359,12 +469,26 @@ export function TranslationTab() {
           )}
         </button>
       </div>
-
-      <style>{`
-        @keyframes spin {
-          to { transform: rotate(360deg); }
-        }
-      `}</style>
     </div>
   );
 }
+
+function selectStyle(fontUI: string): React.CSSProperties {
+  return {
+    height: 26,
+    borderRadius: 6,
+    border: `1px solid ${C.border}`,
+    background: C.surface2,
+    color: C.t1,
+    fontSize: 11.5,
+    fontFamily: fontUI,
+    padding: "0 8px",
+    outline: "none",
+    cursor: "pointer",
+  };
+}
+
+const optionStyle: React.CSSProperties = {
+  background: "var(--surface-3)",
+  color: "var(--t1)",
+};

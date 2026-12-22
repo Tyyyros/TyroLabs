@@ -37,13 +37,12 @@ export interface SavedNoteAsset {
   ext: string;
 }
 
-/** Silo de collections : trois entités totalement cloisonnées (text / image / link).
- *  Chaque silo possède son propre stockage, ses propres IDs, et ses propres
- *  opérations CRUD. Une action sur un silo n'a aucun effet sur les autres. */
+/** Silo de collections : trois entités totalement cloisonnées (text / image / link). */
 export type CollectionSilo = "text" | "image" | "link";
 
 export interface ClipboardSettings {
   capture_enabled: boolean;
+  /** 0 = illimité, sinon [50..50000]. */
   max_history: number;
 }
 
@@ -95,12 +94,16 @@ export function isImageClip(clip: AnyClip): clip is ImageClip {
   return clip.type === "image";
 }
 
+export type AmbientPattern = "dots" | "grid" | "grain" | "none";
+
 export interface Theme {
-  id: string;
+  id: ThemeId;
   name: string;
   desc: string;
   accent: string;
   accentRGB: string;
+  /** Secondary ambient glow color (hex) for soft radial depth. */
+  accentSecondary?: string;
   fontUI: string;
   fontMono: string;
   iconStroke: number;
@@ -109,8 +112,14 @@ export interface Theme {
   logoLetterSpacing: string;
   bg: string;
   sidebar: string;
+  /** Elevated card / input surface. */
+  surface2?: string;
+  /** Popover / modal / dropdown surface. */
+  surface3?: string;
   light?: boolean;
-  /** Override tokens for light mode */
+  /** Background micro-pattern style when ambient effects are enabled. */
+  pattern?: AmbientPattern;
+  /** Override tokens */
   t1?: string;
   t2?: string;
   t3?: string;
@@ -119,8 +128,17 @@ export interface Theme {
   rowHov?: string;
 }
 
-export type ThemeId = "command" | "neon" | "obsidian" | "arctic" | "carbon"
-  | "daylight" | "cream" | "sakura" | "mint" | "cloud";
+export type ThemeId =
+  | "command"
+  | "neon"
+  | "obsidian"
+  | "arctic"
+  | "carbon"
+  | "daylight"
+  | "cream"
+  | "sakura"
+  | "mint"
+  | "cloud";
 
 export interface WindowRect {
   x: number;
@@ -130,18 +148,32 @@ export interface WindowRect {
   title: string;
 }
 
+export interface WindowBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface AppSettings {
   language: string;
   theme: string;
   sidebar_order?: string[] | null;
-  deepl_api_key?: string | null;
+  ambient_effects?: boolean;
+  always_on_top?: boolean;
+  window_bounds?: WindowBounds | null;
 }
 
 export interface AppSettingsPatch {
   language?: string;
   theme?: string;
   sidebar_order?: string[] | null;
-  deepl_api_key?: string | null;
+  ambient_effects?: boolean;
+  always_on_top?: boolean;
+  window_bounds?: WindowBounds | null;
 }
 
-
+export interface TranslationResult {
+  translated_text: string;
+  detected_lang: string | null;
+}

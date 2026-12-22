@@ -1,9 +1,10 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useTheme } from "../../lib/theme";
 import { useI18n } from "../../lib/i18n";
 import type { StringKey } from "../../lib/strings";
 import { C, hexToRgba } from "../../lib/colors";
+import { copyTextSilently } from "../../lib/clipboard-store";
 import { Ic } from "../icons";
 import { WinBtn } from "../layout/WinBtn";
 
@@ -45,29 +46,39 @@ export function SysDrawer({ onClose }: { onClose: () => void }) {
   const theme = useTheme();
   const { t } = useI18n();
   const [anim, setAnim] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [sys, setSys] = useState<SysInfo | null>(null);
   const [publicIp, setPublicIp] = useState<{ status: PublicIpStatus; value?: string }>({
     status: "loading",
   });
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
+  const loadData = useCallback(() => {
+    setRefreshing(true);
+    setPublicIp({ status: "loading" });
+    Promise.all([
+      invoke<SysInfo>("get_system_info")
+        .then(setSys)
+        .catch(console.error),
+      invoke<string>("get_public_ip")
+        .then((value) => setPublicIp({ status: "ok", value }))
+        .catch(() => setPublicIp({ status: "error" })),
+    ]).finally(() => setRefreshing(false));
+  }, []);
+
   useEffect(() => {
     requestAnimationFrame(() => setAnim(true));
-    invoke<SysInfo>("get_system_info").then(setSys).catch(console.error);
-    invoke<string>("get_public_ip")
-      .then((value) => setPublicIp({ status: "ok", value }))
-      .catch(() => setPublicIp({ status: "error" }));
-  }, []);
+    loadData();
+  }, [loadData]);
 
   const handleCopy = (key: string, value: string) => {
     if (!value) return;
-    navigator.clipboard
-      .writeText(value)
+    copyTextSilently(value)
       .then(() => {
         setCopiedKey(key);
-        setTimeout(() => setCopiedKey((k) => (k === key ? null : k)), 1200);
+        window.setTimeout(() => setCopiedKey((k) => (k === key ? null : k)), 1200);
       })
-      .catch((e) => console.error("[clipboard.writeText] failed:", e));
+      .catch((e) => console.error("[copyTextSilently] failed:", e));
   };
 
   const formatGb = (gb: number) => `${gb.toFixed(1)} GB`;
@@ -78,7 +89,8 @@ export function SysDrawer({ onClose }: { onClose: () => void }) {
       style={{
         position: "absolute",
         inset: 0,
-        background: "rgba(0,0,0,0.55)",
+        background: "rgba(0,0,0,0.52)",
+        backdropFilter: "blur(8px)",
         zIndex: 300,
         display: "flex",
         alignItems: "flex-end",
@@ -90,10 +102,11 @@ export function SysDrawer({ onClose }: { onClose: () => void }) {
           width: "100%",
           maxHeight: "90%",
           overflowY: "auto",
-          background: "var(--bg)",
+          background: C.surface3,
           borderTop: `1px solid ${C.border}`,
-          borderRadius: "10px 10px 0 0",
-          padding: "16px 20px 22px",
+          borderRadius: "14px 14px 0 0",
+          padding: "16px 18px 22px",
+          boxShadow: C.shadowElevated,
           transform: anim ? "translateY(0)" : "translateY(100%)",
           transition: "transform 0.22s cubic-bezier(.22,1,.36,1)",
         }}
@@ -104,15 +117,34 @@ export function SysDrawer({ onClose }: { onClose: () => void }) {
             alignItems: "center",
             justifyContent: "space-between",
             marginBottom: 14,
+            gap: 8,
           }}
         >
           <span style={{ fontSize: 15, fontWeight: 600 }}>{t("sys.title")}</span>
-          <WinBtn onClick={onClose} title={t("common.close")}>
-            <Ic.X width={16} height={16} strokeWidth={theme.iconStroke} />
-          </WinBtn>
+          <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+            <WinBtn onClick={loadData} title={t("sys.refresh")}>
+              <Ic.RefreshCw
+                width={15}
+                height={15}
+                strokeWidth={theme.iconStroke}
+                style={{
+                  animation: refreshing ? "spin 0.8s linear infinite" : undefined,
+                }}
+              />
+            </WinBtn>
+            <WinBtn onClick={onClose} title={t("common.close")}>
+              <Ic.X width={16} height={16} strokeWidth={theme.iconStroke} />
+            </WinBtn>
+          </div>
         </div>
 
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
+        <div
+          style={{
+            display: "grid",
+            gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))",
+            gap: 12,
+          }}
+        >
           <Section title={t("sys.section.network")}>
             <Field
               label={t("sys.field.hostname")}
@@ -182,8 +214,8 @@ export function SysDrawer({ onClose }: { onClose: () => void }) {
               t={t}
             />
             <Field
-              label={t("sys.field.app_version", { version: sys?.app_version ?? "…" })}
-              value={`v${sys?.app_version ?? ""}`}
+              label={t("sys.field.version")}
+              value={t("sys.field.app_version", { version: sys?.app_version ?? "…" })}
               copyKey="app_version"
               onCopy={handleCopy}
               copied={copiedKey === "app_version"}
@@ -275,27 +307,30 @@ function Field({ label, value, copyKey, onCopy, copied, t, dim }: FieldProps) {
     <div
       style={{
         display: "grid",
-        gridTemplateColumns: "120px 1fr auto",
+        gridTemplateColumns: "minmax(84px, 108px) 1fr auto",
         alignItems: "center",
-        gap: 10,
+        gap: 8,
         padding: "5px 0",
         borderBottom: `1px solid ${C.borderDim}`,
       }}
     >
       <span
         style={{
-          fontSize: 10.5,
+          fontSize: 10,
           color: C.t3,
           fontFamily: theme.fontMono,
           textTransform: "uppercase",
-          letterSpacing: "0.06em",
+          letterSpacing: "0.05em",
+          overflow: "hidden",
+          textOverflow: "ellipsis",
+          whiteSpace: "nowrap",
         }}
       >
         {label}
       </span>
       <span
         style={{
-          fontSize: 12,
+          fontSize: 11.5,
           color: dim ? C.t3 : C.t1,
           fontFamily: theme.fontMono,
           overflow: "hidden",
@@ -320,32 +355,27 @@ function Field({ label, value, copyKey, onCopy, copied, t, dim }: FieldProps) {
           alignItems: "center",
         }}
       >
-        <Ic.Copy width={12} height={12} strokeWidth={2} />
+        {copied ? <Ic.Check width={12} height={12} strokeWidth={2.4} /> : <Ic.Copy width={12} height={12} strokeWidth={2} />}
       </button>
     </div>
   );
 }
 
-function Section({
-  title,
-  children,
-}: {
-  title: string;
-  children: ReactNode;
-}) {
+function Section({ title, children }: { title: string; children: ReactNode }) {
   const theme = useTheme();
   return (
     <div
       style={{
-        background: "var(--sidebar)",
+        background: C.surface2,
         border: `1px solid ${C.border}`,
-        borderRadius: 8,
+        borderRadius: 10,
         padding: "10px 14px 12px",
+        minWidth: 0,
       }}
     >
       <div
         style={{
-          fontSize: 10.5,
+          fontSize: 10,
           color: C.t3,
           fontFamily: theme.fontMono,
           letterSpacing: "0.08em",

@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 
 import type { NotesStore } from "../../../hooks/useNotesStore";
 import { useNotesViews } from "../../../hooks/useNotesViews";
 import { tipTapToMarkdown } from "../../../lib/notes-conversion";
 import { useI18n } from "../../../lib/i18n";
+import { C } from "../../../lib/colors";
+import { Ic } from "../../icons";
 import { CreateCollectionModal } from "../../groups/CreateCollectionModal";
 import { NotesSidebar } from "./NotesSidebar";
 import { NotesDashboard } from "./NotesDashboard";
@@ -30,6 +32,22 @@ export function NotesPanel({
   const [activeTags, setActiveTags] = useState<string[]>([]);
   const [openNoteId, setOpenNoteId] = useState<string | null>(null);
   const [collectionModalOpen, setCollectionModalOpen] = useState(false);
+  const [narrow, setNarrow] = useState(false);
+  const [sidebarOpenMobile, setSidebarOpenMobile] = useState(false);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width ?? 800;
+      const isNarrow = w < 580;
+      setNarrow(isNarrow);
+      if (!isNarrow) setSidebarOpenMobile(false);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   const { filtered, allTags, collectionCounts } = useNotesViews({
     notes: store.notes,
@@ -44,13 +62,10 @@ export function NotesPanel({
     [openNoteId, store.notes],
   );
 
-  // Si la note ouverte disparaît (suppression), on ferme l'éditeur.
   if (openNoteId && !openNote) {
     setOpenNoteId(null);
   }
 
-  // Ouverture programmatique depuis l'extérieur (ex. clic-droit "Ajouter à
-  // une note" dans le menu contextuel des clips).
   useEffect(() => {
     if (!pendingOpenNoteId) return;
     setOpenNoteId(pendingOpenNoteId);
@@ -65,6 +80,7 @@ export function NotesPanel({
         collection_id: activeCollectionId ?? null,
       });
       setOpenNoteId(note.id);
+      setSidebarOpenMobile(false);
     } catch (e) {
       console.error("[create_note] failed:", e);
       fire(t("notes.create.failed"));
@@ -183,28 +199,97 @@ export function NotesPanel({
 
   const toggleTag = useCallback((tag: string) => {
     setActiveTags((prev) =>
-      prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag],
+      prev.includes(tag) ? prev.filter((item) => item !== tag) : [...prev, tag],
     );
   }, []);
 
-  return (
-    <div style={{ display: "flex", flex: 1, minHeight: 0 }}>
-      <NotesSidebar
-        collections={store.collections}
-        collectionCounts={collectionCounts}
-        activeCollectionId={activeCollectionId}
-        onSelectCollection={setActiveCollectionId}
-        onCreateCollection={() => setCollectionModalOpen(true)}
-        onDeleteCollection={handleDeleteCollection}
-        onRenameCollection={handleRenameCollection}
-        tags={allTags}
-        activeTags={activeTags}
-        onToggleTag={toggleTag}
-        onClearTags={() => setActiveTags([])}
-        totalCount={store.notes.length}
-      />
+  const showSidebar = !narrow || sidebarOpenMobile;
 
-      <div style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0 }}>
+  return (
+    <div
+      ref={containerRef}
+      style={{ display: "flex", flex: 1, minHeight: 0, minWidth: 0, position: "relative" }}
+    >
+      {showSidebar && (
+        <div
+          style={
+            narrow
+              ? {
+                  position: "absolute",
+                  inset: 0,
+                  zIndex: 40,
+                  display: "flex",
+                  background: "rgba(0,0,0,0.45)",
+                  backdropFilter: "blur(4px)",
+                }
+              : { display: "flex", flexShrink: 0 }
+          }
+          onClick={narrow ? () => setSidebarOpenMobile(false) : undefined}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{ display: "flex", height: "100%" }}
+          >
+            <NotesSidebar
+              collections={store.collections}
+              collectionCounts={collectionCounts}
+              activeCollectionId={activeCollectionId}
+              onSelectCollection={(id) => {
+                setActiveCollectionId(id);
+                if (narrow) setSidebarOpenMobile(false);
+              }}
+              onCreateCollection={() => setCollectionModalOpen(true)}
+              onDeleteCollection={handleDeleteCollection}
+              onRenameCollection={handleRenameCollection}
+              tags={allTags}
+              activeTags={activeTags}
+              onToggleTag={toggleTag}
+              onClearTags={() => setActiveTags([])}
+              totalCount={store.notes.length}
+            />
+          </div>
+        </div>
+      )}
+
+      <div style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0 }}>
+        {narrow && !openNote && (
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 8,
+              padding: "7px 12px",
+              borderBottom: `1px solid ${C.borderDim}`,
+              background: C.surface1,
+              flexShrink: 0,
+            }}
+          >
+            <button
+              onClick={() => setSidebarOpenMobile((v) => !v)}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 6,
+                background: C.surface2,
+                border: `1px solid ${C.border}`,
+                borderRadius: 6,
+                padding: "4px 9px",
+                color: C.t1,
+                fontSize: 11.5,
+                cursor: "pointer",
+              }}
+            >
+              <Ic.Menu width={13} height={13} />
+              <span>{t("notes.section.collections")}</span>
+            </button>
+            <span style={{ fontSize: 11, color: C.t3 }}>
+              {activeCollectionId
+                ? store.collections.find((c) => c.id === activeCollectionId)?.name
+                : t("notes.collections.all")}
+            </span>
+          </div>
+        )}
+
         {openNote ? (
           <NoteEditor
             note={openNote}
@@ -220,7 +305,10 @@ export function NotesPanel({
           <NotesDashboard
             notes={filtered}
             collections={store.collections}
-            onOpen={setOpenNoteId}
+            onOpen={(id) => {
+              setOpenNoteId(id);
+              setSidebarOpenMobile(false);
+            }}
             onCreate={handleCreate}
             onRename={handleRename}
             onDelete={handleDelete}
@@ -241,7 +329,6 @@ export function NotesPanel({
         onClose={() => setCollectionModalOpen(false)}
         onCreate={handleCreateCollection}
       />
-
     </div>
   );
 }

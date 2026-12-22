@@ -1,21 +1,31 @@
 //! Commandes système transverses (info OS, ouverture de fichiers, fenêtre,
 //! diagnostics réseau / hardware / runtimes). Réutilisables par tous les
 //! outils.
-//!
-//! Les diagnostics matériels (`gpus`, `javas`, `dns_servers`, MAC) reposent
-//! sur `wmic`/`ipconfig`/`reg query` parsés en best-effort : si une commande
-//! externe échoue, le champ correspondant reste vide et le frontend affiche
-//! "indisponible" plutôt qu'un crash.
 
 use serde::Serialize;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::process::Command;
+use std::time::Duration;
 use sysinfo::System;
 
 use crate::error::{ToolError, ToolResult};
 
 const MAX_NETWORK_ITEMS: usize = 2;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Construit une `Command` sans fenêtre console sur Windows (`CREATE_NO_WINDOW`).
+fn hidden_command<S: AsRef<std::ffi::OsStr>>(program: S) -> Command {
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
 
 #[tauri::command]
 pub fn is_production_build() -> bool {
@@ -34,7 +44,7 @@ pub fn open_file_or_url(path: String) -> ToolResult<()> {
     if path.trim().is_empty() || path.contains('\0') {
         return Err(ToolError::InvalidInput("chemin invalide".into()));
     }
-    std::process::Command::new("explorer")
+    Command::new("explorer")
         .arg(&path)
         .spawn()
         .map_err(|e| e.to_string())?;
@@ -48,7 +58,7 @@ pub fn open_in_paint(path: String) -> ToolResult<()> {
             "format d'image non supporté".into(),
         ));
     }
-    std::process::Command::new("mspaint")
+    Command::new("mspaint")
         .arg(&path)
         .spawn()
         .map_err(|e| e.to_string())?;
@@ -90,7 +100,25 @@ pub struct SysInfoResult {
 }
 
 #[tauri::command]
-pub fn get_system_info() -> SysInfoResult {
+pub async fn get_system_info() -> SysInfoResult {
+    tauri::async_runtime::spawn_blocking(collect_system_info)
+        .await
+        .unwrap_or_else(|_| SysInfoResult {
+            hostname: "Unknown".into(),
+            os: "Unknown OS".into(),
+            cpu: "Unknown CPU".into(),
+            ram_gb: 0.0,
+            disks: Vec::new(),
+            local_ips: Vec::new(),
+            mac_addresses: Vec::new(),
+            dns_servers: Vec::new(),
+            gpus: Vec::new(),
+            javas: Vec::new(),
+            app_version: env!("CARGO_PKG_VERSION").to_string(),
+        })
+}
+
+fn collect_system_info() -> SysInfoResult {
     let mut sys = System::new_all();
     sys.refresh_all();
 
@@ -143,8 +171,6 @@ fn collect_local_ips() -> Vec<String> {
     let mut ips: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
 
-    // L'IP de la route principale (Wi-Fi/Ethernet active) en premier ; sinon
-    // on tombe simplement sur l'ordre d'énumération des interfaces.
     if let Ok(primary) = local_ip_address::local_ip() {
         if !primary.is_loopback() {
             let s = primary.to_string();
@@ -171,7 +197,7 @@ fn collect_local_ips() -> Vec<String> {
 }
 
 fn run_ipconfig() -> String {
-    let output = Command::new("ipconfig").arg("/all").output().ok();
+    let output = hidden_command("ipconfig").arg("/all").output().ok();
     match output {
         Some(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
         _ => String::new(),
@@ -186,9 +212,7 @@ fn parse_macs(ipconfig: &str) -> Vec<String> {
             break;
         }
         let line = raw.trim();
-        if line.contains("Physical Address")
-            || line.contains("Adresse physique")
-        {
+        if line.contains("Physical Address") || line.contains("Adresse physique") {
             if let Some(idx) = line.find(':') {
                 let val = line[idx + 1..].trim().to_string();
                 if val.len() == 17 && val.chars().filter(|c| *c == '-' || *c == ':').count() == 5 {
@@ -241,8 +265,52 @@ fn looks_like_ip(s: &str) -> bool {
             .all(|c| c.is_ascii_hexdigit() || c == '.' || c == ':' || c == '%')
 }
 
+/// Récupère les GPUs via PowerShell CIM (compatible Windows 10 et Windows 11 24H2+
+/// où `wmic` a été retiré), avec fallback `wmic` si PowerShell échoue.
 fn collect_gpus() -> Vec<GpuInfo> {
-    let Ok(output) = Command::new("wmic")
+    if let Some(gpus) = collect_gpus_cim() {
+        if !gpus.is_empty() {
+            return gpus;
+        }
+    }
+    collect_gpus_wmic()
+}
+
+fn collect_gpus_cim() -> Option<Vec<GpuInfo>> {
+    let output = hidden_command("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Get-CimInstance Win32_VideoController | ForEach-Object { \"$($_.Name)|$($_.DriverVersion)\" }",
+        ])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut gpus = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.splitn(2, '|');
+        let name = parts.next().unwrap_or("").trim();
+        let driver = parts.next().unwrap_or("").trim();
+        if !name.is_empty() {
+            gpus.push(GpuInfo {
+                name: name.to_string(),
+                driver: driver.to_string(),
+            });
+        }
+    }
+    Some(gpus)
+}
+
+fn collect_gpus_wmic() -> Vec<GpuInfo> {
+    let Ok(output) = hidden_command("wmic")
         .args([
             "path",
             "Win32_VideoController",
@@ -331,7 +399,7 @@ fn collect_javas() -> Vec<JavaInfo> {
 }
 
 fn run_java_version(path: &PathBuf) -> Option<String> {
-    let output = Command::new(path).arg("-version").output().ok()?;
+    let output = hidden_command(path).arg("-version").output().ok()?;
     let combined = format!(
         "{}\n{}",
         String::from_utf8_lossy(&output.stdout),
@@ -349,29 +417,26 @@ fn run_java_version(path: &PathBuf) -> Option<String> {
 
 #[tauri::command]
 pub async fn get_public_ip() -> ToolResult<String> {
-    // PowerShell évite d'ajouter reqwest comme dépendance HTTP. Si PowerShell
-    // n'est pas disponible / blocage réseau / timeout, on renvoie une erreur
-    // que le frontend traduit par "indisponible".
-    let output = tauri::async_runtime::spawn_blocking(|| {
-        std::process::Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-Command",
-                "(Invoke-WebRequest -UseBasicParsing -TimeoutSec 4 -Uri 'https://api.ipify.org').Content",
-            ])
-            .output()
+    tauri::async_runtime::spawn_blocking(|| {
+        let agent = ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(4))
+            .build();
+        let resp = agent
+            .get("https://api.ipify.org")
+            .call()
+            .map_err(|e| ToolError::Message(format!("public ip lookup failed: {e}")))?;
+        let text = resp
+            .into_string()
+            .map_err(|e| ToolError::Message(format!("public ip read failed: {e}")))?
+            .trim()
+            .to_string();
+        if text.is_empty() {
+            return Err(ToolError::Message("empty response".into()));
+        }
+        Ok(text)
     })
     .await
     .map_err(|e| ToolError::Message(format!("join error: {e}")))?
-    .map_err(|e| ToolError::Message(format!("ipv4 lookup: {e}")))?;
-    if !output.status.success() {
-        return Err(ToolError::Message("public ip lookup failed".into()));
-    }
-    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if text.is_empty() {
-        return Err(ToolError::Message("empty response".into()));
-    }
-    Ok(text)
 }
 
 #[cfg(test)]

@@ -1,18 +1,16 @@
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem, Submenu},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    Emitter, Manager,
+    AppHandle, Emitter, Manager, Runtime,
 };
 use tauri_plugin_store::StoreExt;
 
 use crate::services::store::STORE_FILE;
 
 const SETTINGS_KEY: &str = "app.settings";
+const TRAY_ID: &str = "main-tray";
 
-/// Lit la langue persistée pour étiqueter le menu tray dans la langue courante
-/// (fallback FR). Le menu tray étant construit une seule fois au boot, il
-/// reflète la langue active au démarrage : changer la langue à chaud
-/// nécessite un redémarrage pour mettre les libellés à jour.
+/// Lit la langue persistée pour étiqueter le menu tray dans la langue courante (fallback FR).
 fn read_language(app: &tauri::App) -> String {
     let Ok(store) = app.store(STORE_FILE) else {
         return "fr".to_string();
@@ -53,60 +51,79 @@ fn labels(lang: &str) -> Labels {
             capture_normal: "Capture normale",
             capture_delayed: "Capture différée (5s)",
             capture_ocr: "Capture OCR",
-            settings: "Paramètres",
+            settings: "Réglages",
             quit: "Quitter",
             tooltip: "TyroLabs",
         }
     }
 }
 
-pub fn setup_tray(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    let l = labels(&read_language(app));
-
-    let open_i = MenuItem::with_id(app, "open", l.open, true, None::<&str>)?;
+fn build_menu<R: Runtime, M: Manager<R>>(
+    manager: &M,
+    l: &Labels,
+) -> Result<Menu<R>, Box<dyn std::error::Error>> {
+    let open_i = MenuItem::with_id(manager, "open", l.open, true, None::<&str>)?;
 
     let capture_normal_i = MenuItem::with_id(
-        app,
+        manager,
         "capture-normal",
         l.capture_normal,
         true,
         Some("Alt+C"),
     )?;
     let capture_delayed_i = MenuItem::with_id(
-        app,
+        manager,
         "capture-delayed",
         l.capture_delayed,
         true,
         None::<&str>,
     )?;
     let capture_ocr_i =
-        MenuItem::with_id(app, "capture-ocr", l.capture_ocr, true, None::<&str>)?;
+        MenuItem::with_id(manager, "capture-ocr", l.capture_ocr, true, None::<&str>)?;
     let capture_submenu = Submenu::with_id_and_items(
-        app,
+        manager,
         "capture",
         l.capture,
         true,
         &[&capture_normal_i, &capture_delayed_i, &capture_ocr_i],
     )?;
 
-    let settings_i = MenuItem::with_id(app, "settings", l.settings, true, None::<&str>)?;
-    let quit_i = MenuItem::with_id(app, "quit", l.quit, true, None::<&str>)?;
+    let settings_i = MenuItem::with_id(manager, "settings", l.settings, true, None::<&str>)?;
+    let quit_i = MenuItem::with_id(manager, "quit", l.quit, true, None::<&str>)?;
 
     let menu = Menu::with_items(
-        app,
+        manager,
         &[
             &open_i,
-            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::separator(manager)?,
             &capture_submenu,
-            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::separator(manager)?,
             &settings_i,
-            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::separator(manager)?,
             &quit_i,
         ],
     )?;
 
-    let _tray = TrayIconBuilder::new()
-        .icon(app.default_window_icon().unwrap().clone())
+    Ok(menu)
+}
+
+/// Reconstruit le menu tray à chaud lorsque la langue change dans Réglages.
+pub fn rebuild_tray_menu(app: &AppHandle, lang: &str) {
+    let Some(tray) = app.tray_by_id(TRAY_ID) else {
+        return;
+    };
+    let l = labels(lang);
+    if let Ok(menu) = build_menu(app, &l) {
+        let _ = tray.set_menu(Some(menu));
+        let _ = tray.set_tooltip(Some(l.tooltip));
+    }
+}
+
+pub fn setup_tray(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let l = labels(&read_language(app));
+    let menu = build_menu(app, &l)?;
+
+    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip(l.tooltip)
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -159,8 +176,13 @@ pub fn setup_tray(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>
                     }
                 }
             }
-        })
-        .build(app)?;
+        });
+
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+
+    let _tray = builder.build(app)?;
 
     Ok(())
 }

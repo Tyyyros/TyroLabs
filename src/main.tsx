@@ -1,18 +1,37 @@
 import { useState, useEffect } from "react";
 import ReactDOM from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
+
+// Polices embarquées localement (aucune requête externe, conformes CSP strict).
+import "@fontsource/space-grotesk/400.css";
+import "@fontsource/space-grotesk/500.css";
+import "@fontsource/space-grotesk/600.css";
+import "@fontsource/space-grotesk/700.css";
+import "@fontsource/jetbrains-mono/400.css";
+import "@fontsource/jetbrains-mono/500.css";
+import "@fontsource/jetbrains-mono/600.css";
+import "@fontsource/outfit/400.css";
+import "@fontsource/outfit/500.css";
+import "@fontsource/outfit/600.css";
+import "@fontsource/outfit/700.css";
+import "@fontsource/syne/500.css";
+import "@fontsource/syne/600.css";
+import "@fontsource/syne/700.css";
+import "@fontsource/ibm-plex-mono/400.css";
+import "@fontsource/ibm-plex-mono/500.css";
+import "@fontsource/ibm-plex-mono/600.css";
+
 import App from "./App";
 import { CaptureOverlay } from "./components/overlays/CaptureOverlay";
 import { I18nProvider } from "./lib/i18n";
 import { THEMES } from "./themes";
 import type { Lang } from "./lib/strings";
-import type { ThemeId } from "./types";
+import type { AppSettings, ThemeId } from "./types";
 import "./index.css";
 
 const root = document.getElementById("root") as HTMLElement;
 
 if (window.location.pathname === "/capture") {
-  // La route /capture n'a pas besoin du thème — I18nProvider fetch seul sa langue.
   document.documentElement.classList.add("capture-mode");
   ReactDOM.createRoot(root).render(
     <I18nProvider>
@@ -20,27 +39,45 @@ if (window.location.pathname === "/capture") {
     </I18nProvider>,
   );
 } else {
-  // UN seul appel get_app_settings pour la route principale.
-  // On rend d'abord avec les valeurs par défaut (fr / command) pour ne pas
-  // bloquer l'affichage, puis on re-rend dès que les vraies valeurs arrivent.
+  interface BootConfig {
+    lang: Lang;
+    theme: ThemeId;
+    ambientEffects: boolean;
+    alwaysOnTop: boolean;
+  }
+
   function Root() {
-    const [initialLang, setInitialLang] = useState<Lang>("fr");
-    const [initialTheme, setInitialTheme] = useState<ThemeId>("command");
+    const [config, setConfig] = useState<BootConfig | null>(null);
 
     useEffect(() => {
-      invoke<{ language?: string; theme?: string }>("get_app_settings")
+      invoke<AppSettings>("get_app_settings")
         .then((s) => {
-          if (s.language === "fr" || s.language === "en") setInitialLang(s.language);
-          if (s.theme && s.theme in THEMES) setInitialTheme(s.theme as ThemeId);
+          const lang: Lang = s.language === "en" ? "en" : "fr";
+          const theme: ThemeId =
+            s.theme && s.theme in THEMES ? (s.theme as ThemeId) : "command";
+          const ambientEffects = s.ambient_effects ?? true;
+          const alwaysOnTop = s.always_on_top ?? true;
+          setConfig({ lang, theme, ambientEffects, alwaysOnTop });
         })
         .catch(() => {
-          // store indisponible → valeurs par défaut déjà actives.
+          setConfig({
+            lang: "fr",
+            theme: "command",
+            ambientEffects: true,
+            alwaysOnTop: true,
+          });
         });
     }, []);
 
+    if (!config) return null;
+
     return (
-      <I18nProvider initialLang={initialLang}>
-        <App initialTheme={initialTheme} />
+      <I18nProvider initialLang={config.lang}>
+        <App
+          initialTheme={config.theme}
+          initialAmbientEffects={config.ambientEffects}
+          initialAlwaysOnTop={config.alwaysOnTop}
+        />
       </I18nProvider>
     );
   }

@@ -9,8 +9,10 @@ use crate::error::{ToolError, ToolResult};
 use crate::models::{now_date_time, Clip, WindowRect};
 use crate::tools::capture::state::{CaptureMode, CaptureState, MonitorRect, StagedCapture};
 use crate::tools::capture::windows::get_open_windows;
-use crate::tools::clipboard::state::ClipboardState;
-use crate::tools::clipboard::storage::{delete_image_file, save_history, truncate_history};
+use crate::tools::clipboard::state::{ClipboardState, SuppressState};
+use crate::tools::clipboard::storage::{
+    delete_image_file, hash_image_bytes, save_history, truncate_history,
+};
 use serde::Serialize;
 
 use ::windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
@@ -41,8 +43,6 @@ fn capture_monitor_to_disk(
         .map_err(|e| ToolError::Message(e.to_string()))?;
     let w = scr.width();
     let h = scr.height();
-    // screenshots-rs gère déjà la conversion BGRA→RGBA en interne ; on récupère
-    // le buffer en RGBA prêt à l'emploi.
     let raw = scr.into_raw();
 
     let img = image::RgbaImage::from_raw(w, h, raw)
@@ -61,7 +61,37 @@ fn capture_monitor_to_disk(
     Ok(img)
 }
 
-/// Capture le moniteur courant, énumère les fenêtres visibles, prépare l'overlay.
+/// Retourne le moniteur sous le curseur souris (multi-écran), sinon celui de la fenêtre principale.
+fn resolve_target_monitor(main: &tauri::WebviewWindow) -> ToolResult<tauri::Monitor> {
+    #[cfg(windows)]
+    {
+        use ::windows::Win32::Foundation::POINT;
+        use ::windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+
+        let mut pt = POINT::default();
+        if unsafe { GetCursorPos(&mut pt) }.is_ok() {
+            if let Ok(monitors) = main.available_monitors() {
+                for m in monitors {
+                    let pos = m.position();
+                    let size = m.size();
+                    if pt.x >= pos.x
+                        && pt.x < pos.x + size.width as i32
+                        && pt.y >= pos.y
+                        && pt.y < pos.y + size.height as i32
+                    {
+                        return Ok(m);
+                    }
+                }
+            }
+        }
+    }
+
+    main.current_monitor()
+        .map_err(|e| ToolError::Message(e.to_string()))?
+        .ok_or_else(|| ToolError::Message("moniteur courant inconnu".into()))
+}
+
+/// Capture le moniteur sous le curseur, énumère les fenêtres visibles, prépare l'overlay.
 /// L'overlay (pré-spawné caché au boot) est repositionné puis notifié via event ;
 /// il se montre lui-même une fois l'image préchargée (pas de flash).
 #[tauri::command]
@@ -71,29 +101,22 @@ pub async fn prepare_capture(
     mode: Option<CaptureMode>,
 ) -> ToolResult<()> {
     let mode = mode.unwrap_or_default();
-    // 1. Identifier le moniteur courant via la fenêtre principale.
     let main = app
         .get_webview_window("main")
         .ok_or(ToolError::Message("fenêtre principale introuvable".into()))?;
-    let monitor = main
-        .current_monitor()
-        .map_err(|e| ToolError::Message(e.to_string()))?
-        .ok_or(ToolError::Message("moniteur courant inconnu".into()))?;
+    let monitor = resolve_target_monitor(&main)?;
 
     let scale = monitor.scale_factor();
     let mpos = *monitor.position();
     let msize = *monitor.size();
 
-    // 2. Réduire la fenêtre principale (la pousse dans la barre des tâches).
-    //    Avec DWMWA_TRANSITIONS_FORCEDISABLED défini sur main au boot, c'est
-    //    instantané — pas d'animation de minimize à attendre.
-    let was_visible = main.is_visible().unwrap_or(false);
+    let was_visible =
+        main.is_visible().unwrap_or(false) && !main.is_minimized().unwrap_or(false);
     if was_visible {
         let _ = main.minimize();
         std::thread::sleep(Duration::from_millis(HIDE_REDRAW_MS));
     }
 
-    // 3. Screenshot + énumération.
     let result = (|| -> ToolResult<StagedCapture> {
         let screens = screenshots::Screen::all().map_err(|e| e.to_string())?;
         let screen = screens
@@ -146,13 +169,13 @@ pub async fn prepare_capture(
             },
             mode,
             image: Some(Arc::new(rgba)),
+            main_was_visible: was_visible,
         })
     })();
 
     let staged = match result {
         Ok(s) => s,
         Err(e) => {
-            // En cas d'échec, restaurer la fenêtre principale.
             if was_visible {
                 let _ = main.unminimize();
                 let _ = main.show();
@@ -164,11 +187,6 @@ pub async fn prepare_capture(
 
     *capture.staging.lock().expect("capture staging poisoned") = Some(staged.clone());
 
-    // 4. Repositionner l'overlay sur le moniteur capturé.
-    //    On passe par les coords LOGIQUES de Tauri (et non Physical) : c'est le
-    //    même référentiel que celui que le webview utilise pour 100vw / innerWidth,
-    //    ce qui élimine les mismatchs DPI multi-écran (PhysicalSize peut être
-    //    interprété avec le DPI du mauvais moniteur sur certains setups).
     let overlay = app
         .get_webview_window("capture")
         .ok_or(ToolError::Message("overlay capture introuvable".into()))?;
@@ -204,21 +222,17 @@ pub fn cancel_capture(app: AppHandle, capture: tauri::State<'_, CaptureState>) {
         .expect("capture staging poisoned")
         .take()
     {
-        restore_main_and_cleanup_staging(&app, &staged.image_path);
-    } else if let Some(main) = app.get_webview_window("main") {
-        let _ = main.unminimize();
-        let _ = main.show();
-        let _ = main.set_focus();
+        restore_main_and_cleanup_staging(&app, &staged.image_path, staged.main_was_visible);
     }
 }
 
-/// Découpe la capture préparée à la zone donnée (coords logiques locales au moniteur)
-/// et l'enregistre comme nouveau clip image dans l'historique.
-/// Crop direct depuis le RGBA en mémoire — pas de re-décodage disque.
+/// Découpe la capture préparée à la zone donnée, l'enregistre dans l'historique
+/// ET la copie directement dans le presse-papiers OS (Ctrl+V prêt).
 #[tauri::command]
 pub async fn save_capture_area(
     app: AppHandle,
     clip_state: tauri::State<'_, ClipboardState>,
+    suppress: tauri::State<'_, SuppressState>,
     capture: tauri::State<'_, CaptureState>,
     x: i32,
     y: i32,
@@ -244,9 +258,6 @@ pub async fn save_capture_area(
         ))?
         .clone();
 
-    // Le frontend envoie déjà des coords en pixels **physiques** (dérivées du
-    // ratio réel viewport/monitor pour éviter tout drift de subpixel rendering).
-    // On clamp directement dans les bornes de l'image.
     let img_w = rgba.width() as i64;
     let img_h = rgba.height() as i64;
     let cx = (x as i64).clamp(0, img_w.saturating_sub(1));
@@ -254,7 +265,6 @@ pub async fn save_capture_area(
     let cw = (width as i64).min(img_w - cx).max(1) as u32;
     let ch = (height as i64).min(img_h - cy).max(1) as u32;
 
-    // crop_imm renvoie une SubImage view (zéro copie), to_image() copie juste la zone.
     let cropped = image::imageops::crop_imm(&*rgba, cx as u32, cy as u32, cw, ch).to_image();
 
     let (date, time) = now_date_time();
@@ -274,6 +284,25 @@ pub async fn save_capture_area(
     std::fs::create_dir_all(&img_dir).map_err(|e| e.to_string())?;
     let file_path = img_dir.join(format!("{}.png", hash));
     cropped.save(&file_path).map_err(|e| e.to_string())?;
+
+    // Copier la capture dans le presse-papiers OS (Ctrl+V prêt), tout en
+    // prévenant le watcher pour éviter un doublon dans l'historique.
+    let raw_bytes = cropped.as_raw().clone();
+    let cb_hash = hash_image_bytes(&raw_bytes);
+    {
+        let mut guard = suppress.0.lock().expect("suppress lock poisoned");
+        guard.image_hash = Some(cb_hash);
+    }
+    if let Ok(mut cb) = arboard::Clipboard::new() {
+        let img_data = arboard::ImageData {
+            width: cw as usize,
+            height: ch as usize,
+            bytes: std::borrow::Cow::Owned(raw_bytes),
+        };
+        if cb.set_image(img_data).is_err() {
+            suppress.0.lock().expect("suppress lock poisoned").image_hash = None;
+        }
+    }
 
     let clip = Clip {
         id,
@@ -305,14 +334,17 @@ pub async fn save_capture_area(
     }
 
     let _ = app.emit("clipboard://new-item", &clip);
-    restore_main_and_cleanup_staging(&app, &staged.image_path);
+    restore_main_and_cleanup_staging(&app, &staged.image_path, staged.main_was_visible);
     let _ = app.emit_to("main", "capture://done", ());
 
     Ok(())
 }
 
-fn restore_main_and_cleanup_staging(app: &AppHandle, staging_path: &str) {
+fn restore_main_and_cleanup_staging(app: &AppHandle, staging_path: &str, restore_main: bool) {
     let _ = std::fs::remove_file(staging_path);
+    if !restore_main {
+        return;
+    }
     if let Some(main) = app.get_webview_window("main") {
         let _ = main.unminimize();
         let _ = main.show();
@@ -332,13 +364,7 @@ enum OcrErrorPayload {
     Failed { message: String },
 }
 
-/// Extrait le texte de la zone sélectionnée via Windows.Media.Ocr (natif,
-/// gratuit, multilangue selon les packs installés). Le texte est copié dans
-/// le presse-papier via arboard.
-///
-/// Consomme le staging (succès comme échec) : restaure la fenêtre principale
-/// et émet `capture://ocr-done` (succès) ou `capture://ocr-error` (vide ou
-/// échec) vers la fenêtre `main`, qui affiche un toast.
+/// Extrait le texte de la zone sélectionnée via Windows.Media.Ocr.
 #[tauri::command]
 pub async fn ocr_capture_area(
     app: AppHandle,
@@ -383,7 +409,7 @@ pub async fn ocr_capture_area(
         Ok(Ok(text)) => Ok(text),
     };
 
-    restore_main_and_cleanup_staging(&app, &staged.image_path);
+    restore_main_and_cleanup_staging(&app, &staged.image_path, staged.main_was_visible);
 
     match result {
         Ok(text) if text.trim().is_empty() => {
@@ -422,8 +448,6 @@ fn run_winrt_ocr(rgba: image::RgbaImage) -> ToolResult<String> {
     let w = rgba.width() as i32;
     let h = rgba.height() as i32;
 
-    // RGBA → BGRA8 (format requis par SoftwareBitmap::CreateCopyFromBuffer
-    // pour OcrEngine sur la majorité des installations Windows 10+/11).
     let mut bgra = Vec::with_capacity(rgba.as_raw().len());
     for chunk in rgba.as_raw().chunks_exact(4) {
         bgra.push(chunk[2]);
@@ -446,8 +470,6 @@ fn run_winrt_ocr(rgba: image::RgbaImage) -> ToolResult<String> {
         .RecognizeAsync(&bitmap)
         .map_err(|e| ToolError::Message(format!("ocr recognize: {e}")))?;
 
-    // IAsyncOperation n'expose pas `.get()` synchrone dans windows 0.62 ; on
-    // poll Status() jusqu'à Completed (timeout sécurité de 8 s).
     let start = std::time::Instant::now();
     loop {
         match ocr_op

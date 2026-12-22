@@ -16,55 +16,62 @@ export function useClipboardSelection() {
     setSelectedId(id);
   }, []);
 
-  const handleSelect = useCallback((id: number, e: MouseEvent, list: AnyClip[]) => {
-    const isMulti = e.ctrlKey || e.metaKey;
-    const isShift = e.shiftKey;
+  const selectAll = useCallback((ids: number[]) => {
+    setSelection(new Set(ids));
+    setSelectedId(ids[0] ?? null);
+  }, []);
 
-    if (isShift && selectedId !== null) {
-      const idxA = list.findIndex((c) => c.id === selectedId);
-      const idxB = list.findIndex((c) => c.id === id);
-      if (idxA !== -1 && idxB !== -1) {
-        const start = Math.min(idxA, idxB);
-        const end = Math.max(idxA, idxB);
-        setSelection(new Set(list.slice(start, end + 1).map((c) => c.id)));
-      }
-      return;
-    }
+  const handleSelect = useCallback(
+    (id: number, e: MouseEvent, list: AnyClip[]) => {
+      const isMulti = e.ctrlKey || e.metaKey;
+      const isShift = e.shiftKey;
 
-    if (isMulti) {
-      setSelection((prev) => {
-        const next = new Set(prev);
-        if (next.has(id)) {
-          next.delete(id);
-          if (selectedId === id) {
-            setSelectedId(list.find((item) => next.has(item.id))?.id ?? null);
-          }
-        } else {
-          next.add(id);
-          setSelectedId(id);
+      if (isShift && selectedId !== null) {
+        const idxA = list.findIndex((c) => c.id === selectedId);
+        const idxB = list.findIndex((c) => c.id === id);
+        if (idxA !== -1 && idxB !== -1) {
+          const start = Math.min(idxA, idxB);
+          const end = Math.max(idxA, idxB);
+          setSelection(new Set(list.slice(start, end + 1).map((c) => c.id)));
         }
-        return next;
-      });
-      return;
-    }
-
-    // Utilise un setter fonctionnel pour lire l'état courant de `selection`
-    // sans le capturer dans la closure — évite la référence stale et permet
-    // de retirer `selection` des dépendances du callback.
-    setSelection((prev) => {
-      if (prev.size === 1 && prev.has(id)) {
-        setSelectedId(null);
-        return new Set();
+        return;
       }
-      setSelectedId(id);
-      return new Set([id]);
-    });
-  }, [selectedId]);
+
+      if (isMulti) {
+        setSelection((prev) => {
+          const next = new Set(prev);
+          if (next.has(id)) {
+            next.delete(id);
+            if (selectedId === id) {
+              setSelectedId(list.find((item) => next.has(item.id))?.id ?? null);
+            }
+          } else {
+            next.add(id);
+            setSelectedId(id);
+          }
+          return next;
+        });
+        return;
+      }
+
+      setSelection((prev) => {
+        if (prev.size === 1 && prev.has(id)) {
+          setSelectedId(null);
+          return new Set();
+        }
+        setSelectedId(id);
+        return new Set([id]);
+      });
+    },
+    [selectedId],
+  );
 
   return {
+    selectedId,
     selection,
     clearSelection,
     selectOnly,
+    selectAll,
     handleSelect,
   };
 }

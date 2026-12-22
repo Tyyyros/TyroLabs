@@ -2,23 +2,22 @@ import { useEffect, useMemo, useState } from "react";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { useI18n } from "../../lib/i18n";
+import { Ic } from "../icons";
 import type { WindowRect } from "../../types";
 
 type CaptureMode = "image" | "ocr";
 
 interface CaptureData {
   image_path: string;
-  /** Coords en **pixels physiques**, locales au moniteur capturé. */
   windows: WindowRect[];
   monitor: { x: number; y: number; width: number; height: number; scale: number };
   mode: CaptureMode;
 }
 
-/** Toutes les Rect sont en pixels **physiques** (espace data.windows + screenshot). */
 type Rect = { x: number; y: number; width: number; height: number; title?: string };
 
-const DIM = "rgba(0,0,0,0.45)";
-const HIGHLIGHT = "#ef4444";
+const DIM = "rgba(0,0,0,0.46)";
 const DRAG_THRESHOLD_CSS = 4;
 
 function preload(url: string): Promise<void> {
@@ -37,6 +36,7 @@ function nextPaint(): Promise<void> {
 }
 
 export function CaptureOverlay() {
+  const { t } = useI18n();
   const [data, setData] = useState<CaptureData | null>(null);
   const [bgUrl, setBgUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -45,11 +45,6 @@ export function CaptureOverlay() {
   const [dragStart, setDragStart] = useState<{ x: number; y: number } | null>(null);
   const [dragEnd, setDragEnd] = useState<{ x: number; y: number } | null>(null);
 
-  /** Ratio CSS-px → physical-px dérivé du viewport réel.
-   *  Tauri positionne l'overlay en LOGICAL → window.innerWidth/Height
-   *  matche exactement la taille de l'overlay côté Tauri.
-   *  Le bg image (PNG en pixels physiques) est étiré via `background-size: 100%`
-   *  pour remplir le viewport. Tous les rects utilisent ce même ratio. */
   const cssScale = useMemo(() => {
     if (!data) return { x: 1, y: 1 };
     return {
@@ -98,7 +93,7 @@ export function CaptureOverlay() {
     });
 
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") closeOverlay();
+      if (e.key === "Escape") void closeOverlay();
     };
     window.addEventListener("keydown", onKey);
 
@@ -241,23 +236,25 @@ export function CaptureOverlay() {
           color: "#ef4444",
           flexDirection: "column",
           gap: 10,
+          fontFamily: "system-ui, sans-serif",
         }}
       >
-        <div style={{ fontSize: 16, fontWeight: 600 }}>Erreur de capture</div>
+        <div style={{ fontSize: 16, fontWeight: 600 }}>{t("capture.error.title")}</div>
         <div style={{ fontSize: 13, opacity: 0.8 }}>{error}</div>
         <button
           onClick={closeOverlay}
           style={{
-            marginTop: 20,
-            padding: "8px 16px",
+            marginTop: 16,
+            padding: "8px 18px",
             background: "#ef4444",
             color: "#fff",
             border: "none",
-            borderRadius: 6,
+            borderRadius: 7,
             cursor: "pointer",
+            fontWeight: 600,
           }}
         >
-          Fermer
+          {t("common.close")}
         </button>
       </div>
     );
@@ -265,7 +262,9 @@ export function CaptureOverlay() {
 
   if (!data || !bgUrl) return null;
 
-  // Conversion physical → CSS uniquement au render.
+  const isOcr = data.mode === "ocr";
+  const highlight = isOcr ? "#F59E0B" : "#3B82F6";
+
   const cssSel = selection
     ? {
         x: selection.x * cssScale.x,
@@ -294,50 +293,10 @@ export function CaptureOverlay() {
     >
       {cssSel ? (
         <>
-          <div
-            style={{
-              position: "absolute",
-              left: 0,
-              top: 0,
-              width: "100%",
-              height: cssSel.y,
-              background: DIM,
-              pointerEvents: "none",
-            }}
-          />
-          <div
-            style={{
-              position: "absolute",
-              left: 0,
-              top: cssSel.y + cssSel.height,
-              width: "100%",
-              height: `calc(100% - ${cssSel.y + cssSel.height}px)`,
-              background: DIM,
-              pointerEvents: "none",
-            }}
-          />
-          <div
-            style={{
-              position: "absolute",
-              left: 0,
-              top: cssSel.y,
-              width: cssSel.x,
-              height: cssSel.height,
-              background: DIM,
-              pointerEvents: "none",
-            }}
-          />
-          <div
-            style={{
-              position: "absolute",
-              left: cssSel.x + cssSel.width,
-              top: cssSel.y,
-              width: `calc(100% - ${cssSel.x + cssSel.width}px)`,
-              height: cssSel.height,
-              background: DIM,
-              pointerEvents: "none",
-            }}
-          />
+          <div style={{ position: "absolute", left: 0, top: 0, width: "100%", height: cssSel.y, background: DIM, pointerEvents: "none" }} />
+          <div style={{ position: "absolute", left: 0, top: cssSel.y + cssSel.height, width: "100%", height: `calc(100% - ${cssSel.y + cssSel.height}px)`, background: DIM, pointerEvents: "none" }} />
+          <div style={{ position: "absolute", left: 0, top: cssSel.y, width: cssSel.x, height: cssSel.height, background: DIM, pointerEvents: "none" }} />
+          <div style={{ position: "absolute", left: cssSel.x + cssSel.width, top: cssSel.y, width: `calc(100% - ${cssSel.x + cssSel.width}px)`, height: cssSel.height, background: DIM, pointerEvents: "none" }} />
           <div
             style={{
               position: "absolute",
@@ -345,7 +304,8 @@ export function CaptureOverlay() {
               top: cssSel.y,
               width: cssSel.width,
               height: cssSel.height,
-              border: `2px solid ${HIGHLIGHT}`,
+              border: `2px solid ${highlight}`,
+              boxShadow: `0 0 0 1px rgba(0,0,0,0.4)`,
               boxSizing: "border-box",
               pointerEvents: "none",
               display: "flex",
@@ -355,34 +315,59 @@ export function CaptureOverlay() {
           >
             <div
               style={{
-                background: HIGHLIGHT,
+                background: highlight,
                 color: "#fff",
-                fontSize: 10,
+                fontSize: 10.5,
                 padding: "2px 8px",
-                borderRadius: "0 0 0 4px",
+                borderRadius: "0 0 0 5px",
                 fontWeight: 600,
                 maxWidth: "100%",
                 overflow: "hidden",
                 textOverflow: "ellipsis",
                 whiteSpace: "nowrap",
+                fontFamily: "system-ui, sans-serif",
               }}
             >
               {dragRect
                 ? `${Math.round(selection!.width)} × ${Math.round(selection!.height)}`
-                : selection!.title || "Fenêtre"}
+                : selection!.title || t("capture.window.fallback")}
             </div>
           </div>
         </>
       ) : (
-        <div
-          style={{
-            position: "absolute",
-            inset: 0,
-            background: DIM,
-            pointerEvents: "none",
-          }}
-        />
+        <div style={{ position: "absolute", inset: 0, background: DIM, pointerEvents: "none" }} />
       )}
+
+      {/* Mode badge & hint pill */}
+      <div
+        style={{
+          position: "fixed",
+          top: 16,
+          left: "50%",
+          transform: "translateX(-50%)",
+          display: "flex",
+          alignItems: "center",
+          gap: 10,
+          padding: "7px 14px",
+          borderRadius: 99,
+          background: "rgba(12, 12, 16, 0.82)",
+          backdropFilter: "blur(10px)",
+          border: `1px solid ${highlight}`,
+          color: "#F4F4F5",
+          fontSize: 12,
+          fontFamily: "system-ui, sans-serif",
+          boxShadow: "0 8px 28px rgba(0,0,0,0.45)",
+          pointerEvents: "none",
+          zIndex: 20,
+        }}
+      >
+        <span style={{ display: "inline-flex", alignItems: "center", gap: 6, color: highlight, fontWeight: 700 }}>
+          {isOcr ? <Ic.ScanText width={14} height={14} strokeWidth={2.2} /> : <Ic.Camera width={14} height={14} strokeWidth={2.2} />}
+          {isOcr ? t("capture.mode.ocr") : t("capture.mode.image")}
+        </span>
+        <span style={{ opacity: 0.35 }}>|</span>
+        <span style={{ opacity: 0.85, fontSize: 11.5 }}>{t("capture.hint.esc")}</span>
+      </div>
     </div>
   );
 }

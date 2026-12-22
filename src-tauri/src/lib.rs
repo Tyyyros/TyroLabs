@@ -4,7 +4,7 @@ mod services;
 mod tools;
 
 use std::sync::{Arc, Mutex};
-use tauri::{Manager, PhysicalPosition, WindowEvent};
+use tauri::{Manager, PhysicalPosition, PhysicalSize, WindowEvent};
 use tauri_plugin_autostart::ManagerExt;
 
 use crate::services::app_settings;
@@ -134,23 +134,55 @@ pub fn run() {
                 }
             }
 
-            // ── Position the window bottom-right with a margin ──
+            // ── Position & size of the main window (persisted or bottom-right default) ──
             if let Some(window) = app.get_webview_window("main") {
-                let margin = 20i32;
-                if let Ok(Some(monitor)) = window.current_monitor() {
-                    let monitor_pos = monitor.position();
-                    let monitor_size = monitor.size();
-                    let scale = monitor.scale_factor();
-                    let win_w = (800.0 * scale) as i32;
-                    let win_h = (500.0 * scale) as i32;
-                    let x = monitor_pos.x + monitor_size.width as i32
-                        - win_w
-                        - (margin as f64 * scale) as i32;
-                    let y = monitor_pos.y + monitor_size.height as i32
-                        - win_h
-                        - (margin as f64 * scale) as i32
-                        - 48; // 48px for taskbar
-                    let _ = window.set_position(PhysicalPosition::new(x, y));
+                let app_cfg = app_settings::load_app_settings(app.handle());
+                let _ = window.set_always_on_top(app_cfg.always_on_top);
+
+                let mut restored_bounds = false;
+                if let Some(b) = app_cfg.window_bounds {
+                    if b.width >= 480 && b.height >= 360 {
+                        let visible_on_any = window
+                            .available_monitors()
+                            .ok()
+                            .map(|monitors| {
+                                monitors.iter().any(|m| {
+                                    let mp = m.position();
+                                    let ms = m.size();
+                                    let right = mp.x + ms.width as i32;
+                                    let bottom = mp.y + ms.height as i32;
+                                    b.x + 80 > mp.x
+                                        && b.x < right - 80
+                                        && b.y + 40 > mp.y
+                                        && b.y < bottom - 40
+                                })
+                            })
+                            .unwrap_or(false);
+                        if visible_on_any {
+                            let _ = window.set_size(PhysicalSize::new(b.width, b.height));
+                            let _ = window.set_position(PhysicalPosition::new(b.x, b.y));
+                            restored_bounds = true;
+                        }
+                    }
+                }
+
+                if !restored_bounds {
+                    let margin = 20i32;
+                    if let Ok(Some(monitor)) = window.current_monitor() {
+                        let monitor_pos = monitor.position();
+                        let monitor_size = monitor.size();
+                        let scale = monitor.scale_factor();
+                        let win_w = (800.0 * scale) as i32;
+                        let win_h = (520.0 * scale) as i32;
+                        let x = monitor_pos.x + monitor_size.width as i32
+                            - win_w
+                            - (margin as f64 * scale) as i32;
+                        let y = monitor_pos.y + monitor_size.height as i32
+                            - win_h
+                            - (margin as f64 * scale) as i32
+                            - (48.0 * scale) as i32;
+                        let _ = window.set_position(PhysicalPosition::new(x, y));
+                    }
                 }
 
                 // Désactive les animations DWM (minimize/restore/maximize) sur la
@@ -202,14 +234,39 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| match event {
-            WindowEvent::CloseRequested { api, .. }
-                if window.label() == "main" || window.label() == "capture" =>
-            {
+            WindowEvent::CloseRequested { api, .. } if window.label() == "main" => {
+                persist_main_window_bounds(window);
                 let _ = window.hide();
                 api.prevent_close();
+            }
+            WindowEvent::CloseRequested { api, .. } if window.label() == "capture" => {
+                let _ = window.hide();
+                api.prevent_close();
+            }
+            WindowEvent::Focused(false) if window.label() == "main" => {
+                persist_main_window_bounds(window);
             }
             _ => {}
         })
         .run(tauri::generate_context!())
         .expect("erreur lors du lancement de Tauri");
+}
+
+fn persist_main_window_bounds(window: &tauri::Window) {
+    if window.is_minimized().unwrap_or(true) || window.is_maximized().unwrap_or(false) {
+        return;
+    }
+    if let (Ok(pos), Ok(size)) = (window.outer_position(), window.inner_size()) {
+        if size.width >= 480 && size.height >= 360 {
+            app_settings::save_window_bounds(
+                window.app_handle(),
+                app_settings::WindowBounds {
+                    x: pos.x,
+                    y: pos.y,
+                    width: size.width,
+                    height: size.height,
+                },
+            );
+        }
+    }
 }

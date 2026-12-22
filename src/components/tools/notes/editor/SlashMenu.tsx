@@ -3,6 +3,7 @@ import type { Editor, Range } from "@tiptap/core";
 import type { ReactNode } from "react";
 
 import { useTheme } from "../../../../lib/theme";
+import { useI18n } from "../../../../lib/i18n";
 import { C, hexToRgba } from "../../../../lib/colors";
 
 export interface SlashItem {
@@ -30,6 +31,7 @@ interface Props {
 
 export const SlashMenu = forwardRef<SlashMenuRef, Props>(({ items, onSelect }, ref) => {
   const theme = useTheme();
+  const { t } = useI18n();
   const [selected, setSelected] = useState(0);
 
   useEffect(() => {
@@ -60,16 +62,16 @@ export const SlashMenu = forwardRef<SlashMenuRef, Props>(({ items, onSelect }, r
       <div
         style={{
           padding: 8,
-          background: "var(--bg)",
+          background: C.surface3,
           border: `1px solid ${C.border}`,
-          borderRadius: 6,
+          borderRadius: 8,
           color: C.t3,
           fontSize: 11.5,
           fontFamily: theme.fontUI,
-          boxShadow: "0 12px 28px rgba(0,0,0,0.45)",
+          boxShadow: C.shadowElevated,
         }}
       >
-        Aucune commande
+        {t("notes.slash.empty")}
       </div>
     );
   }
@@ -77,14 +79,14 @@ export const SlashMenu = forwardRef<SlashMenuRef, Props>(({ items, onSelect }, r
   return (
     <div
       style={{
-        background: "var(--bg)",
+        background: C.surface3,
         border: `1px solid ${C.border}`,
         borderRadius: 8,
         padding: 4,
-        minWidth: 240,
+        minWidth: 230,
         maxHeight: 280,
         overflowY: "auto",
-        boxShadow: "0 12px 28px rgba(0,0,0,0.45)",
+        boxShadow: C.shadowElevated,
         fontFamily: theme.fontUI,
       }}
     >

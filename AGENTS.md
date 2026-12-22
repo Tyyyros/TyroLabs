@@ -11,20 +11,21 @@ tray.
 - Tauri v2 for the native desktop shell.
 - Rust backend.
 - React 19 + TypeScript frontend.
-- Inline theme tokens and CSS variables.
+- Inline multi-tier theme tokens (`--bg`, `--surface-1/2/3`, `--hover`, `--shadow-elevated`), CSS variables, and optional theme-matched `AmbientBackground`.
+- Self-hosted WOFF2 fonts via `@fontsource/*` (`Space Grotesk`, `JetBrains Mono`, `Outfit`, `Syne`, `IBM Plex Mono`) — strict CSP compliant with zero external font fetches.
 - In-house FR/EN i18n via `src/lib/i18n.tsx` + `src/lib/strings.ts`. Language is
   persisted server-side under `app.settings` (see `services/app_settings.rs`).
 - Vite 7 build.
 - Local SVG icon set in `src/components/icons.tsx`.
 - `@dnd-kit/core` for drag and drop.
-- TipTap 2 for the Notes Rich Text editor; `tiptap-markdown` only used for the `.md` export pipeline.
+- TipTap 2 (`@tiptap/extension-link` included) for the Notes Rich Text editor; `tiptap-markdown` only used for the `.md` export pipeline.
 - `tauri-plugin-dialog` + `@tauri-apps/plugin-dialog` for the Markdown export save dialog.
 - Official Tauri autostart plugin for Windows startup launch control.
 - `windows-rs` (features `Media_Ocr` + `Graphics_Imaging` + `Security_Cryptography`)
   with `windows-future::AsyncStatus` for the in-capture OCR command.
 - `zxcvbn` + `rand` for the Password generator strength meter and randomness;
   EFF-style wordlist embedded for the passphrase mode.
-- `local-ip-address` plus `ipconfig`/`wmic` parsing for the System info panel.
+- `local-ip-address`, `ipconfig`, PowerShell CIM (Win11 24H2+ GPU detection with `CREATE_NO_WINDOW`), and `ureq` public IP lookup for the System info panel.
 - `ureq` (2.10, features `json` + `tls`) for the keyless Google Translate tool.
 
 ## Current Structure
@@ -133,7 +134,7 @@ TyroLabs/
   `media.rs` (asset save/delete and ref extraction for GC). Notes emit
   `notes://changed` and `notes://deleted`.
 - Clipboard settings are persisted under `clipboard.settings` with
-  `capture_enabled` and `max_history`.
+  `capture_enabled` and `max_history` (`0` = unlimited, otherwise clamped to `50..=50_000`).
 - Avoid `unwrap()` for user-driven data and external IO. `expect(...)` is
   acceptable only for internal invariants such as poisoned mutexes.
 - IPC command names in Rust must stay synchronized with frontend `invoke`
@@ -172,23 +173,35 @@ TyroLabs/
   the top of their original tab (see `useClipboardViews.ts:pinnedFirst`).
 - Collections are supported with drag and drop and persisted by the backend.
 - A Password generator tool ships its own tab (random charset and passphrase
-  modes, strength meter via `zxcvbn`).
-- A Translation tool utilizing the free Google Translate API allows translating text directly in the app without requiring an API key. The tab is fully bilingual and the sidebar button supports Drag-and-Drop sorting.
+  modes, strength meter via `zxcvbn`, `suppress_next` privacy-safe copy,
+  optional 30 s clipboard auto-clear, and ephemeral session history).
+- A Translation tool utilizing the free Google Translate API (async POST for
+  long texts, detected language badge, language swap, `Ctrl+Enter`, right-click
+  "Translate" from clipboard items) allows translating text directly in the app
+  without requiring an API key. Password and Translation tabs stay mounted across
+  tab switches so in-progress state is preserved.
 - Screen capture exposes two **distinct sidebar buttons**: a Camera button
-  (with a chevron menu for normal / 5s-delayed image captures, default
-  shortcut `Alt+C`) and a dedicated OCR button. The mode (`image` / `ocr`)
-  is passed to `prepare_capture` at trigger time and consumed by the
-  overlay; the overlay no longer renders a mode toggle. OCR completes via
-  `Windows.Media.Ocr`, copies the text via `arboard`, restores the main
-  window and emits `capture://ocr-done` / `capture://ocr-error` for toast
-  feedback.
+  (with a chevron menu for normal / cancelable 5s-delayed image captures, default
+  shortcut `Alt+C`) and a dedicated OCR button. Capture targets the monitor
+  under the mouse cursor, shows a distinct Image vs OCR mode badge in the
+  overlay, copies image captures straight to the OS clipboard (via `arboard` +
+  `SuppressState`), and only restores the main window if it was visible before
+  capture.
 - The System drawer shows full diagnostics (network / system / hardware /
-  runtimes / processes), with per-line copy buttons and per-process kill.
-  The `SYS_INFO` overtitle has been removed.
-- UI is fully bilingual FR/EN via the new i18n layer; both the language
-  AND the theme are persisted under `app.settings` via a partial-patch
-  setter (`AppSettingsPatch`) so changing one doesn't clobber the other.
-  The same store key holds `sidebar_order` for the unified sortable sidebar.
+  runtimes) with per-line silent copy buttons and live Refresh.
+- UI is fully bilingual FR/EN via the i18n layer; language, theme,
+  `sidebar_order`, `ambient_effects`, `always_on_top`, and `window_bounds` are
+  persisted under `app.settings` via a partial-patch setter (`AppSettingsPatch`).
+  `Root` awaits `get_app_settings` before mounting so persisted theme/language/
+  preferences apply on cold boot without flash.
+- The system **tray menu** is built in the active language and rebuilt live
+  (`tray::rebuild_tray_menu`) whenever the user changes language in Settings.
+- Window resizing is handled responsively down to `480×360` (adaptive
+  `NotesPanel`/`NotesDashboard` via `ResizeObserver`, `auto-fill` `ImagesTab`,
+  wrapping `TranslationTab` & `EditorPanel`, compact `TitleBar` hiding the
+  wordmark on narrow viewports). `AnimatedLogo` uses a clean geometric prism
+  badge with subtle hover rotation & sheen (legacy kitschy per-theme logo scenes
+  removed).
 - **Sidebar** is a single drag-to-reorder list (no separators, no static
   bottom block). Every icon — tab buttons, Capture, OCR, System —
   is reorderable via `@dnd-kit/sortable` with a 6 px activation distance so

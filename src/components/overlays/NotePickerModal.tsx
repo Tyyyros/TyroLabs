@@ -35,36 +35,36 @@ export function NotePickerModal({ onClose, notes, onPick, onCreate }: Props) {
   }, [notes, search]);
 
   return (
-    <div
-      onClick={onClose}
-      style={{
-        position: "absolute",
-        inset: 0,
-        background: "rgba(0,0,0,0.6)",
-        zIndex: 400,
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-      }}
-    >
       <div
-        onClick={(e) => e.stopPropagation()}
+        onClick={onClose}
         style={{
-          width: 460,
-          maxHeight: 480,
-          background: "var(--bg)",
-          color: "var(--t1)",
-          borderRadius: 12,
-          border: `1px solid ${C.border}`,
-          boxShadow: theme.light
-            ? "0 25px 60px -12px rgba(15,23,42,0.25), 0 0 0 1px rgba(15,23,42,0.04)"
-            : "0 25px 60px -12px rgba(0,0,0,0.85), 0 0 0 1px rgba(255,255,255,0.03)",
+          position: "absolute",
+          inset: 0,
+          background: "rgba(0,0,0,0.55)",
+          backdropFilter: "blur(10px)",
+          zIndex: 400,
           display: "flex",
-          flexDirection: "column",
-          overflow: "hidden",
-          fontFamily: theme.fontUI,
+          alignItems: "center",
+          justifyContent: "center",
+          padding: 16,
         }}
       >
+        <div
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            width: "min(460px, 100%)",
+            maxHeight: "min(480px, calc(100vh - 48px))",
+            background: C.surface3,
+            color: C.t1,
+            borderRadius: 12,
+            border: `1px solid ${C.border}`,
+            boxShadow: C.shadowElevated,
+            display: "flex",
+            flexDirection: "column",
+            overflow: "hidden",
+            fontFamily: theme.fontUI,
+          }}
+        >
         {/* Header */}
         <div
           style={{
@@ -93,7 +93,7 @@ export function NotePickerModal({ onClose, notes, onPick, onCreate }: Props) {
             }}
             title="Esc"
           >
-            <Ic.Min width={14} height={14} strokeWidth={2.4} />
+            <Ic.X width={15} height={15} strokeWidth={2.2} />
           </button>
         </div>
 
