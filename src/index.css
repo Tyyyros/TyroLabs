@@ -68,100 +68,46 @@ button {
   }
 }
 
-/* ── TyroLabs Erlenmeyer flask pour & refill cycle ───────────────────── */
-
-@keyframes tyro-flask-tilt {
-  0% {
-    transform: rotate(0deg);
-  }
-  18% {
-    transform: rotate(108deg) translate(0.5px, -1px);
-  }
-  42% {
-    transform: rotate(116deg) translate(0.5px, -1px);
-  }
-  58% {
-    transform: rotate(-5deg);
-  }
-  67% {
-    transform: rotate(0deg);
-  }
-  100% {
-    transform: rotate(0deg);
-  }
-}
-
-@keyframes tyro-flask-liquid {
-  0% {
-    transform: translateY(0px);
-  }
-  14% {
-    transform: translateY(1px);
-  }
-  42% {
-    transform: translateY(10.5px);
-  }
-  58% {
-    transform: translateY(10.5px);
-  }
-  93% {
-    transform: translateY(-0.5px);
-  }
-  100% {
-    transform: translateY(0px);
-  }
-}
+/* ── TyroLabs Erlenmeyer flask pour & refill effects ─────────────────── */
 
 @keyframes tyro-flask-drop-1 {
-  0%, 15% {
-    opacity: 0;
-    transform: translate(0px, 0px) scale(0.5);
-  }
-  21% {
-    opacity: 0.95;
-    transform: translate(1px, 1.5px) scale(1);
-  }
-  39% {
-    opacity: 0;
-    transform: translate(2.5px, 9px) scale(0.45);
-  }
-  100% {
-    opacity: 0;
-    transform: translate(2.5px, 9px) scale(0.45);
-  }
-}
-
-@keyframes tyro-flask-drop-2 {
   0%, 24% {
     opacity: 0;
     transform: translate(0px, 0px) scale(0.5);
   }
-  30% {
+  38% {
+    opacity: 0.95;
+    transform: translate(1px, 1.5px) scale(1);
+  }
+  90%, 100% {
+    opacity: 0;
+    transform: translate(2.5px, 9.5px) scale(0.45);
+  }
+}
+
+@keyframes tyro-flask-drop-2 {
+  0%, 42% {
+    opacity: 0;
+    transform: translate(0px, 0px) scale(0.5);
+  }
+  56% {
     opacity: 0.9;
     transform: translate(0.5px, 1.5px) scale(0.95);
   }
-  46% {
-    opacity: 0;
-    transform: translate(2px, 8.5px) scale(0.4);
-  }
   100% {
     opacity: 0;
-    transform: translate(2px, 8.5px) scale(0.4);
+    transform: translate(2px, 9px) scale(0.4);
   }
 }
 
 @keyframes tyro-flask-bubble-a {
-  0%, 62% {
+  0% {
     opacity: 0;
     transform: translateY(3px) scale(0.7);
   }
-  76% {
+  35% {
     opacity: 0.85;
     transform: translateY(0px) scale(1);
-  }
-  94% {
-    opacity: 0;
-    transform: translateY(-4.5px) scale(0.8);
   }
   100% {
     opacity: 0;
@@ -170,17 +116,13 @@ button {
 }
 
 @keyframes tyro-flask-bubble-b {
-  0%, 68% {
+  0% {
     opacity: 0;
     transform: translateY(3px) scale(0.6);
   }
-  82% {
+  40% {
     opacity: 0.75;
     transform: translateY(-0.5px) scale(1);
-  }
-  98% {
-    opacity: 0;
-    transform: translateY(-4px) scale(0.75);
   }
   100% {
     opacity: 0;

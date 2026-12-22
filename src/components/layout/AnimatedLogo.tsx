@@ -1,40 +1,31 @@
-import { useId, useRef, useState } from "react";
+import { useId, useState } from "react";
 import { useTheme } from "../../lib/theme";
 import { C, hexToRgba } from "../../lib/colors";
 
-const CYCLE_DURATION = "2.1s";
-
 /**
  * Logo TyroLabs — fiole Erlenmeyer de labo dans un badge verre + wordmark typographique.
- * Au survol : la fiole pivote pour se vider (gouttes), revient droite puis se reremplit
- * progressivement avec micro-bulles. Si la souris quitte en cours de cycle, le cycle
- * s'achève proprement sans coupure sèche.
+ * - Au survol : la fiole pivote pour se vider (avec gouttes) et reste inclinée à vide
+ *   tant que la souris reste dessus.
+ * - Au retrait de la souris : la fiole se redresse puis se reremplit tranquillement.
  */
 export function AnimatedLogo() {
   const theme = useTheme();
   const [hover, setHover] = useState(false);
-  const [pouring, setPouring] = useState(false);
-  const hoverRef = useRef(false);
+  const [pourKey, setPourKey] = useState(0);
+  const [refillKey, setRefillKey] = useState(0);
   const rawId = useId().replace(/:/g, "");
   const clipId = `tyro-flask-clip-${rawId}`;
   const gradId = `tyro-flask-grad-${rawId}`;
   const isLight = Boolean(theme.light);
 
   const handleEnter = () => {
-    hoverRef.current = true;
     setHover(true);
-    setPouring(true);
+    setPourKey((k) => k + 1);
   };
 
   const handleLeave = () => {
-    hoverRef.current = false;
     setHover(false);
-  };
-
-  const handleCycleEnd = () => {
-    if (!hoverRef.current) {
-      setPouring(false);
-    }
+    setRefillKey((k) => k + 1);
   };
 
   const secondary = theme.accentSecondary ?? theme.accent;
@@ -55,7 +46,7 @@ export function AnimatedLogo() {
         flexShrink: 0,
       }}
     >
-      {/* Lab glass badge housing the animated Erlenmeyer flask */}
+      {/* Lab glass badge housing the interactive Erlenmeyer flask */}
       <div
         className="tyro-logo-badge"
         style={{
@@ -90,47 +81,50 @@ export function AnimatedLogo() {
             </linearGradient>
           </defs>
 
-          {/* Pouring droplets emerging from the spout while tilted */}
-          {pouring && (
-            <g>
+          {/* One-shot pouring droplets when tilting down */}
+          {hover && (
+            <g key={`pour-${pourKey}`}>
               <circle
-                cx="22.8"
+                cx="22.6"
                 cy="14.5"
                 r="1.35"
                 fill={theme.accent}
                 style={{
-                  animation: `tyro-flask-drop-1 ${CYCLE_DURATION} ease-in infinite`,
+                  opacity: 0,
+                  animation: "tyro-flask-drop-1 0.65s ease-in forwards",
                 }}
               />
               <circle
-                cx="21.8"
+                cx="21.7"
                 cy="15.2"
                 r="1.05"
                 fill={secondary}
                 style={{
-                  animation: `tyro-flask-drop-2 ${CYCLE_DURATION} ease-in infinite`,
+                  opacity: 0,
+                  animation: "tyro-flask-drop-2 0.72s ease-in forwards",
                 }}
               />
             </g>
           )}
 
-          {/* Tilting Erlenmeyer flask assembly */}
+          {/* Tilting Erlenmeyer flask — stays tilted while hovered, returns upright on leave */}
           <g
-            onAnimationIteration={handleCycleEnd}
             style={{
               transformOrigin: "14px 15px",
-              animation: pouring
-                ? `tyro-flask-tilt ${CYCLE_DURATION} cubic-bezier(0.32, 0, 0.22, 1) infinite`
-                : "none",
+              transform: hover ? "rotate(112deg) translate(0.5px, -1px)" : "rotate(0deg)",
+              transition: hover
+                ? "transform 0.42s cubic-bezier(0.32, 0, 0.22, 1)"
+                : "transform 0.48s cubic-bezier(0.22, 1, 0.36, 1)",
             }}
           >
             {/* Clipped liquid & bubbles */}
             <g clipPath={`url(#${clipId})`}>
               <g
                 style={{
-                  animation: pouring
-                    ? `tyro-flask-liquid ${CYCLE_DURATION} ease-in-out infinite`
-                    : "none",
+                  transform: hover ? "translateY(10.5px)" : "translateY(0px)",
+                  transition: hover
+                    ? "transform 0.52s ease-in 0.1s"
+                    : "transform 1.15s cubic-bezier(0.25, 0.85, 0.35, 1) 0.32s",
                 }}
               >
                 {/* Main liquid body */}
@@ -148,16 +142,17 @@ export function AnimatedLogo() {
                 />
               </g>
 
-              {/* Micro-bubbles during progressive refill (or subtle idle bubble) */}
-              {pouring ? (
-                <>
+              {/* Gentle refill bubbles once mouse leaves, then calm idle bubble */}
+              {!hover && refillKey > 0 && (
+                <g key={`refill-${refillKey}`}>
                   <circle
                     cx="12.2"
                     cy="19.8"
                     r="1.05"
                     fill="#FFFFFF"
                     style={{
-                      animation: `tyro-flask-bubble-a ${CYCLE_DURATION} ease-out infinite`,
+                      opacity: 0,
+                      animation: "tyro-flask-bubble-a 0.95s ease-out 0.48s forwards",
                     }}
                   />
                   <circle
@@ -166,18 +161,21 @@ export function AnimatedLogo() {
                     r="0.85"
                     fill="#FFFFFF"
                     style={{
-                      animation: `tyro-flask-bubble-b ${CYCLE_DURATION} ease-out infinite`,
+                      opacity: 0,
+                      animation: "tyro-flask-bubble-b 0.95s ease-out 0.72s forwards",
                     }}
                   />
-                </>
-              ) : (
+                </g>
+              )}
+
+              {!hover && (
                 <circle
                   cx="15.3"
                   cy="19.6"
                   r="0.85"
                   fill="#FFFFFF"
                   style={{
-                    animation: "tyro-flask-idle-bubble 3.6s ease-in-out infinite",
+                    animation: "tyro-flask-idle-bubble 3.8s ease-in-out 1.5s infinite",
                   }}
                 />
               )}
@@ -215,7 +213,7 @@ export function AnimatedLogo() {
         </svg>
       </div>
 
-      {/* Crisp wordmark — untouched, fixed width, hidden on < 580px */}
+      {/* Crisp wordmark — fixed width, hidden on < 580px */}
       <div
         className="tyro-logo-wordmark"
         style={{
