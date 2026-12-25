@@ -12,19 +12,20 @@ tray.
 - Rust backend.
 - React 19 + TypeScript frontend.
 - Inline multi-tier theme tokens (`--bg`, `--surface-1/2/3`, `--hover`, `--shadow-elevated`), CSS variables, and optional theme-matched `AmbientBackground`.
-- Self-hosted WOFF2 fonts via `@fontsource/*` (`Space Grotesk`, `JetBrains Mono`, `Outfit`, `Syne`, `IBM Plex Mono`) — strict CSP compliant with zero external font fetches.
+- Self-hosted WOFF2 Latin/Latin-Ext fonts via `@fontsource/*` (`Space Grotesk`, `JetBrains Mono`, `Outfit`, `Syne`, `IBM Plex Mono`, legacy `.woff` stripped in Vite) — strict CSP compliant (`base-uri/form-action/object-src 'none'`) with zero external font fetches.
+- Route- and module-level code splitting via `React.lazy` (`/capture`, `/editor`, `NotesPanel`, `Settings`, `SysDrawer`, `EditorPanel`, `PasswordPanel`, `TranslationTab`).
 - In-house FR/EN i18n via `src/lib/i18n.tsx` + `src/lib/strings.ts`. Language is
-  persisted server-side under `app.settings` (see `services/app_settings.rs`).
+  persisted server-side under `app.settings` in `app_settings.json` (see `services/app_settings.rs`).
 - Vite 7 build.
 - Local SVG icon set in `src/components/icons.tsx`.
 - `@dnd-kit/core` for drag and drop.
-- TipTap 2 (`@tiptap/extension-link` included) for the Notes Rich Text editor; `tiptap-markdown` only used for the `.md` export pipeline.
-- `tauri-plugin-dialog` + `@tauri-apps/plugin-dialog` for the Markdown export save dialog.
+- TipTap 2 (`@tiptap/extension-link` included, strict `http`/`https`/`mailto` allowlist) for the Notes Rich Text editor; `tiptap-markdown` only used for the `.md` export pipeline (with `Link` preserved).
+- `tauri-plugin-dialog` (Rust-side native dialogs only — no arbitrary file paths over IPC) for `.md` export and `.zip` backup/restore.
 - Official Tauri autostart plugin for Windows startup launch control.
 - `windows-rs` (features `Media_Ocr` + `Graphics_Imaging` + `Security_Cryptography`)
   with `windows-future::AsyncStatus` for the in-capture OCR command.
-- `zxcvbn` + `rand` for the Password generator strength meter and randomness;
-  EFF-style wordlist embedded for the passphrase mode.
+- `zxcvbn` + `rand` for the Password generator strength meter (entropy-capped) and randomness;
+  2,200+ word EFF-style wordlist embedded for passphrase mode and Win32 `Win+V` / Cloud Sync exclusion formats on copy.
 - `local-ip-address`, `ipconfig`, PowerShell CIM (Win11 24H2+ GPU detection with `CREATE_NO_WINDOW`), and `ureq` public IP lookup for the System info panel.
 - `ureq` (2.10, features `json` + `tls`) for the keyless Google Translate tool.
 
@@ -87,7 +88,9 @@ TyroLabs/
     +-- tauri.conf.json
     +-- capabilities/
     |   +-- autostart.json
+    |   +-- capture.json
     |   +-- default.json
+    |   +-- image-editor.json
     +-- src/
         +-- main.rs
         +-- lib.rs
@@ -122,19 +125,25 @@ TyroLabs/
   `tauri::generate_handler!` command registry.
 - `src-tauri/src/tools/clipboard/state.rs` defines shared in-memory clipboard
   state: clips, clipboard settings and collections are held behind `Mutex`.
-- `src-tauri/src/tools/clipboard/storage.rs` synchronizes that state with the
-  JSON store.
-- `src-tauri/src/tools/clipboard/watcher.rs` watches the OS clipboard and emits
-  `clipboard://new-item` after inserting new clips.
+- `src-tauri/src/services/store.rs` partitions persistence across three JSON stores
+  (`clipboard_history.json`, `notes_store.json`, `app_settings.json`) with a
+  serialized `CoalescedSaver` background writer and automatic idempotent migration
+  from the legacy single-file store.
+- `src-tauri/src/tools/clipboard/storage.rs` persists clips/settings/collections,
+  hashes images with deterministic SHA-256 (128-bit hex), validates hashes against
+  path traversal, and enforces `image::Limits` anti-decompression-bomb caps.
+- `src-tauri/src/tools/clipboard/watcher.rs` polls every 300 ms with O(1)
+  `GetClipboardSequenceNumber()` fast-path, checks both `GetClipboardOwner()` and
+  `GetForegroundWindow()`, releases `clipboard_io_lock()` before decoding/saving,
+  and emits `clipboard://new-item`.
 - `src-tauri/src/tools/clipboard/commands.rs` exposes clipboard IPC commands
-  used by the frontend.
-- `src-tauri/src/tools/capture/` contains screenshot capture commands and
-  Windows window enumeration for the capture overlay.
+  (including SSRF-protected `import_image_from_url`, `get_clip`, etc.).
+- `src-tauri/src/tools/capture/` contains screenshot capture commands (`spawn_blocking`,
+  fast PNG encoding, stale `_staging.png` cleanup on boot) and Windows window enumeration.
 - `src-tauri/src/tools/notes/` owns the Notes module: `state.rs`, `storage.rs`
-  (keys `notes.entries` and `notes.collections` in the shared store),
-  `commands.rs` (CRUD + asset save/path + export markdown + write file) and
-  `media.rs` (asset save/delete and ref extraction for GC). Notes emit
-  `notes://changed` and `notes://deleted`.
+  (`notes_store.json`), `commands.rs` (CRUD + async asset save/path + Rust-dialog
+  `export_note_to_markdown_file`) and `media.rs` (strict raster magic-byte validation
+  and GC ref extraction). Notes emit `notes://changed` and `notes://deleted`.
 - Clipboard settings are persisted under `clipboard.settings` with
   `capture_enabled` and `max_history` (`0` = unlimited, otherwise clamped to `50..=50_000`).
 - Avoid `unwrap()` for user-driven data and external IO. `expect(...)` is
@@ -176,10 +185,10 @@ TyroLabs/
 - Collections are supported with drag and drop and persisted by the backend.
 - A Password generator tool ships its own tab (random charset with guaranteed
   inclusion of every enabled class + Fisher-Yates shuffle via `OsRng`, passphrase
-  mode with uniform digits, strength meter via `zxcvbn`, `suppress_next`
-  privacy-safe copy, smart clipboard auto-clear `15s`/`30s`/`60s` enabled by
-  default via `clear_clipboard_if_matches` with live countdown, and ephemeral
-  session history).
+  mode with 2,200+ word EFF-style wordlist & uniform digits, entropy-capped
+  strength meter via `zxcvbn`, `copy_sensitive_password` writing Win32 `Win+V` &
+  Cloud Sync exclusion formats with Rust-managed auto-clear `15s`/`30s`/`60s`,
+  and masked ephemeral session history with toggle/clear controls).
 - A Translation tool utilizing the free Google Translate API (async POST for
   long texts, detected language badge, language swap, `Ctrl+Enter`, right-click
   "Translate" from clipboard items) allows translating text directly in the app
@@ -255,9 +264,9 @@ TyroLabs/
   `dragDropEnabled: false` on `main` in `tauri.conf.json` so WebView2 handles
   both browser and file drops): users can drag images from web browsers
   (including Google Images `imgres?imgurl=...` high-res extraction with
-  `data:image/...` fallback via `import_image_from_url` /
+  `data:image/...` fallback via SSRF-protected `import_image_from_url` /
   `import_image_from_bytes`) or local files from Windows Explorer
-  (`import_image_from_bytes` / `import_image_from_paths`) straight into the
+  (`import_image_from_bytes`) straight into the
   Images tab or active image collection. Drops inside `.tyrolabs-rte-content`
   are ignored to preserve TipTap `ImagePaste`.
 - **Global shortcuts, instant paste & privacy**: `AppSettings` persists configurable `shortcut_toggle` (`Alt+V`), `shortcut_capture` (`Alt+C`), `shortcut_ocr` (`Alt+Shift+C`), and `instant_paste` (`true`). `services/system.rs` (`toggle_main_window` / `paste_to_previous_window`) tracks `LastExternalWindow` HWND and sends `Ctrl+V` via Win32 `SendInput`. The TitleBar exposes a **Pause** button immediately to the left of the Pin button (toggling `capture_enabled`), while `watcher.rs` + `win_files.rs` always filter Windows privacy clipboard formats (`ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory`) and known password managers (`KeePass`, `Bitwarden`, `1Password`, `Dashlane`, `LastPass`, `NordPass`, `Proton Pass`, etc.) and optionally record `source_app` on clips (`ClipboardSettings.track_source_app`, toggleable in Settings).
@@ -282,6 +291,7 @@ TyroLabs/
 
 - Local source: `C:\Users\lambe\TyroLabs`
 - GitHub repository: https://github.com/Tyyyros/tyrolabs
+- Product & technical roadmap: [ROADMAP.md](./ROADMAP.md)
 
 ## Release Rule
 

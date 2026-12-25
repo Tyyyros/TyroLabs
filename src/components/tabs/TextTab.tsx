@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useCallback, useRef, useState } from "react";
 import type { TextClip, ItemType, Theme } from "../../types";
 import { useTheme } from "../../lib/theme";
 import { useI18n } from "../../lib/i18n";
@@ -23,9 +23,15 @@ interface Props {
 export function TextTab({ clips, onCtx, onDoubleClick, selection, onSelect }: Props) {
   const theme = useTheme();
   const { t } = useI18n();
-  const sorted = clips;
+  const clipsRef = useRef(clips);
+  clipsRef.current = clips;
 
-  if (!sorted.length) {
+  const handleRowSelect = useCallback(
+    (id: number, e: React.MouseEvent) => onSelect(id, e, clipsRef.current),
+    [onSelect],
+  );
+
+  if (!clips.length) {
     return (
       <div
         style={{
@@ -44,7 +50,7 @@ export function TextTab({ clips, onCtx, onDoubleClick, selection, onSelect }: Pr
 
   return (
     <div style={{ flex: 1, overflowY: "auto" }}>
-      {sorted.map((c, i) => (
+      {clips.map((c, i) => (
         <TextRow
           key={c.id}
           clip={c}
@@ -53,7 +59,7 @@ export function TextTab({ clips, onCtx, onDoubleClick, selection, onSelect }: Pr
           onDoubleClick={onDoubleClick}
           theme={theme}
           selected={selection.has(c.id)}
-          onSelect={(id, e) => onSelect(id, e, sorted)}
+          onSelect={handleRowSelect}
         />
       ))}
     </div>
@@ -70,16 +76,21 @@ interface RowProps {
   index: number;
 }
 
-export function TextRow({ clip, onCtx, onDoubleClick, theme, selected, onSelect, index }: RowProps) {
+const TextRow = memo(function TextRow({
+  clip,
+  onCtx,
+  onDoubleClick,
+  theme,
+  selected,
+  onSelect,
+  index,
+}: RowProps) {
   const [hov, setHov] = useState(false);
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
     id: clip.id.toString(),
     data: { clipId: clip.id, type: "text" },
   });
 
-  // Bordure gauche réservée au pin ; sélection signifiée par le fond teinté
-  // (theme-aware via hexToRgba). Les deux états sont visuellement distincts
-  // et peuvent coexister.
   const background = (() => {
     if (selected && clip.pinned) return hexToRgba(theme.accent, 0.22);
     if (selected) return hexToRgba(theme.accent, 0.18);
@@ -88,7 +99,7 @@ export function TextRow({ clip, onCtx, onDoubleClick, theme, selected, onSelect,
     return index % 2 === 0 ? "rgba(128,128,128,0.025)" : "transparent";
   })();
 
-  const style = {
+  const style: React.CSSProperties = {
     height: 34,
     display: "flex",
     alignItems: "center",
@@ -99,9 +110,11 @@ export function TextRow({ clip, onCtx, onDoubleClick, theme, selected, onSelect,
     cursor: isDragging ? "grabbing" : "default",
     transition: "background 0.1s ease, opacity 0.12s ease",
     gap: 6,
-    userSelect: "none" as const,
+    userSelect: "none",
     opacity: isDragging ? 0.32 : 1,
-    position: "relative" as const,
+    position: "relative",
+    contentVisibility: "auto",
+    containIntrinsicSize: "0 34px",
   };
 
   return (
@@ -182,4 +195,4 @@ export function TextRow({ clip, onCtx, onDoubleClick, theme, selected, onSelect,
       </span>
     </div>
   );
-}
+});

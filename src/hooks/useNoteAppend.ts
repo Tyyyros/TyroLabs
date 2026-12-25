@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 
 import type { AnyClip, ImageClip, ItemType, TextClip } from "../types";
 import { isImageClip } from "../types";
+import { getLinkInfo, isSafeExternalUrl } from "../lib/clips";
 import { resolveNoteAsset } from "../lib/note-assets";
 import { appendToNoteBody, type AppendableClip } from "../lib/note-append";
 import type { NotesStore } from "../hooks/useNotesStore";
@@ -53,7 +54,12 @@ export function useNoteAppend({
         };
       }
       const txt = !isImageClip(item) ? (item as TextClip).text || "" : "";
-      if (type === "link") return { kind: "link", text: txt, url: txt };
+      if (type === "link") {
+        const target = getLinkInfo(txt).openTarget;
+        if (isSafeExternalUrl(target)) {
+          return { kind: "link", text: txt, url: target };
+        }
+      }
       return { kind: "text", text: txt };
     },
     [],

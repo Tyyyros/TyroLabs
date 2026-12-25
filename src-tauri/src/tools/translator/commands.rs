@@ -1,7 +1,51 @@
 use serde::Serialize;
+use std::io::Read;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use crate::error::{ToolError, ToolResult};
+
+const MAX_TRANSLATE_INPUT_BYTES: usize = 50 * 1024;
+const MAX_TRANSLATE_RESPONSE_BYTES: u64 = 2 * 1024 * 1024;
+
+static TRANSLATE_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+
+fn http_agent() -> &'static ureq::Agent {
+    TRANSLATE_AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(10))
+            .redirects(0)
+            .build()
+    })
+}
+
+fn validate_lang_code(raw: &str, allow_auto: bool) -> ToolResult<String> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed.is_empty() {
+        return if allow_auto {
+            Ok("auto".into())
+        } else {
+            Err(ToolError::InvalidInput("code langue manquant".into()))
+        };
+    }
+    if trimmed == "auto" {
+        return if allow_auto {
+            Ok(trimmed)
+        } else {
+            Err(ToolError::InvalidInput("langue cible invalide".into()))
+        };
+    }
+    if trimmed.len() >= 2
+        && trimmed.len() <= 10
+        && trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphabetic() || c == '-')
+    {
+        Ok(trimmed)
+    } else {
+        Err(ToolError::InvalidInput("code langue invalide".into()))
+    }
+}
 
 #[derive(Serialize)]
 pub struct TranslationResult {
@@ -18,21 +62,16 @@ pub async fn translate_text(
     if text.trim().is_empty() {
         return Err(ToolError::InvalidInput("empty_text".to_string()));
     }
+    if text.len() > MAX_TRANSLATE_INPUT_BYTES {
+        return Err(ToolError::InvalidInput("text_too_long".to_string()));
+    }
+
+    let sl = validate_lang_code(&source_lang, true)?;
+    let tl = validate_lang_code(&target_lang, false)?;
 
     tauri::async_runtime::spawn_blocking(move || {
-        let sl = if source_lang.trim().is_empty() {
-            "auto".to_string()
-        } else {
-            source_lang.to_lowercase()
-        };
-        let tl = target_lang.to_lowercase();
-
-        let agent = ureq::AgentBuilder::new()
-            .timeout(Duration::from_secs(10))
-            .build();
-
         // POST form-encoded pour éviter les limites de longueur d'URL (HTTP 414) sur les textes longs.
-        let response: serde_json::Value = agent
+        let resp = http_agent()
             .post("https://translate.googleapis.com/translate_a/single")
             .set(
                 "User-Agent",
@@ -43,17 +82,22 @@ pub async fn translate_text(
             .query("tl", &tl)
             .query("dt", "t")
             .send_form(&[("q", &text)])
-            .map_err(|e| {
-                if let ureq::Error::Status(code, resp) = e {
-                    let err_msg = resp
-                        .into_string()
-                        .unwrap_or_else(|_| "Unknown error".to_string());
-                    ToolError::Message(format!("HTTP {code}: {err_msg}"))
-                } else {
-                    ToolError::Message(format!("Network error: {e}"))
+            .map_err(|e| match e {
+                ureq::Error::Status(code, _) => {
+                    ToolError::Message(format!("Translation service returned HTTP {code}"))
                 }
-            })?
-            .into_json()?;
+                ureq::Error::Transport(t) => ToolError::Message(format!("Network error: {t}")),
+            })?;
+
+        let mut body = Vec::new();
+        resp.into_reader()
+            .take(MAX_TRANSLATE_RESPONSE_BYTES + 1)
+            .read_to_end(&mut body)?;
+        if body.len() as u64 > MAX_TRANSLATE_RESPONSE_BYTES {
+            return Err(ToolError::Message("Translation response too large".into()));
+        }
+
+        let response: serde_json::Value = serde_json::from_slice(&body)?;
 
         let sentences = response
             .as_array()

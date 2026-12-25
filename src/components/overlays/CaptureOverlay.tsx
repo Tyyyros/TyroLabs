@@ -71,25 +71,32 @@ export function CaptureOverlay() {
   };
 
   useEffect(() => {
+    let cancelled = false;
     let unlistenFn: (() => void) | null = null;
 
     listen<void>("capture-ready", async () => {
+      if (cancelled) return;
       reset();
       try {
         const d = await invoke<CaptureData>("get_capture_data");
+        if (cancelled) return;
         const url = `${convertFileSrc(d.image_path)}?v=${Date.now()}`;
         await preload(url);
+        if (cancelled) return;
         setData(d);
         setBgUrl(url);
         await nextPaint();
         await getCurrentWindow().show();
         await getCurrentWindow().setFocus();
       } catch (e) {
-        setError(String(e));
-        await getCurrentWindow().show();
+        if (!cancelled) {
+          setError(String(e));
+          await getCurrentWindow().show();
+        }
       }
     }).then((fn) => {
-      unlistenFn = fn;
+      if (cancelled) fn();
+      else unlistenFn = fn;
     });
 
     const onKey = (e: KeyboardEvent) => {
@@ -98,6 +105,7 @@ export function CaptureOverlay() {
     window.addEventListener("keydown", onKey);
 
     return () => {
+      cancelled = true;
       window.removeEventListener("keydown", onKey);
       unlistenFn?.();
     };

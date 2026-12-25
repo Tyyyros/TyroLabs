@@ -1,19 +1,36 @@
 use arboard::Clipboard;
 use std::collections::HashSet;
 use std::io::Read;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
 use std::path::PathBuf;
+use std::sync::OnceLock;
 use std::time::Duration;
 use tauri::Emitter;
 use tauri::{AppHandle, Manager};
 
 use crate::error::{ToolError, ToolResult};
-use crate::models::{now_date_time, Clip, ClipboardSettings, Collection};
+use crate::models::{next_monotonic_id, now_date_time, Clip, ClipboardSettings, Collection};
 use crate::tools::clipboard::state::{ClipboardState, SuppressState};
 use crate::tools::clipboard::storage::{
-    delete_image_file, hash_image_bytes, save_collections, save_history, save_rgba_fast_png,
-    save_settings, truncate_history, CollectionSilo,
+    decode_image_limited, delete_image_file, delete_unreferenced_image_files, hash_image_bytes,
+    is_valid_hash, save_collections, save_history, save_rgba_fast_png, save_settings,
+    truncate_history, CollectionSilo, MAX_IMAGE_INPUT_BYTES,
 };
 use crate::tools::clipboard::watcher::rgb_to_hue;
+
+const MAX_IMPORT_URLS: usize = 5;
+const MAX_IMPORT_REDIRECTS: usize = 3;
+
+static IMPORT_HTTP_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+
+fn import_http_agent() -> &'static ureq::Agent {
+    IMPORT_HTTP_AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(12))
+            .redirects(0)
+            .build()
+    })
+}
 
 /// Helper : prend le verrou du silo demandé sur l'état clipboard.
 fn silo_lock<'a>(
@@ -21,9 +38,18 @@ fn silo_lock<'a>(
     silo: CollectionSilo,
 ) -> std::sync::MutexGuard<'a, Vec<Collection>> {
     match silo {
-        CollectionSilo::Text => state.text_collections.lock().unwrap(),
-        CollectionSilo::Image => state.image_collections.lock().unwrap(),
-        CollectionSilo::Link => state.link_collections.lock().unwrap(),
+        CollectionSilo::Text => state
+            .text_collections
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()),
+        CollectionSilo::Image => state
+            .image_collections
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()),
+        CollectionSilo::Link => state
+            .link_collections
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()),
     }
 }
 
@@ -32,21 +58,15 @@ fn parse_silo(s: &str) -> ToolResult<CollectionSilo> {
         .ok_or_else(|| ToolError::InvalidInput(format!("silo inconnu : {s}")))
 }
 
-fn resolve_image_path(app: &AppHandle, hash: &str) -> ToolResult<PathBuf> {
-    if hash.is_empty()
-        || !hash
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
-    {
+pub(crate) fn resolve_image_path(app: &AppHandle, hash: &str) -> ToolResult<PathBuf> {
+    if !is_valid_hash(hash) {
         return Err(ToolError::InvalidInput("hash d'image invalide".into()));
     }
 
-    let app_data = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| ToolError::Message(e.to_string()))?;
-    let file_path = app_data.join("images").join(format!("{hash}.png"));
-    if file_path.exists() {
+    let app_data = app.path().app_data_dir()?;
+    let images_dir = app_data.join("images");
+    let file_path = images_dir.join(format!("{hash}.png"));
+    if file_path.parent() == Some(images_dir.as_path()) && file_path.exists() {
         Ok(file_path)
     } else {
         Err(ToolError::NotFound(
@@ -55,9 +75,102 @@ fn resolve_image_path(app: &AppHandle, hash: &str) -> ToolResult<PathBuf> {
     }
 }
 
+fn compute_center_hue(rgba_bytes: &[u8], w: u32, h: u32) -> u32 {
+    let center_idx = ((h as usize / 2).saturating_mul(w as usize) + (w as usize / 2))
+        .saturating_mul(4);
+    if center_idx + 2 < rgba_bytes.len() {
+        rgb_to_hue(
+            rgba_bytes[center_idx] as f32,
+            rgba_bytes[center_idx + 1] as f32,
+            rgba_bytes[center_idx + 2] as f32,
+        ) as u32
+    } else {
+        220
+    }
+}
+
+fn is_forbidden_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_forbidden_v4(v4),
+        IpAddr::V6(v6) => is_forbidden_v6(v6),
+    }
+}
+
+fn is_forbidden_v4(ip: Ipv4Addr) -> bool {
+    let o = ip.octets();
+    ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_broadcast()
+        || ip.is_multicast()
+        || ip.is_unspecified()
+        || ip.is_documentation()
+        // CGNAT 100.64.0.0/10
+        || (o[0] == 100 && (o[1] & 0b1100_0000) == 64)
+        // This network 0.0.0.0/8
+        || o[0] == 0
+        // Benchmarking 198.18.0.0/15
+        || (o[0] == 198 && (o[1] == 18 || o[1] == 19))
+        // Reserved 240.0.0.0/4
+        || o[0] >= 240
+}
+
+fn is_forbidden_v6(ip: Ipv6Addr) -> bool {
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return is_forbidden_v4(v4);
+    }
+    let segs = ip.segments();
+    ip.is_loopback()
+        || ip.is_multicast()
+        || ip.is_unspecified()
+        // Unique Local Address fc00::/7
+        || (segs[0] & 0xfe00) == 0xfc00
+        // Link-local fe80::/10
+        || (segs[0] & 0xffc0) == 0xfe80
+}
+
+/// Valide qu'une URL pointe strictement vers un hôte public `http`/`https`
+/// (anti-SSRF : bloque localhost, IP privées RFC1918, link-local, CGNAT, etc.).
+fn validate_public_http_url(raw: &str) -> ToolResult<url::Url> {
+    let parsed = url::Url::parse(raw.trim())
+        .map_err(|_| ToolError::InvalidInput("URL d'image invalide".into()))?;
+    if parsed.scheme() != "https" && parsed.scheme() != "http" {
+        return Err(ToolError::InvalidInput(
+            "seules les URLs http/https sont autorisées".into(),
+        ));
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| ToolError::InvalidInput("hôte manquant".into()))?;
+    let host_lower = host.to_ascii_lowercase();
+    if host_lower == "localhost"
+        || host_lower.ends_with(".localhost")
+        || host_lower.ends_with(".local")
+        || host_lower.ends_with(".internal")
+    {
+        return Err(ToolError::InvalidInput("hôte local refusé".into()));
+    }
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    let addrs: Vec<_> = (host, port)
+        .to_socket_addrs()
+        .map_err(|_| ToolError::InvalidInput("résolution DNS impossible".into()))?
+        .collect();
+    if addrs.is_empty() {
+        return Err(ToolError::InvalidInput("aucune adresse résolue".into()));
+    }
+    for addr in addrs {
+        if is_forbidden_ip(addr.ip()) {
+            return Err(ToolError::InvalidInput(
+                "adresse réseau privée ou locale refusée".into(),
+            ));
+        }
+    }
+    Ok(parsed)
+}
+
 #[tauri::command]
 pub fn suppress_next(state: tauri::State<'_, SuppressState>, text: String) {
-    let mut guard = state.0.lock().unwrap();
+    let mut guard = state.0.lock().unwrap_or_else(|e| e.into_inner());
     guard.text = Some(text);
 }
 
@@ -68,7 +181,7 @@ pub fn reorder_clip(
     id: u64,
 ) -> ToolResult<()> {
     let snapshot = {
-        let mut history = state.clips.lock().unwrap();
+        let mut history = state.clips.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(pos) = history.iter().position(|c| c.id == id) {
             let clip = history.remove(pos);
             history.insert(0, clip);
@@ -77,45 +190,67 @@ pub fn reorder_clip(
             return Err(ToolError::NotFound(format!("clip {id} introuvable")));
         }
     };
-    // Persistance JSON hors du thread IPC pour une copie instantanée.
-    tauri::async_runtime::spawn_blocking(move || {
-        save_history(&app, &snapshot);
-    });
+    save_history(&app, &snapshot);
     Ok(())
 }
 
 #[tauri::command]
 pub fn get_history(state: tauri::State<'_, ClipboardState>) -> Vec<Clip> {
-    state.clips.lock().unwrap().clone()
+    state
+        .clips
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+/// Retourne un unique clip par ID (utilisé par `ImageEditorWindow` pour éviter
+/// de transférer tout l'historique sur IPC).
+#[tauri::command]
+pub fn get_clip(state: tauri::State<'_, ClipboardState>, id: u64) -> ToolResult<Clip> {
+    let history = state.clips.lock().unwrap_or_else(|e| e.into_inner());
+    history
+        .iter()
+        .find(|c| c.id == id)
+        .cloned()
+        .ok_or_else(|| ToolError::NotFound(format!("clip {id} introuvable")))
 }
 
 #[tauri::command]
 pub fn get_clipboard_settings(state: tauri::State<'_, ClipboardState>) -> ClipboardSettings {
-    state.settings.lock().unwrap().clone()
+    state
+        .settings
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
 }
 
 #[tauri::command]
 pub fn update_clipboard_settings(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     state: tauri::State<'_, ClipboardState>,
     settings: ClipboardSettings,
-) -> ClipboardSettings {
+) -> ToolResult<ClipboardSettings> {
+    if window.label() != "main" {
+        return Err(ToolError::InvalidInput("fenêtre non autorisée".into()));
+    }
     let settings = settings.normalized();
 
     {
-        let mut guard = state.settings.lock().unwrap();
+        let mut guard = state.settings.lock().unwrap_or_else(|e| e.into_inner());
         *guard = settings.clone();
     }
     save_settings(&app, &settings);
 
-    let mut history = state.clips.lock().unwrap();
-    let removed = truncate_history(&mut history, settings.max_history);
-    for hash in removed {
-        delete_image_file(&app, &hash);
-    }
-    save_history(&app, &history);
+    let (snapshot, removed) = {
+        let mut history = state.clips.lock().unwrap_or_else(|e| e.into_inner());
+        let removed = truncate_history(&mut history, settings.max_history);
+        (history.clone(), removed)
+    };
+    delete_unreferenced_image_files(&app, &snapshot, removed);
+    save_history(&app, &snapshot);
 
-    settings
+    Ok(settings)
 }
 
 #[tauri::command]
@@ -124,43 +259,50 @@ pub fn toggle_pinned(
     state: tauri::State<'_, ClipboardState>,
     id: u64,
 ) -> ToolResult<()> {
-    let mut history = state.clips.lock().unwrap();
-    if let Some(clip) = history.iter_mut().find(|c| c.id == id) {
-        clip.pinned = !clip.pinned;
-        save_history(&app, &history);
-        Ok(())
-    } else {
-        Err(ToolError::NotFound(format!("clip {id} introuvable")))
-    }
+    let snapshot = {
+        let mut history = state.clips.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(clip) = history.iter_mut().find(|c| c.id == id) {
+            clip.pinned = !clip.pinned;
+            history.clone()
+        } else {
+            return Err(ToolError::NotFound(format!("clip {id} introuvable")));
+        }
+    };
+    save_history(&app, &snapshot);
+    Ok(())
 }
 
 #[tauri::command]
 pub fn delete_clips(app: AppHandle, state: tauri::State<'_, ClipboardState>, ids: Vec<u64>) {
     let ids: HashSet<u64> = ids.into_iter().collect();
-    let mut removed_hashes = Vec::new();
-    let mut history = state.clips.lock().unwrap();
-    history.retain(|clip| {
-        if ids.contains(&clip.id) {
-            if let Some(hash) = &clip.hash {
-                removed_hashes.push(hash.clone());
+    let (snapshot, removed_hashes) = {
+        let mut removed_hashes = Vec::new();
+        let mut history = state.clips.lock().unwrap_or_else(|e| e.into_inner());
+        history.retain(|clip| {
+            if ids.contains(&clip.id) {
+                if let Some(hash) = &clip.hash {
+                    removed_hashes.push(hash.clone());
+                }
+                return false;
             }
-            return false;
-        }
-        true
-    });
-    for hash in removed_hashes {
-        delete_image_file(&app, &hash);
-    }
-    save_history(&app, &history);
+            true
+        });
+        (history.clone(), removed_hashes)
+    };
+    delete_unreferenced_image_files(&app, &snapshot, removed_hashes);
+    save_history(&app, &snapshot);
 }
 
 #[tauri::command]
 pub fn update_clip(app: AppHandle, state: tauri::State<'_, ClipboardState>, id: u64, text: String) {
-    let mut history = state.clips.lock().unwrap();
-    if let Some(clip) = history.iter_mut().find(|c| c.id == id) {
-        clip.text = text;
-    }
-    save_history(&app, &history);
+    let snapshot = {
+        let mut history = state.clips.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(clip) = history.iter_mut().find(|c| c.id == id) {
+            clip.text = text;
+        }
+        history.clone()
+    };
+    save_history(&app, &snapshot);
 }
 
 #[tauri::command]
@@ -169,17 +311,17 @@ pub fn add_manual_clip(app: AppHandle, state: tauri::State<'_, ClipboardState>, 
         return;
     }
 
-    let mut history = state.clips.lock().unwrap();
-    let max_history = state.settings.lock().unwrap().max_history;
+    let max_history = state
+        .settings
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .max_history;
     let (date, time) = now_date_time();
-    let id = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64;
+    let id = next_monotonic_id();
 
     let clip = Clip {
         id,
-        text: text.clone(),
+        text,
         date,
         time,
         clip_type: "text".to_string(),
@@ -192,39 +334,32 @@ pub fn add_manual_clip(app: AppHandle, state: tauri::State<'_, ClipboardState>, 
         source_app: None,
     };
 
-    history.insert(0, clip.clone());
-    let removed = truncate_history(&mut history, max_history);
-    for hash in removed {
-        delete_image_file(&app, &hash);
-    }
-    save_history(&app, &history);
+    let (snapshot, removed) = {
+        let mut history = state.clips.lock().unwrap_or_else(|e| e.into_inner());
+        history.insert(0, clip.clone());
+        let removed = truncate_history(&mut history, max_history);
+        (history.clone(), removed)
+    };
+    delete_unreferenced_image_files(&app, &snapshot, removed);
+    save_history(&app, &snapshot);
 
     let _ = app.emit("clipboard://new-item", &clip);
 }
 
-/// Returns the absolute filesystem path for an image hash.
-/// Used by the frontend to build an `asset://` URI via `convertFileSrc`.
 #[tauri::command]
 pub fn get_image_path(app: AppHandle, hash: String) -> ToolResult<String> {
     let file_path = resolve_image_path(&app, &hash)?;
     Ok(file_path.to_string_lossy().into_owned())
 }
 
-/// Returns the local images directory once so the frontend can resolve
-/// thumbnails in O(1) without one IPC round-trip per image.
 #[tauri::command]
 pub fn get_images_dir(app: AppHandle) -> ToolResult<String> {
-    let app_data = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| ToolError::Message(e.to_string()))?;
+    let app_data = app.path().app_data_dir()?;
     let dir = app_data.join("images");
     let _ = std::fs::create_dir_all(&dir);
     Ok(dir.to_string_lossy().into_owned())
 }
 
-/// Copies the actual image bitmap to the system clipboard (async + retries to avoid
-/// Windows OpenClipboard contention with the watcher or WebView2).
 #[tauri::command]
 pub async fn copy_image_to_clipboard(
     app: AppHandle,
@@ -236,11 +371,7 @@ pub async fn copy_image_to_clipboard(
 
     tauri::async_runtime::spawn_blocking(move || -> ToolResult<()> {
         let raw_file_bytes = std::fs::read(&file_path)?;
-        let img = image::ImageReader::new(std::io::Cursor::new(&raw_file_bytes))
-            .with_guessed_format()
-            .map_err(|e| ToolError::Message(format!("image format: {e}")))?
-            .decode()
-            .map_err(|e| ToolError::Message(format!("image decode: {e}")))?;
+        let img = decode_image_limited(&raw_file_bytes)?;
         let rgba = img.to_rgba8();
         let (w, h) = (rgba.width() as usize, rgba.height() as usize);
         if w == 0 || h == 0 {
@@ -251,14 +382,13 @@ pub async fn copy_image_to_clipboard(
         #[cfg(not(windows))]
         {
             let clipboard_hash = hash_image_bytes(&bytes);
-            let mut guard = suppress_arc.lock().expect("suppress lock poisoned");
+            let mut guard = suppress_arc.lock().unwrap_or_else(|e| e.into_inner());
             guard.image_hash = Some(clipboard_hash);
         }
 
-        // Coordination avec le watcher + retries contre OpenClipboard occupé sur Windows.
         let _io_guard = crate::tools::clipboard::clipboard_io_lock()
             .lock()
-            .expect("clipboard io lock poisoned");
+            .unwrap_or_else(|e| e.into_inner());
 
         let mut last_err: Option<String> = None;
         for attempt in 0..8 {
@@ -281,7 +411,7 @@ pub async fn copy_image_to_clipboard(
                                 if seq != 0 {
                                     suppress_arc
                                         .lock()
-                                        .expect("suppress lock poisoned")
+                                        .unwrap_or_else(|e| e.into_inner())
                                         .clipboard_seq = Some(seq);
                                 }
                             }
@@ -294,35 +424,35 @@ pub async fn copy_image_to_clipboard(
             }
         }
 
-        // Fallback natif Win32 PNG si arboard a échoué malgré les retries.
+        // Fallback natif Win32 PNG : réutilise directement `raw_file_bytes` déjà PNG sur disque.
         #[cfg(windows)]
         {
-            let mut png_buf = Vec::new();
-            if img
-                .write_to(&mut std::io::Cursor::new(&mut png_buf), image::ImageFormat::Png)
-                .is_ok()
-            {
-                for attempt in 0..4 {
-                    if attempt > 0 {
-                        std::thread::sleep(Duration::from_millis(35));
+            for attempt in 0..4 {
+                if attempt > 0 {
+                    std::thread::sleep(Duration::from_millis(35));
+                }
+                if crate::tools::clipboard::win_files::write_clipboard_png_fallback(&raw_file_bytes)
+                    .is_ok()
+                {
+                    let seq = crate::tools::clipboard::win_files::clipboard_sequence_number();
+                    if seq != 0 {
+                        suppress_arc
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clipboard_seq = Some(seq);
                     }
-                    if crate::tools::clipboard::win_files::write_clipboard_png_fallback(&png_buf)
-                        .is_ok()
-                    {
-                        let seq = crate::tools::clipboard::win_files::clipboard_sequence_number();
-                        if seq != 0 {
-                            suppress_arc
-                                .lock()
-                                .expect("suppress lock poisoned")
-                                .clipboard_seq = Some(seq);
-                        }
-                        return Ok(());
-                    }
+                    return Ok(());
                 }
             }
         }
 
-        suppress_arc.lock().expect("suppress lock poisoned").image_hash = None;
+        #[cfg(not(windows))]
+        {
+            suppress_arc
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .image_hash = None;
+        }
         Err(ToolError::Message(
             last_err.unwrap_or_else(|| "échec copie image".into()),
         ))
@@ -331,9 +461,6 @@ pub async fn copy_image_to_clipboard(
     .map_err(|e| ToolError::Message(format!("join error: {e}")))?
 }
 
-/// Copie plusieurs images en une fois dans le presse-papiers OS via `CF_HDROP`
-/// (identique à un Ctrl+C de plusieurs fichiers dans l'Explorateur Windows).
-/// S'il n'y a qu'une seule image, délègue à `copy_image_to_clipboard` (bitmap).
 #[tauri::command]
 pub async fn copy_images_to_clipboard(
     app: AppHandle,
@@ -376,13 +503,13 @@ pub async fn copy_images_to_clipboard(
         let suppress_arc = std::sync::Arc::clone(&suppress.0);
         tauri::async_runtime::spawn_blocking(move || -> ToolResult<()> {
             {
-                let mut guard = suppress_arc.lock().expect("suppress lock poisoned");
+                let mut guard = suppress_arc.lock().unwrap_or_else(|e| e.into_inner());
                 guard.hdrop_paths = Some(paths.clone());
             }
 
             let _io_guard = crate::tools::clipboard::clipboard_io_lock()
                 .lock()
-                .expect("clipboard io lock poisoned");
+                .unwrap_or_else(|e| e.into_inner());
 
             let mut last_err: Option<String> = None;
             for attempt in 0..8 {
@@ -395,7 +522,7 @@ pub async fn copy_images_to_clipboard(
                         if seq != 0 {
                             suppress_arc
                                 .lock()
-                                .expect("suppress lock poisoned")
+                                .unwrap_or_else(|e| e.into_inner())
                                 .clipboard_seq = Some(seq);
                         }
                         return Ok(());
@@ -404,7 +531,10 @@ pub async fn copy_images_to_clipboard(
                 }
             }
 
-            suppress_arc.lock().expect("suppress lock poisoned").hdrop_paths = None;
+            suppress_arc
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .hdrop_paths = None;
             Err(ToolError::Message(
                 last_err.unwrap_or_else(|| "échec copie multi-images".into()),
             ))
@@ -421,8 +551,6 @@ pub async fn copy_images_to_clipboard(
 
 // ──── External Image Import (Drag & Drop from Browser / Explorer) ────
 
-const MAX_IMPORT_IMAGE_BYTES: u64 = 25 * 1024 * 1024; // 25 MB safety cap
-
 fn insert_imported_image(
     app: &AppHandle,
     state: &ClipboardState,
@@ -430,11 +558,7 @@ fn insert_imported_image(
     name: Option<String>,
     collection_id: Option<String>,
 ) -> ToolResult<Clip> {
-    if raw_bytes.is_empty() {
-        return Err(ToolError::InvalidInput("image vide".into()));
-    }
-    let dyn_img = image::load_from_memory(raw_bytes)
-        .map_err(|e| ToolError::Message(format!("format d'image non reconnu: {e}")))?;
+    let dyn_img = decode_image_limited(raw_bytes)?;
     let rgba = dyn_img.to_rgba8();
     let w = rgba.width();
     let h = rgba.height();
@@ -444,21 +568,9 @@ fn insert_imported_image(
     let rgba_bytes = rgba.as_raw();
     let img_hash = hash_image_bytes(rgba_bytes);
     let dims = format!("{w}x{h}");
+    let hue = compute_center_hue(rgba_bytes, w, h);
 
-    let center_idx = ((h / 2) * w + (w / 2)) as usize * 4;
-    let mut hue: u32 = 220;
-    if center_idx + 2 < rgba_bytes.len() {
-        hue = rgb_to_hue(
-            rgba_bytes[center_idx] as f32,
-            rgba_bytes[center_idx + 1] as f32,
-            rgba_bytes[center_idx + 2] as f32,
-        ) as u32;
-    }
-
-    let app_data = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| ToolError::Message(e.to_string()))?;
+    let app_data = app.path().app_data_dir()?;
     let img_dir = app_data.join("images");
     std::fs::create_dir_all(&img_dir)?;
     let file_path = img_dir.join(format!("{img_hash}.png"));
@@ -467,13 +579,12 @@ fn insert_imported_image(
             .map_err(|e| ToolError::Message(format!("sauvegarde image: {e}")))?;
     }
 
-    // Valider que la collection cible existe dans le silo image (sinon None).
     let valid_collection = collection_id.filter(|cid| {
         !cid.is_empty()
             && state
                 .image_collections
                 .lock()
-                .expect("image_collections lock poisoned")
+                .unwrap_or_else(|e| e.into_inner())
                 .iter()
                 .any(|c| &c.id == cid)
     });
@@ -484,10 +595,7 @@ fn insert_imported_image(
         .unwrap_or_default();
 
     let (date, time) = now_date_time();
-    let id = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64;
+    let id = next_monotonic_id();
 
     let clip = Clip {
         id,
@@ -507,33 +615,29 @@ fn insert_imported_image(
     let max_history = state
         .settings
         .lock()
-        .expect("clipboard settings lock poisoned")
+        .unwrap_or_else(|e| e.into_inner())
         .max_history;
 
-    let mut history = state.clips.lock().expect("clips lock poisoned");
-    // Si l'image exacte existe déjà dans la même collection, on la remonte en tête.
-    if let Some(pos) = history
-        .iter()
-        .position(|c| c.hash.as_deref() == Some(&img_hash) && c.collection_id == valid_collection)
-    {
-        let existing = history.remove(pos);
-        history.insert(0, existing.clone());
-        save_history(app, &history);
-        drop(history);
-        let _ = app.emit("clipboard://new-item", &existing);
-        return Ok(existing);
-    }
+    let (existing_or_new, snapshot, removed) = {
+        let mut history = state.clips.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pos) = history.iter().position(|c| {
+            c.hash.as_deref() == Some(&img_hash) && c.collection_id == valid_collection
+        }) {
+            let existing = history.remove(pos);
+            history.insert(0, existing.clone());
+            (existing, history.clone(), Vec::new())
+        } else {
+            history.insert(0, clip.clone());
+            let removed = truncate_history(&mut history, max_history);
+            (clip, history.clone(), removed)
+        }
+    };
 
-    history.insert(0, clip.clone());
-    let removed = truncate_history(&mut history, max_history);
-    for h in removed {
-        delete_image_file(app, &h);
-    }
-    save_history(app, &history);
-    drop(history);
+    delete_unreferenced_image_files(app, &snapshot, removed);
+    save_history(app, &snapshot);
 
-    let _ = app.emit("clipboard://new-item", &clip);
-    Ok(clip)
+    let _ = app.emit("clipboard://new-item", &existing_or_new);
+    Ok(existing_or_new)
 }
 
 #[tauri::command]
@@ -543,12 +647,62 @@ pub async fn import_image_from_bytes(
     name: Option<String>,
     collection_id: Option<String>,
 ) -> ToolResult<Clip> {
+    if bytes.is_empty() || bytes.len() > MAX_IMAGE_INPUT_BYTES {
+        return Err(ToolError::InvalidInput(
+            "taille d'image invalide (max 25 Mo)".into(),
+        ));
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<ClipboardState>();
         insert_imported_image(&app, &state, &bytes, name, collection_id)
     })
     .await
     .map_err(|e| ToolError::Message(format!("join error: {e}")))?
+}
+
+fn fetch_public_image_bytes(initial_url: &str) -> ToolResult<(Vec<u8>, url::Url)> {
+    let mut current = validate_public_http_url(initial_url)?;
+    let agent = import_http_agent();
+
+    for _hop in 0..=MAX_IMPORT_REDIRECTS {
+        let resp = agent
+            .get(current.as_str())
+            .set(
+                "User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            )
+            .set(
+                "Accept",
+                "image/webp,image/png,image/jpeg,image/gif,image/bmp,image/*;q=0.8,*/*;q=0.5",
+            )
+            .call()
+            .map_err(|e| ToolError::Message(format!("HTTP: {e}")))?;
+
+        let status = resp.status();
+        if (300..400).contains(&status) {
+            let loc = resp
+                .header("Location")
+                .ok_or_else(|| ToolError::Message("redirection sans Location".into()))?;
+            let next_url = current
+                .join(loc)
+                .map_err(|_| ToolError::InvalidInput("URL de redirection invalide".into()))?;
+            current = validate_public_http_url(next_url.as_str())?;
+            continue;
+        }
+
+        let mut buf = Vec::new();
+        resp.into_reader()
+            .take((MAX_IMAGE_INPUT_BYTES as u64) + 1)
+            .read_to_end(&mut buf)?;
+        if buf.len() > MAX_IMAGE_INPUT_BYTES {
+            return Err(ToolError::InvalidInput(
+                "image distante trop volumineuse (max 25 Mo)".into(),
+            ));
+        }
+        return Ok((buf, current));
+    }
+
+    Err(ToolError::InvalidInput("trop de redirections HTTP".into()))
 }
 
 #[tauri::command]
@@ -563,48 +717,18 @@ pub async fn import_image_from_url(
     }
 
     tauri::async_runtime::spawn_blocking(move || {
-        let agent = ureq::AgentBuilder::new()
-            .timeout(Duration::from_secs(12))
-            .build();
-
         let mut last_err = String::from("aucune image téléchargeable");
-        for raw_url in urls {
-            let url = raw_url.trim();
-            if !url.starts_with("http://") && !url.starts_with("https://") {
-                continue;
-            }
-            let resp = match agent
-                .get(url)
-                .set(
-                    "User-Agent",
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-                )
-                .set(
-                    "Accept",
-                    "image/webp,image/png,image/jpeg,image/gif,image/bmp,image/*;q=0.8,*/*;q=0.5",
-                )
-                .call()
-            {
-                Ok(r) => r,
+        for raw_url in urls.into_iter().take(MAX_IMPORT_URLS) {
+            let (buf, final_url) = match fetch_public_image_bytes(&raw_url) {
+                Ok(v) => v,
                 Err(e) => {
-                    last_err = format!("HTTP: {e}");
+                    last_err = e.to_string();
                     continue;
                 }
             };
 
-            let mut buf = Vec::new();
-            if let Err(e) = resp
-                .into_reader()
-                .take(MAX_IMPORT_IMAGE_BYTES)
-                .read_to_end(&mut buf)
-            {
-                last_err = format!("read: {e}");
-                continue;
-            }
-
             let derived_name = name.clone().or_else(|| {
-                let without_query = url.split('?').next().unwrap_or(url);
-                let seg = without_query.rsplit('/').next().unwrap_or("");
+                let seg = final_url.path().rsplit('/').next().unwrap_or("");
                 let stem = seg.split('.').next().unwrap_or("").trim();
                 if !stem.is_empty() && stem.len() <= 48 && !stem.eq_ignore_ascii_case("images") {
                     Some(stem.to_string())
@@ -628,41 +752,7 @@ pub async fn import_image_from_url(
     .map_err(|e| ToolError::Message(format!("join error: {e}")))?
 }
 
-#[tauri::command]
-pub async fn import_image_from_paths(
-    app: AppHandle,
-    paths: Vec<String>,
-    collection_id: Option<String>,
-) -> ToolResult<Vec<Clip>> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<ClipboardState>();
-        let mut imported = Vec::new();
-        for p in paths {
-            let path = PathBuf::from(&p);
-            let Ok(bytes) = std::fs::read(&path) else {
-                continue;
-            };
-            let name = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .map(|s| s.to_string());
-            if let Ok(clip) = insert_imported_image(&app, &state, &bytes, name, collection_id.clone()) {
-                imported.push(clip);
-            }
-        }
-        if imported.is_empty() {
-            return Err(ToolError::InvalidInput("aucun fichier image valide".into()));
-        }
-        Ok(imported)
-    })
-    .await
-    .map_err(|e| ToolError::Message(format!("join error: {e}")))?
-}
-
 // ──── Collections (silo-bound) ───────────────────────────────────────
-//
-// Chaque commande prend un paramètre `silo` ("text" | "image" | "link").
-// Une opération sur un silo n'a aucun effet, même invisible, sur les autres.
 
 #[tauri::command]
 pub fn get_collections(
@@ -684,9 +774,12 @@ pub fn create_collection(
 ) -> ToolResult<Collection> {
     let silo = parse_silo(&silo)?;
     let collection = Collection::new(name, icon, color);
-    let mut collections = silo_lock(&state, silo);
-    collections.push(collection.clone());
-    save_collections(&app, silo, &collections);
+    let snapshot = {
+        let mut collections = silo_lock(&state, silo);
+        collections.push(collection.clone());
+        collections.clone()
+    };
+    save_collections(&app, silo, &snapshot);
     Ok(collection)
 }
 
@@ -701,13 +794,16 @@ pub fn update_collection(
     color: String,
 ) -> ToolResult<()> {
     let silo = parse_silo(&silo)?;
-    let mut collections = silo_lock(&state, silo);
-    if let Some(c) = collections.iter_mut().find(|c| c.id == id) {
-        c.name = name;
-        c.icon = icon;
-        c.color = color;
-    }
-    save_collections(&app, silo, &collections);
+    let snapshot = {
+        let mut collections = silo_lock(&state, silo);
+        if let Some(c) = collections.iter_mut().find(|c| c.id == id) {
+            c.name = name;
+            c.icon = icon;
+            c.color = color;
+        }
+        collections.clone()
+    };
+    save_collections(&app, silo, &snapshot);
     Ok(())
 }
 
@@ -720,24 +816,24 @@ pub fn delete_collection(
 ) -> ToolResult<()> {
     let silo = parse_silo(&silo)?;
 
-    // 1. Retirer la collection du silo demandé uniquement.
-    {
+    let col_snapshot = {
         let mut collections = silo_lock(&state, silo);
         collections.retain(|c| c.id != id);
-        save_collections(&app, silo, &collections);
-    }
+        collections.clone()
+    };
+    save_collections(&app, silo, &col_snapshot);
 
-    // 2. Dégrouper les clips qui pointaient vers cette collection.
-    //    `collection_id` est unique tous silos confondus (timestamp-based),
-    //    donc cibler par id est suffisant et n'affecte aucun clip d'un autre silo.
-    let mut history = state.clips.lock().expect("clips lock poisoned");
-    for clip in history.iter_mut() {
-        if clip.collection_id.as_deref() == Some(&id) {
-            clip.collection_id = None;
-            clip.sort_order = 0;
+    let clip_snapshot = {
+        let mut history = state.clips.lock().unwrap_or_else(|e| e.into_inner());
+        for clip in history.iter_mut() {
+            if clip.collection_id.as_deref() == Some(&id) {
+                clip.collection_id = None;
+                clip.sort_order = 0;
+            }
         }
-    }
-    save_history(&app, &history);
+        history.clone()
+    };
+    save_history(&app, &clip_snapshot);
     Ok(())
 }
 
@@ -757,26 +853,29 @@ pub fn set_clips_collection(
         return Err(ToolError::NotFound("collection introuvable".into()));
     }
 
-    let mut history = state.clips.lock().unwrap();
-    for cid in &clip_ids {
-        if let Some(clip) = history.iter().find(|c| c.id == *cid) {
-            let clip_is_image = clip.clip_type == "image";
-            let target_is_image = silo == CollectionSilo::Image;
-            if target_is_image != clip_is_image {
-                return Err(ToolError::InvalidInput(
-                    "type de clip incompatible avec la collection".into(),
-                ));
+    let snapshot = {
+        let mut history = state.clips.lock().unwrap_or_else(|e| e.into_inner());
+        for cid in &clip_ids {
+            if let Some(clip) = history.iter().find(|c| c.id == *cid) {
+                let clip_is_image = clip.clip_type == "image";
+                let target_is_image = silo == CollectionSilo::Image;
+                if target_is_image != clip_is_image {
+                    return Err(ToolError::InvalidInput(
+                        "type de clip incompatible avec la collection".into(),
+                    ));
+                }
             }
         }
-    }
 
-    for cid in clip_ids {
-        if let Some(clip) = history.iter_mut().find(|c| c.id == cid) {
-            clip.collection_id = Some(collection_id.clone());
-            clip.sort_order = 0;
+        for cid in clip_ids {
+            if let Some(clip) = history.iter_mut().find(|c| c.id == cid) {
+                clip.collection_id = Some(collection_id.clone());
+                clip.sort_order = 0;
+            }
         }
-    }
-    save_history(&app, &history);
+        history.clone()
+    };
+    save_history(&app, &snapshot);
     Ok(())
 }
 
@@ -786,11 +885,7 @@ pub async fn ocr_image_clip(app: AppHandle, hash: String) -> ToolResult<String> 
     let file_path = resolve_image_path(&app, &hash)?;
     tauri::async_runtime::spawn_blocking(move || -> ToolResult<String> {
         let bytes = std::fs::read(&file_path)?;
-        let img = image::ImageReader::new(std::io::Cursor::new(&bytes))
-            .with_guessed_format()
-            .map_err(|e| ToolError::Message(format!("image format: {e}")))?
-            .decode()
-            .map_err(|e| ToolError::Message(format!("image decode: {e}")))?;
+        let img = decode_image_limited(&bytes)?;
         let rgba = img.to_rgba8();
         crate::tools::capture::commands::run_winrt_ocr(rgba)
     })
@@ -805,16 +900,12 @@ pub async fn copy_png_bytes_to_clipboard(
     suppress: tauri::State<'_, SuppressState>,
     png_bytes: Vec<u8>,
 ) -> ToolResult<()> {
-    if png_bytes.is_empty() {
-        return Err(ToolError::InvalidInput("image vide".into()));
+    if png_bytes.is_empty() || png_bytes.len() > MAX_IMAGE_INPUT_BYTES {
+        return Err(ToolError::InvalidInput("image invalide (max 25 Mo)".into()));
     }
     let suppress_arc = std::sync::Arc::clone(&suppress.0);
     tauri::async_runtime::spawn_blocking(move || -> ToolResult<()> {
-        let img = image::ImageReader::new(std::io::Cursor::new(&png_bytes))
-            .with_guessed_format()
-            .map_err(|e| ToolError::Message(format!("image format: {e}")))?
-            .decode()
-            .map_err(|e| ToolError::Message(format!("image decode: {e}")))?;
+        let img = decode_image_limited(&png_bytes)?;
         let rgba = img.to_rgba8();
         let (w, h) = (rgba.width() as usize, rgba.height() as usize);
         if w == 0 || h == 0 {
@@ -824,7 +915,7 @@ pub async fn copy_png_bytes_to_clipboard(
 
         let _io_guard = crate::tools::clipboard::clipboard_io_lock()
             .lock()
-            .expect("clipboard io lock poisoned");
+            .unwrap_or_else(|e| e.into_inner());
 
         let mut last_err: Option<String> = None;
         for attempt in 0..6 {
@@ -840,8 +931,10 @@ pub async fn copy_png_bytes_to_clipboard(
                     {
                         let seq = crate::tools::clipboard::win_files::clipboard_sequence_number();
                         if seq != 0 {
-                            suppress_arc.lock().expect("suppress lock poisoned").clipboard_seq =
-                                Some(seq);
+                            suppress_arc
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .clipboard_seq = Some(seq);
                         }
                     }
                     return Ok(());
@@ -861,7 +954,10 @@ pub async fn copy_png_bytes_to_clipboard(
             {
                 let seq = crate::tools::clipboard::win_files::clipboard_sequence_number();
                 if seq != 0 {
-                    suppress_arc.lock().expect("suppress lock poisoned").clipboard_seq = Some(seq);
+                    suppress_arc
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clipboard_seq = Some(seq);
                 }
                 return Ok(());
             }
@@ -875,9 +971,7 @@ pub async fn copy_png_bytes_to_clipboard(
     .map_err(|e| ToolError::Message(format!("copy join: {e}")))?
 }
 
-/// Enregistre une image éditée depuis la visionneuse/éditeur intégré :
-/// - `mode == "replace"` : remplace l'image du clip existant et nettoie l'ancien fichier si orphelin
-/// - `mode == "copy"` : crée un nouveau clip dans la même collection
+/// Enregistre une image éditée depuis la visionneuse/éditeur intégré.
 #[tauri::command]
 pub async fn save_edited_image(
     app: AppHandle,
@@ -885,16 +979,12 @@ pub async fn save_edited_image(
     png_bytes: Vec<u8>,
     mode: String,
 ) -> ToolResult<Clip> {
-    if png_bytes.is_empty() {
-        return Err(ToolError::InvalidInput("image vide".into()));
+    if png_bytes.is_empty() || png_bytes.len() > MAX_IMAGE_INPUT_BYTES {
+        return Err(ToolError::InvalidInput("image invalide (max 25 Mo)".into()));
     }
 
     tauri::async_runtime::spawn_blocking(move || -> ToolResult<Clip> {
-        let img = image::ImageReader::new(std::io::Cursor::new(&png_bytes))
-            .with_guessed_format()
-            .map_err(|e| ToolError::Message(format!("image format: {e}")))?
-            .decode()
-            .map_err(|e| ToolError::Message(format!("image decode: {e}")))?;
+        let img = decode_image_limited(&png_bytes)?;
         let rgba = img.to_rgba8();
         let (w, h) = (rgba.width(), rgba.height());
         if w == 0 || h == 0 {
@@ -903,21 +993,9 @@ pub async fn save_edited_image(
         let rgba_bytes = rgba.as_raw();
         let new_hash = hash_image_bytes(rgba_bytes);
         let dims = format!("{w}x{h}");
+        let hue = compute_center_hue(rgba_bytes, w, h);
 
-        let center_idx = ((h / 2) * w + (w / 2)) as usize * 4;
-        let mut hue: u32 = 220;
-        if center_idx + 2 < rgba_bytes.len() {
-            hue = rgb_to_hue(
-                rgba_bytes[center_idx] as f32,
-                rgba_bytes[center_idx + 1] as f32,
-                rgba_bytes[center_idx + 2] as f32,
-            ) as u32;
-        }
-
-        let app_data = app
-            .path()
-            .app_data_dir()
-            .map_err(|e| ToolError::Message(e.to_string()))?;
+        let app_data = app.path().app_data_dir()?;
         let img_dir = app_data.join("images");
         std::fs::create_dir_all(&img_dir)?;
         let file_path = img_dir.join(format!("{new_hash}.png"));
@@ -925,80 +1003,83 @@ pub async fn save_edited_image(
             .map_err(|e| ToolError::Message(format!("sauvegarde image: {e}")))?;
 
         let state = app.state::<ClipboardState>();
-        let mut history = state.clips.lock().expect("clips lock poisoned");
 
         if mode == "replace" {
-            let Some(pos) = history.iter().position(|c| c.id == clip_id) else {
-                return Err(ToolError::NotFound(format!("clip {clip_id} introuvable")));
-            };
-            let old_hash = history[pos].hash.clone();
-            history[pos].hash = Some(new_hash.clone());
-            history[pos].dims = Some(dims);
-            history[pos].hue = Some(hue);
-            let updated = history[pos].clone();
+            let (updated, snapshot, old_to_delete) = {
+                let mut history = state.clips.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(pos) = history.iter().position(|c| c.id == clip_id) else {
+                    return Err(ToolError::NotFound(format!("clip {clip_id} introuvable")));
+                };
+                let old_hash = history[pos].hash.clone();
+                history[pos].hash = Some(new_hash.clone());
+                history[pos].dims = Some(dims);
+                history[pos].hue = Some(hue);
+                let updated = history[pos].clone();
 
-            if let Some(old_h) = old_hash {
-                if old_h != new_hash {
-                    let still_used = history
-                        .iter()
-                        .any(|c| c.hash.as_deref() == Some(old_h.as_str()));
-                    if !still_used {
-                        delete_image_file(&app, &old_h);
-                    }
-                }
+                let old_to_delete = old_hash.filter(|old_h| {
+                    old_h != &new_hash
+                        && !history
+                            .iter()
+                            .any(|c| c.hash.as_deref() == Some(old_h.as_str()))
+                });
+                (updated, history.clone(), old_to_delete)
+            };
+
+            if let Some(old_h) = old_to_delete {
+                delete_image_file(&app, &old_h);
             }
-            save_history(&app, &history);
+            save_history(&app, &snapshot);
             let _ = app.emit("clipboard://clip-updated", &updated);
             return Ok(updated);
         }
 
         // Mode "copy" : nouveau clip dans la même collection
-        let orig = history.iter().find(|c| c.id == clip_id).cloned();
-        let collection_id = orig.as_ref().and_then(|c| c.collection_id.clone());
-        let base_name = orig
-            .as_ref()
-            .map(|c| c.text.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .map(|s| format!("{s} (edit)"))
-            .unwrap_or_else(|| {
-                chrono::Local::now()
-                    .format("edit_%d%m%y_%H%M%S")
-                    .to_string()
-            });
-
-        let (date, time) = now_date_time();
-        let id = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64;
-
-        let new_clip = Clip {
-            id,
-            text: base_name,
-            date,
-            time,
-            clip_type: "image".to_string(),
-            pinned: false,
-            hash: Some(new_hash),
-            dims: Some(dims),
-            hue: Some(hue),
-            collection_id,
-            sort_order: 0,
-            source_app: Some("TyroLabs Editor".into()),
-        };
-
         let max_history = state
             .settings
             .lock()
-            .expect("clipboard settings lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .max_history;
-        history.insert(0, new_clip.clone());
-        let removed = truncate_history(&mut history, max_history);
-        for h in removed {
-            delete_image_file(&app, &h);
-        }
-        save_history(&app, &history);
-        drop(history);
+
+        let (new_clip, snapshot, removed) = {
+            let mut history = state.clips.lock().unwrap_or_else(|e| e.into_inner());
+            let orig = history.iter().find(|c| c.id == clip_id).cloned();
+            let collection_id = orig.as_ref().and_then(|c| c.collection_id.clone());
+            let base_name = orig
+                .as_ref()
+                .map(|c| c.text.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .map(|s| format!("{s} (edit)"))
+                .unwrap_or_else(|| {
+                    chrono::Local::now()
+                        .format("edit_%d%m%y_%H%M%S")
+                        .to_string()
+                });
+
+            let (date, time) = now_date_time();
+            let id = next_monotonic_id();
+
+            let new_clip = Clip {
+                id,
+                text: base_name,
+                date,
+                time,
+                clip_type: "image".to_string(),
+                pinned: false,
+                hash: Some(new_hash),
+                dims: Some(dims),
+                hue: Some(hue),
+                collection_id,
+                sort_order: 0,
+                source_app: Some("TyroLabs Editor".into()),
+            };
+
+            history.insert(0, new_clip.clone());
+            let removed = truncate_history(&mut history, max_history);
+            (new_clip, history.clone(), removed)
+        };
+
+        delete_unreferenced_image_files(&app, &snapshot, removed);
+        save_history(&app, &snapshot);
 
         let _ = app.emit("clipboard://new-item", &new_clip);
         Ok(new_clip)
@@ -1007,9 +1088,7 @@ pub async fn save_edited_image(
     .map_err(|e| ToolError::Message(format!("save_edited_image join: {e}")))?
 }
 
-/// Lance un glisser-déposer natif OS (`CF_HDROP` via OLE `DoDragDrop` sur Windows)
-/// pour une ou plusieurs images de l'historique. Permet de déposer directement
-/// dans Discord, Twitter/X, Slack, l'Explorateur, Chrome, Notion, etc.
+/// Lance un glisser-déposer natif OS (`CF_HDROP` via OLE `DoDragDrop` sur Windows).
 #[tauri::command]
 pub fn start_native_image_drag(
     app: AppHandle,
@@ -1028,10 +1107,9 @@ pub fn start_native_image_drag(
         paths.push(p);
     }
 
-    // Crée une miniature légère pour l'aperçu OS du drag (max 96x96).
     let preview_path = paths[0].clone();
-    let preview_icon = build_drag_preview_icon(&preview_path)
-        .unwrap_or_else(|| drag::Image::File(preview_path));
+    let preview_icon =
+        build_drag_preview_icon(&preview_path).unwrap_or(drag::Image::File(preview_path));
 
     let item = drag::DragItem::Files(paths);
     let options = drag::Options {
@@ -1045,11 +1123,7 @@ pub fn start_native_image_drag(
 
 fn build_drag_preview_icon(path: &PathBuf) -> Option<drag::Image> {
     let bytes = std::fs::read(path).ok()?;
-    let img = image::ImageReader::new(std::io::Cursor::new(&bytes))
-        .with_guessed_format()
-        .ok()?
-        .decode()
-        .ok()?;
+    let img = decode_image_limited(&bytes).ok()?;
     let thumb = img.thumbnail(96, 96);
     let mut png_out = Vec::new();
     thumb
@@ -1075,9 +1149,6 @@ pub fn get_editor_clip_id(state: tauri::State<'_, EditorClipState>) -> u64 {
     state.0.load(std::sync::atomic::Ordering::SeqCst)
 }
 
-/// Ouvre (ou met au premier plan et charge un nouveau clip dans) la fenêtre
-/// dédiée d'édition d'image (`image-editor`), indépendante et redimensionnable.
-/// DOIT être `async` sur Windows pour ne pas deadlocker l'initialisation WebView2.
 #[tauri::command]
 pub async fn open_image_editor(
     app: AppHandle,
@@ -1111,21 +1182,19 @@ pub async fn open_image_editor(
     .disable_drag_drop_handler()
     .visible(true);
 
-    builder
-        .build()
-        .map_err(|e| ToolError::Message(format!("open_image_editor build: {e}")))?;
+    builder.build()?;
 
     Ok(())
 }
 
-/// Lit l'image actuellement présente dans le presse-papiers OS (CF_DIB, PNG/JPEG/WebP
-/// custom ou fichier CF_HDROP) et renvoie ses bytes PNG pour collage dans l'éditeur.
+/// Lit l'image actuellement présente dans le presse-papiers OS et renvoie ses
+/// bytes PNG pour collage dans l'éditeur.
 #[tauri::command]
 pub async fn read_clipboard_image_png() -> ToolResult<Vec<u8>> {
     tauri::async_runtime::spawn_blocking(move || -> ToolResult<Vec<u8>> {
         let _io_guard = crate::tools::clipboard::clipboard_io_lock()
             .lock()
-            .expect("clipboard io lock poisoned");
+            .unwrap_or_else(|e| e.into_inner());
 
         // 1) Bitmap CF_DIB via arboard
         if let Ok(mut cb) = Clipboard::new() {
@@ -1156,8 +1225,7 @@ pub async fn read_clipboard_image_png() -> ToolResult<Vec<u8>> {
         #[cfg(windows)]
         {
             if let Some(encoded) = crate::tools::clipboard::win_files::get_clipboard_image_bytes() {
-                let dyn_img = image::load_from_memory(&encoded)
-                    .map_err(|e| ToolError::Message(format!("decode clipboard image: {e}")))?;
+                let dyn_img = decode_image_limited(&encoded)?;
                 let mut out = Vec::new();
                 dyn_img
                     .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
@@ -1168,14 +1236,20 @@ pub async fn read_clipboard_image_png() -> ToolResult<Vec<u8>> {
             // 3) Fichier image copié (CF_HDROP)
             let files = crate::tools::clipboard::win_files::get_clipboard_image_files();
             if let Some(first) = files.into_iter().next() {
-                if let Ok(raw) = std::fs::read(&first) {
-                    let dyn_img = image::load_from_memory(&raw)
-                        .map_err(|e| ToolError::Message(format!("decode file image: {e}")))?;
-                    let mut out = Vec::new();
-                    dyn_img
-                        .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
-                        .map_err(|e| ToolError::Message(format!("png encode: {e}")))?;
-                    return Ok(out);
+                if let Ok(meta) = std::fs::metadata(&first) {
+                    if meta.len() as usize <= MAX_IMAGE_INPUT_BYTES {
+                        if let Ok(raw) = std::fs::read(&first) {
+                            let dyn_img = decode_image_limited(&raw)?;
+                            let mut out = Vec::new();
+                            dyn_img
+                                .write_to(
+                                    &mut std::io::Cursor::new(&mut out),
+                                    image::ImageFormat::Png,
+                                )
+                                .map_err(|e| ToolError::Message(format!("png encode: {e}")))?;
+                            return Ok(out);
+                        }
+                    }
                 }
             }
         }
@@ -1186,4 +1260,25 @@ pub async fn read_clipboard_image_png() -> ToolResult<Vec<u8>> {
     })
     .await
     .map_err(|e| ToolError::Message(format!("read_clipboard_image_png join: {e}")))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_forbidden_ip;
+    use std::net::IpAddr;
+
+    #[test]
+    fn ssrf_blocks_private_loopback_and_link_local() {
+        assert!(is_forbidden_ip("127.0.0.1".parse::<IpAddr>().unwrap()));
+        assert!(is_forbidden_ip("10.0.0.5".parse::<IpAddr>().unwrap()));
+        assert!(is_forbidden_ip("172.16.0.1".parse::<IpAddr>().unwrap()));
+        assert!(is_forbidden_ip("192.168.1.1".parse::<IpAddr>().unwrap()));
+        assert!(is_forbidden_ip("169.254.169.254".parse::<IpAddr>().unwrap()));
+        assert!(is_forbidden_ip("100.64.0.1".parse::<IpAddr>().unwrap()));
+        assert!(is_forbidden_ip("::1".parse::<IpAddr>().unwrap()));
+        assert!(is_forbidden_ip("fe80::1".parse::<IpAddr>().unwrap()));
+        assert!(is_forbidden_ip("fc00::1".parse::<IpAddr>().unwrap()));
+        assert!(!is_forbidden_ip("1.1.1.1".parse::<IpAddr>().unwrap()));
+        assert!(!is_forbidden_ip("8.8.8.8".parse::<IpAddr>().unwrap()));
+    }
 }

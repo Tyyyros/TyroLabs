@@ -18,7 +18,6 @@ import {
   verticalListSortingStrategy,
   arrayMove,
 } from "@dnd-kit/sortable";
-import { CSS } from "@dnd-kit/utilities";
 import { useTheme } from "../../lib/theme";
 import { useI18n } from "../../lib/i18n";
 import type { StringKey } from "../../lib/strings";
@@ -62,16 +61,16 @@ const CANONICAL_ORDER: SidebarItemId[] = [
   "system",
 ];
 
-const NAV_META: Record<SidebarItemId, { Icon: IcComponent; labelKey: StringKey; isTab: boolean }> = {
-  text: { Icon: Ic.Text, labelKey: "nav.text", isTab: true },
-  images: { Icon: Ic.Image, labelKey: "nav.images", isTab: true },
-  links: { Icon: Ic.Link, labelKey: "nav.links", isTab: true },
-  notes: { Icon: Ic.Note, labelKey: "nav.notes", isTab: true },
-  password: { Icon: Ic.Lock, labelKey: "nav.password", isTab: true },
-  translation: { Icon: Ic.Translate, labelKey: "nav.translation", isTab: true },
-  capture: { Icon: Ic.Camera, labelKey: "nav.capture", isTab: false },
-  ocr: { Icon: Ic.ScanText, labelKey: "nav.capture.ocr", isTab: false },
-  system: { Icon: Ic.Cpu, labelKey: "nav.system", isTab: false },
+const NAV_META: Record<SidebarItemId, { Icon: IcComponent; labelKey: StringKey }> = {
+  text: { Icon: Ic.Text, labelKey: "nav.text" },
+  images: { Icon: Ic.Image, labelKey: "nav.images" },
+  links: { Icon: Ic.Link, labelKey: "nav.links" },
+  notes: { Icon: Ic.Note, labelKey: "nav.notes" },
+  password: { Icon: Ic.Lock, labelKey: "nav.password" },
+  translation: { Icon: Ic.Translate, labelKey: "nav.translation" },
+  capture: { Icon: Ic.Camera, labelKey: "nav.capture" },
+  ocr: { Icon: Ic.ScanText, labelKey: "nav.capture.ocr" },
+  system: { Icon: Ic.Cpu, labelKey: "nav.system" },
 };
 
 function reconcileOrder(persisted: string[] | null | undefined): SidebarItemId[] {
@@ -177,10 +176,11 @@ interface CaptureBtnProps {
   onCapture: () => void;
   pulse: number;
   delayedTrigger: number;
+  shortcutCapture: string;
   isDragging?: boolean;
 }
 
-function CaptureBtn({ onCapture, pulse, delayedTrigger, isDragging }: CaptureBtnProps) {
+function CaptureBtn({ onCapture, pulse, delayedTrigger, shortcutCapture, isDragging }: CaptureBtnProps) {
   const [hov, setHov] = useState(false);
   const [showMenu, setShowMenu] = useState(false);
   const [menuPos, setMenuPos] = useState<{ left: number; bottom: number } | null>(null);
@@ -367,7 +367,7 @@ function CaptureBtn({ onCapture, pulse, delayedTrigger, isDragging }: CaptureBtn
           >
             <CaptureMenuItem
               label={t("nav.capture.normal")}
-              shortcut="Alt+C"
+              shortcut={shortcutCapture}
               onClick={startCapture}
             />
             <CaptureMenuItem label={t("nav.capture.delayed")} onClick={startDelayed} />
@@ -386,9 +386,8 @@ interface SortableSlotProps {
 function SortableSlot({ id, children }: SortableSlotProps) {
   const theme = useTheme();
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id });
-  const lockedTransform = transform ? { ...transform, x: 0 } : null;
   const style: CSSProperties = {
-    transform: CSS.Transform.toString(lockedTransform),
+    transform: transform ? `translate3d(0, ${Math.round(transform.y)}px, 0)` : undefined,
     transition,
     position: "relative",
     zIndex: isDragging ? 0 : 1,
@@ -421,6 +420,8 @@ interface Props {
   onOcrCapture: () => void;
   capturePulse: number;
   delayedCaptureTrigger: number;
+  shortcutCapture: string;
+  initialOrder?: string[] | null;
 }
 
 export function Sidebar({
@@ -431,23 +432,19 @@ export function Sidebar({
   onOcrCapture,
   capturePulse,
   delayedCaptureTrigger,
+  shortcutCapture,
+  initialOrder,
 }: Props) {
   const theme = useTheme();
   const { t } = useI18n();
-  const [order, setOrder] = useState<SidebarItemId[]>(CANONICAL_ORDER);
+  const [order, setOrder] = useState<SidebarItemId[]>(() => reconcileOrder(initialOrder));
   const [draggingId, setDraggingId] = useState<SidebarItemId | null>(null);
 
-  // Hydrate from app.settings.sidebar_order at mount.
   useEffect(() => {
-    invoke<{ sidebar_order?: string[] | null }>("get_app_settings")
-      .then((s) => {
-        const reconciled = reconcileOrder(s.sidebar_order);
-        setOrder(reconciled);
-      })
-      .catch(() => {
-        // Store unavailable — keep canonical order.
-      });
-  }, []);
+    if (initialOrder !== undefined) {
+      setOrder(reconcileOrder(initialOrder));
+    }
+  }, [initialOrder]);
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
@@ -484,6 +481,7 @@ export function Sidebar({
               onCapture={onCapture}
               pulse={capturePulse}
               delayedTrigger={delayedCaptureTrigger}
+              shortcutCapture={shortcutCapture}
               isDragging={isDragging}
             />
           );
@@ -513,6 +511,7 @@ export function Sidebar({
       onOcrCapture,
       capturePulse,
       delayedCaptureTrigger,
+      shortcutCapture,
       t,
     ],
   );

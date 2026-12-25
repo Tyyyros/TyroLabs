@@ -140,7 +140,7 @@ pub fn setup_tray(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>
                     let _ = window.unminimize();
                     let _ = window.show();
                     let _ = window.set_focus();
-                    let _ = app.emit("open-settings", ());
+                    let _ = app.emit_to("main", "open-settings", ());
                 }
             }
             "capture-normal" => {
@@ -153,6 +153,7 @@ pub fn setup_tray(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>
                 let _ = app.emit_to("main", "tray://capture-ocr", ());
             }
             "quit" => {
+                crate::services::store::flush_all_stores(app);
                 app.exit(0);
             }
             _ => {}

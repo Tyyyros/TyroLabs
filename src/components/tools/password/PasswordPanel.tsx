@@ -5,7 +5,6 @@ import { useTheme } from "../../../lib/theme";
 import { useI18n } from "../../../lib/i18n";
 import type { StringKey } from "../../../lib/strings";
 import { C, hexToRgba } from "../../../lib/colors";
-import { copyTextSilently } from "../../../lib/clipboard-store";
 import { getElementCenter, useFlaskActions } from "../../../lib/flask-fx";
 import { Ic } from "../../icons";
 
@@ -64,7 +63,7 @@ export function PasswordPanel({ fire }: Props) {
     exclude_ambiguous: false,
   });
   const [passphrase, setPassphrase] = useState<PassphraseOpts>({
-    word_count: 4,
+    word_count: 5,
     separator: "-",
     capitalize: true,
     append_digits: true,
@@ -72,11 +71,13 @@ export function PasswordPanel({ fire }: Props) {
   });
   const [result, setResult] = useState<PasswordResult | null>(null);
   const [sessionHistory, setSessionHistory] = useState<string[]>([]);
+  const [showHistory, setShowHistory] = useState(false);
   const [autoClear, setAutoClear] = useState(true);
   const [clearDelaySec, setClearDelaySec] = useState<15 | 30 | 60>(30);
   const [clearCountdown, setClearCountdown] = useState<number | null>(null);
   const [running, setRunning] = useState(false);
   const generationSeq = useRef(0);
+  const lastResultRef = useRef<string | null>(null);
   const clearIntervalRef = useRef<number | null>(null);
 
   const stopClearTimer = useCallback(() => {
@@ -107,12 +108,12 @@ export function PasswordPanel({ fire }: Props) {
           ? await invoke<PasswordResult>("generate_password", { opts: random })
           : await invoke<PasswordResult>("generate_passphrase", { opts: passphrase });
       if (generationSeq.current === seq) {
-        setResult((prev) => {
-          if (prev && prev.value !== r.value) {
-            setSessionHistory((h) => [prev.value, ...h.filter((x) => x !== prev.value)].slice(0, 5));
-          }
-          return r;
-        });
+        const prevVal = lastResultRef.current;
+        if (prevVal && prevVal !== r.value) {
+          setSessionHistory((h) => [prevVal, ...h.filter((x) => x !== prevVal)].slice(0, 5));
+        }
+        lastResultRef.current = r.value;
+        setResult(r);
       }
     } catch (e) {
       if (generationSeq.current !== seq) return;
@@ -129,7 +130,10 @@ export function PasswordPanel({ fire }: Props) {
   }, [mode, random, passphrase]);
 
   const copySecret = (secret: string, sourceEl?: Element | null) => {
-    copyTextSilently(secret)
+    invoke("copy_sensitive_password", {
+      text: secret,
+      autoClearSecs: autoClear ? clearDelaySec : 0,
+    })
       .then(() => {
         triggerCopyToFlask(getElementCenter(sourceEl), "password");
         fire(t("password.copied"));
@@ -144,16 +148,12 @@ export function PasswordPanel({ fire }: Props) {
               return;
             }
             stopClearTimer();
-            invoke<boolean>("clear_clipboard_if_matches", { expected: secret })
-              .then((cleared) => {
-                if (cleared) fire(t("password.autoclear.cleared"));
-              })
-              .catch(() => {});
+            fire(t("password.autoclear.cleared"));
           }, 1000);
         }
       })
       .catch((e) => {
-        console.error("[clipboard.writeText] failed:", e);
+        console.error("[copy_sensitive_password] failed:", e);
         fire(t("toast.copy.failed"));
       });
   };
@@ -255,6 +255,38 @@ export function PasswordPanel({ fire }: Props) {
 
       {sessionHistory.length > 0 && (
         <Section title={t("password.history.title")}>
+          <div style={{ display: "flex", justifyContent: "flex-end", gap: 6, marginBottom: 4 }}>
+            <button
+              type="button"
+              onClick={() => setShowHistory((v) => !v)}
+              style={{
+                background: "transparent",
+                border: `1px solid ${C.border}`,
+                borderRadius: 5,
+                padding: "2px 8px",
+                fontSize: 10.5,
+                color: C.t2,
+                cursor: "pointer",
+              }}
+            >
+              {showHistory ? "•••" : "ABC"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setSessionHistory([])}
+              style={{
+                background: "transparent",
+                border: `1px solid ${C.border}`,
+                borderRadius: 5,
+                padding: "2px 8px",
+                fontSize: 10.5,
+                color: C.t3,
+                cursor: "pointer",
+              }}
+            >
+              <Ic.Trash width={11} height={11} strokeWidth={2} />
+            </button>
+          </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
             {sessionHistory.map((item, i) => (
               <div
@@ -281,7 +313,7 @@ export function PasswordPanel({ fire }: Props) {
                     color: C.t2,
                   }}
                 >
-                  {item}
+                  {showHistory ? item : "•".repeat(Math.min(20, Math.max(8, item.length)))}
                 </span>
                 <button
                   onClick={(e) => copySecret(item, e.currentTarget)}
@@ -308,36 +340,52 @@ export function PasswordPanel({ fire }: Props) {
   );
 }
 
-function ModeToggle({ mode, setMode }: { mode: Mode; setMode: (m: Mode) => void }) {
+function ModeBtn({
+  active,
+  label,
+  onClick,
+}: {
+  active: boolean;
+  label: string;
+  onClick: () => void;
+}) {
   const theme = useTheme();
+  return (
+    <button
+      onClick={onClick}
+      style={{
+        flex: 1,
+        padding: "8px 12px",
+        fontSize: 12,
+        fontFamily: theme.fontUI,
+        background: active ? hexToRgba(theme.accent, 0.16) : C.surface2,
+        border: `1px solid ${active ? theme.accent : C.border}`,
+        color: active ? theme.accent : C.t1,
+        borderRadius: 8,
+        cursor: "pointer",
+        fontWeight: active ? 600 : 400,
+        transition: "all 0.12s",
+      }}
+    >
+      {label}
+    </button>
+  );
+}
+
+function ModeToggle({ mode, setMode }: { mode: Mode; setMode: (m: Mode) => void }) {
   const { t } = useI18n();
-  const Btn = ({ value, label }: { value: Mode; label: string }) => {
-    const active = mode === value;
-    return (
-      <button
-        onClick={() => setMode(value)}
-        style={{
-          flex: 1,
-          padding: "8px 12px",
-          fontSize: 12,
-          fontFamily: theme.fontUI,
-          background: active ? hexToRgba(theme.accent, 0.16) : C.surface2,
-          border: `1px solid ${active ? theme.accent : C.border}`,
-          color: active ? theme.accent : C.t1,
-          borderRadius: 8,
-          cursor: "pointer",
-          fontWeight: active ? 600 : 400,
-          transition: "all 0.12s",
-        }}
-      >
-        {label}
-      </button>
-    );
-  };
   return (
     <div style={{ display: "flex", gap: 6 }}>
-      <Btn value="random" label={t("password.mode.random")} />
-      <Btn value="passphrase" label={t("password.mode.passphrase")} />
+      <ModeBtn
+        active={mode === "random"}
+        label={t("password.mode.random")}
+        onClick={() => setMode("random")}
+      />
+      <ModeBtn
+        active={mode === "passphrase"}
+        label={t("password.mode.passphrase")}
+        onClick={() => setMode("passphrase")}
+      />
     </div>
   );
 }

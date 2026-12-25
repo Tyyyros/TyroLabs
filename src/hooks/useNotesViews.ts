@@ -1,10 +1,9 @@
 import { useMemo } from "react";
 
-import type { Collection, Note } from "../types";
+import type { Note } from "../types";
 
 export interface NotesViewsArgs {
   notes: Note[];
-  collections: Collection[];
   activeCollectionId: string | null;
   search: string;
   activeTags: string[];
@@ -12,23 +11,33 @@ export interface NotesViewsArgs {
 
 export interface NotesViews {
   filtered: Note[];
-  pinned: Note[];
   allTags: string[];
   collectionCounts: Record<string, number>;
 }
 
+const plainTextCache = new Map<string, string>();
+const MAX_PLAINTEXT_CACHE = 400;
+
 function plainText(body: string): string {
   if (!body) return "";
-  // Si on dirait du JSON TipTap, on extrait les nodes texte.
+  const cached = plainTextCache.get(body);
+  if (cached !== undefined) return cached;
+
+  let result = body;
   if (body.startsWith("{") && body.includes('"type"')) {
     try {
       const json = JSON.parse(body);
-      return collectText(json).join(" ");
+      result = collectText(json).join(" ");
     } catch {
       /* fallthrough to raw body */
     }
   }
-  return body;
+  if (plainTextCache.size >= MAX_PLAINTEXT_CACHE) {
+    const oldest = plainTextCache.keys().next().value;
+    if (oldest !== undefined) plainTextCache.delete(oldest);
+  }
+  plainTextCache.set(body, result);
+  return result;
 }
 
 function collectText(node: unknown): string[] {
@@ -45,7 +54,6 @@ function collectText(node: unknown): string[] {
 
 export function useNotesViews({
   notes,
-  collections: _collections,
   activeCollectionId,
   search,
   activeTags,
@@ -83,7 +91,6 @@ export function useNotesViews({
 
     return {
       filtered: sorted,
-      pinned: sorted.filter((n) => n.pinned),
       allTags: Array.from(allTagsSet).sort(),
       collectionCounts,
     };

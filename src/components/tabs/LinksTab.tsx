@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useCallback, useMemo, useRef, useState } from "react";
 import type { TextClip, ItemType, Theme } from "../../types";
 import { useTheme } from "../../lib/theme";
 import { useI18n } from "../../lib/i18n";
@@ -24,6 +24,13 @@ interface Props {
 export function LinksTab({ links, onCtx, onDoubleClick, selection, onSelect }: Props) {
   const theme = useTheme();
   const { t } = useI18n();
+  const linksRef = useRef(links);
+  linksRef.current = links;
+
+  const handleRowSelect = useCallback(
+    (id: number, e: React.MouseEvent) => onSelect(id, e, linksRef.current),
+    [onSelect],
+  );
 
   if (!links.length) {
     return (
@@ -49,31 +56,24 @@ export function LinksTab({ links, onCtx, onDoubleClick, selection, onSelect }: P
 
   return (
     <div style={{ flex: 1, overflowY: "auto" }}>
-      {links.map((clip, i) => {
-        const info = getLinkInfo(clip.text);
-        return (
-          <LinkRow
-            key={clip.id}
-            clip={clip}
-            info={info}
-            onCtx={onCtx}
-            onDoubleClick={onDoubleClick}
-            selected={selection.has(clip.id)}
-            onSelect={(id, e) => onSelect(id, e, links)}
-            theme={theme}
-            index={i}
-          />
-        );
-      })}
+      {links.map((clip, i) => (
+        <LinkRow
+          key={clip.id}
+          clip={clip}
+          onCtx={onCtx}
+          onDoubleClick={onDoubleClick}
+          selected={selection.has(clip.id)}
+          onSelect={handleRowSelect}
+          theme={theme}
+          index={i}
+        />
+      ))}
     </div>
   );
 }
 
-
-
-function LinkRow({
+const LinkRow = memo(function LinkRow({
   clip,
-  info,
   onCtx,
   onDoubleClick,
   selected,
@@ -82,7 +82,6 @@ function LinkRow({
   index,
 }: {
   clip: TextClip;
-  info: LinkInfo;
   onCtx: (a: CtxArgs) => void;
   onDoubleClick: (id: number, type: ItemType, origin?: { x: number; y: number }) => void;
   selected: boolean;
@@ -91,6 +90,7 @@ function LinkRow({
   index: number;
 }) {
   const [hov, setHov] = useState(false);
+  const info = useMemo(() => getLinkInfo(clip.text), [clip.text]);
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
     id: clip.id.toString(),
     data: { clipId: clip.id, type: "link" },
@@ -104,8 +104,7 @@ function LinkRow({
     return index % 2 === 0 ? "rgba(128,128,128,0.025)" : "transparent";
   })();
 
-  const style = {
-    // Grille stable : icône type | contenu principal | date+heure
+  const style: React.CSSProperties = {
     height: 38,
     display: "grid",
     gridTemplateColumns: "52px 1fr auto 72px",
@@ -117,9 +116,11 @@ function LinkRow({
     borderLeft: clip.pinned ? `3px solid ${theme.accent}` : "3px solid transparent",
     cursor: isDragging ? "grabbing" : "pointer",
     transition: "background 0.1s ease, opacity 0.12s ease",
-    userSelect: "none" as const,
+    userSelect: "none",
     opacity: isDragging ? 0.32 : 1,
-    position: "relative" as const,
+    position: "relative",
+    contentVisibility: "auto",
+    containIntrinsicSize: "0 38px",
   };
 
   return (
@@ -135,18 +136,15 @@ function LinkRow({
       }}
       onClick={(e) => onSelect(clip.id, e)}
       onDoubleClick={(e) => onDoubleClick(clip.id, "link", { x: e.clientX, y: e.clientY })}
-      // L'URL complète est accessible en tooltip sur toute la ligne
       title={clip.text}
       style={style}
       {...attributes}
       {...listeners}
     >
-      {/* Col 0 — Badge de type de lien */}
       <div style={{ display: "flex", alignItems: "center" }}>
         <KindBadge info={info} accent={theme.accent} />
       </div>
 
-      {/* Col 1 — contenu principal : label (hostname/nom, incluant le pin) + sub-line (path/domaine) */}
       <div style={{ minWidth: 0, display: "flex", flexDirection: "column", justifyContent: "center" }}>
         <div
           style={{
@@ -194,7 +192,6 @@ function LinkRow({
         )}
       </div>
 
-      {/* Col 3 — source app */}
       <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end" }}>
         {clip.source_app && (
           <span
@@ -218,7 +215,6 @@ function LinkRow({
         )}
       </div>
 
-      {/* Col 4 — date + heure (tabular nums, aligné à droite) */}
       <span
         style={{
           fontFamily: theme.fontMono,
@@ -238,19 +234,15 @@ function LinkRow({
       </span>
     </div>
   );
-}
-
-// ── Couleur sémantique par kind ───────────────────────────────────────────────
+});
 
 function toneFor(info: LinkInfo, accent: string) {
   if (info.kind === "filePath") return C.amber;
   if (info.kind === "email" || info.kind === "mailto") return C.green;
   if (info.kind === "ip") return C.purple;
   if (info.kind === "other") return C.t3;
-  return accent; // url / domain
+  return accent;
 }
-
-// ── Badge type (colonne fixe) ─────────────────────────────────────────────────
 
 function KindBadge({ info, accent }: { info: LinkInfo; accent: string }) {
   const tone = toneFor(info, accent);
@@ -278,4 +270,3 @@ function KindBadge({ info, accent }: { info: LinkInfo; accent: string }) {
     </span>
   );
 }
-

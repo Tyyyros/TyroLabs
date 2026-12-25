@@ -15,11 +15,9 @@ export const C = {
   hover: "var(--hover)",
   shadowElevated: "var(--shadow-elevated)",
   danger: "#EF4444",
-  dangerDim: "rgba(239,68,68,0.12)",
   green: "#22C55E",
   amber: "#F59E0B",
   purple: "#A78BFA",
-  pink: "#F472B6",
 } as const;
 
 /** Dark defaults — WCAG AA compliant text hierarchy & multi-tier surfaces. */

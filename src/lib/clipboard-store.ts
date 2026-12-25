@@ -12,7 +12,7 @@ import type {
   Collection,
 } from "../types";
 import { isImageClip } from "../types";
-import { getLinkInfo } from "./clips";
+import { getLinkInfo, isSafeExternalUrl } from "./clips";
 
 const DEFAULT_CLIPBOARD_SETTINGS: ClipboardSettings = {
   capture_enabled: true,
@@ -41,8 +41,6 @@ export async function copyTextSilently(text: string): Promise<void> {
   }
 }
 
-const copyTextToClipboard = copyTextSilently;
-
 function liftToHead<T extends { id: number }>(items: T[], id: number): T[] {
   const item = items.find((clip) => clip.id === id);
   return item ? [item, ...items.filter((clip) => clip.id !== id)] : items;
@@ -58,6 +56,13 @@ export function useClipboardStore() {
     DEFAULT_CLIPBOARD_SETTINGS,
   );
   const settingsSaveSeq = useRef(0);
+
+  // Refs synchrones pour garder `copyAndPromoteClip` référentiellement stable
+  // et éviter d'invalider `React.memo` sur chaque nouvel élément copié.
+  const textClipsRef = useRef<TextClip[]>(textClips);
+  const imageClipsRef = useRef<ImageClip[]>(imageClips);
+  textClipsRef.current = textClips;
+  imageClipsRef.current = imageClips;
 
   useEffect(() => {
     let cancelled = false;
@@ -76,7 +81,6 @@ export function useClipboardStore() {
       })
       .catch((e) => console.error("[get_clipboard_settings] failed:", e));
 
-    // Charger les trois silos en parallèle.
     const setters: Record<CollectionSilo, (items: Collection[]) => void> = {
       text: setTextCollections,
       image: setImageCollections,
@@ -135,53 +139,53 @@ export function useClipboardStore() {
     };
   }, []);
 
-  const findClip = useCallback(
-    (id: number, itemType: ItemType): AnyClip | null =>
-      isTextualItemType(itemType)
-        ? textClips.find((clip) => clip.id === id) ?? null
-        : imageClips.find((clip) => clip.id === id) ?? null,
-    [imageClips, textClips],
-  );
+  const findClip = useCallback((id: number, itemType: ItemType): AnyClip | null => {
+    return isTextualItemType(itemType)
+      ? textClipsRef.current.find((clip) => clip.id === id) ?? null
+      : imageClipsRef.current.find((clip) => clip.id === id) ?? null;
+  }, []);
 
-  // `_itemType` supprimé — le dispatch se fait via `isImageClip(item)`.
   const copyClip = useCallback(async (item: AnyClip) => {
     if (isImageClip(item)) {
       await invoke("copy_image_to_clipboard", { hash: item.hash });
     } else {
-      await copyTextToClipboard(item.text);
+      await copyTextSilently(item.text);
     }
   }, []);
 
   const copyPlainText = useCallback(async (text: string) => {
-    await copyTextToClipboard(text);
+    await copyTextSilently(text);
   }, []);
 
-  const copyMergedClips = useCallback(async (items: AnyClip[], itemType: ItemType) => {
-    if (items.length === 0) return false;
+  const copyMergedClips = useCallback(
+    async (items: AnyClip[], itemType: ItemType) => {
+      if (items.length === 0) return false;
 
-    if (itemType === "image") {
-      const imageItems = items.filter(isImageClip);
-      if (imageItems.length === 0) return false;
-      if (imageItems.length === 1) {
-        await copyClip(imageItems[0]);
-      } else {
-        await invoke("copy_images_to_clipboard", {
-          hashes: imageItems.map((img) => img.hash),
-        });
+      if (itemType === "image") {
+        const imageItems = items.filter(isImageClip);
+        if (imageItems.length === 0) return false;
+        if (imageItems.length === 1) {
+          await copyClip(imageItems[0]);
+        } else {
+          await invoke("copy_images_to_clipboard", {
+            hashes: imageItems.map((img) => img.hash),
+          });
+        }
+        return true;
       }
+
+      const text = items
+        .filter((item): item is TextClip => !isImageClip(item))
+        .map((item) => item.text)
+        .join("\n");
+      if (!text.trim()) return false;
+
+      await copyTextSilently(text);
+      await invoke("add_manual_clip", { text });
       return true;
-    }
-
-    const text = items
-      .filter((item): item is TextClip => !isImageClip(item))
-      .map((item) => item.text)
-      .join("\n");
-    if (!text.trim()) return false;
-
-    await copyTextToClipboard(text);
-    await invoke("add_manual_clip", { text });
-    return true;
-  }, [copyClip]);
+    },
+    [copyClip],
+  );
 
   const copyAndPromoteClip = useCallback(
     async (id: number, itemType: ItemType): Promise<boolean> => {
@@ -235,15 +239,17 @@ export function useClipboardStore() {
   const openClip = useCallback((item: AnyClip, itemType: ItemType) => {
     if (itemType === "link") {
       const value = isImageClip(item) ? item.hash : item.text;
-      invoke("open_file_or_url", { path: getLinkInfo(value).openTarget }).catch(console.error);
+      const info = getLinkInfo(value);
+      if (info.kind === "filePath") {
+        invoke("reveal_in_explorer", { path: info.openTarget }).catch(console.error);
+      } else if (isSafeExternalUrl(info.openTarget)) {
+        invoke("open_file_or_url", { path: info.openTarget }).catch(console.error);
+      }
       return;
     }
 
     if (itemType === "image" && isImageClip(item)) {
-      // Resolve hash to real filesystem path, then open in Paint
-      invoke<string>("get_image_path", { hash: item.hash })
-        .then((filePath) => invoke("open_in_paint", { path: filePath }))
-        .catch(console.error);
+      invoke("open_in_paint", { hash: item.hash }).catch(console.error);
     }
   }, []);
 
@@ -257,7 +263,7 @@ export function useClipboardStore() {
       }
 
       if (copyAfter && isTextualItemType(itemType)) {
-        await copyTextToClipboard(text);
+        await copyTextSilently(text);
       }
     },
     [],
@@ -276,7 +282,6 @@ export function useClipboardStore() {
     return saved;
   }, []);
 
-  // ── Helpers silo-aware ─────────────────────────────────────────
   const setterFor = useCallback(
     (silo: CollectionSilo): Dispatch<SetStateAction<Collection[]>> => {
       switch (silo) {
@@ -319,9 +324,6 @@ export function useClipboardStore() {
     async (silo: CollectionSilo, id: string) => {
       await invoke("delete_collection", { silo, id });
       setterFor(silo)((prev) => prev.filter((g) => g.id !== id));
-      // Dégroupage local : un seul clip à la fois est dans une collection
-      // (collection_id pointe vers un id global unique), donc on sweep les deux
-      // listes de clips. Aucun effet sur les collections d'un autre silo.
       setTextClips((prev) =>
         prev.map((c) => (c.collection_id === id ? { ...c, collection_id: null, sort_order: 0 } : c)),
       );
@@ -338,9 +340,10 @@ export function useClipboardStore() {
       const idSet = new Set(clipIds);
       const update = <T extends { id: number; collection_id?: string | null; sort_order?: number }>(
         prev: T[],
-      ) => prev.map((clip) =>
-        idSet.has(clip.id) ? { ...clip, collection_id: collectionId, sort_order: 0 } : clip,
-      );
+      ) =>
+        prev.map((clip) =>
+          idSet.has(clip.id) ? { ...clip, collection_id: collectionId, sort_order: 0 } : clip,
+        );
       if (silo === "image") {
         setImageClips(update);
       } else {
@@ -370,10 +373,6 @@ export function useClipboardStore() {
     }
   }, []);
 
-  const replaceImageClip = useCallback((updated: ImageClip) => {
-    setImageClips((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
-  }, []);
-
   return {
     textClips,
     imageClips,
@@ -393,7 +392,6 @@ export function useClipboardStore() {
     updateCollection,
     deleteCollection,
     setClipsCollection,
-    replaceImageClip,
     reloadAll,
   };
 }

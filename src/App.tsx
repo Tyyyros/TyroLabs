@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useRef, useState } from "react";
 import type { MouseEvent } from "react";
 import { DndContext, DragOverlay, PointerSensor, pointerWithin, useSensor, useSensors } from "@dnd-kit/core";
 import type { DragEndEvent, DragStartEvent, Modifier } from "@dnd-kit/core";
@@ -12,17 +12,31 @@ import { Sidebar } from "./components/layout/Sidebar";
 import { StatusBar } from "./components/layout/StatusBar";
 import { TitleBar } from "./components/layout/TitleBar";
 import { CtxMenu, type CtxHandlers } from "./components/overlays/CtxMenu";
-import { EditorPanel } from "./components/overlays/EditorPanel";
 import { NotePickerModal } from "./components/overlays/NotePickerModal";
-import { Settings } from "./components/overlays/Settings";
-import { SysDrawer } from "./components/overlays/SysDrawer";
 import { ImagesTab } from "./components/tabs/ImagesTab";
 import { LinksTab } from "./components/tabs/LinksTab";
 import { TextTab } from "./components/tabs/TextTab";
-import { TranslationTab } from "./components/tabs/TranslationTab";
-import { NotesPanel } from "./components/tools/notes/NotesPanel";
-import { PasswordPanel } from "./components/tools/password/PasswordPanel";
 import { Toast } from "./components/ui/Toast";
+
+// Code-splitting des modules secondaires lourds (TipTap, Réglages, Traduction, Générateur, Système, Éditeur texte).
+const EditorPanel = lazy(() =>
+  import("./components/overlays/EditorPanel").then((m) => ({ default: m.EditorPanel })),
+);
+const Settings = lazy(() =>
+  import("./components/overlays/Settings").then((m) => ({ default: m.Settings })),
+);
+const SysDrawer = lazy(() =>
+  import("./components/overlays/SysDrawer").then((m) => ({ default: m.SysDrawer })),
+);
+const TranslationTab = lazy(() =>
+  import("./components/tabs/TranslationTab").then((m) => ({ default: m.TranslationTab })),
+);
+const NotesPanel = lazy(() =>
+  import("./components/tools/notes/NotesPanel").then((m) => ({ default: m.NotesPanel })),
+);
+const PasswordPanel = lazy(() =>
+  import("./components/tools/password/PasswordPanel").then((m) => ({ default: m.PasswordPanel })),
+);
 import { useAppShellEvents, useGlobalShortcuts, useTauriAppEvents } from "./hooks/useAppEvents";
 import { useClipboardSelection } from "./hooks/useClipboardSelection";
 import { useClipboardShortcuts } from "./hooks/useClipboardShortcuts";
@@ -79,6 +93,7 @@ interface AppProps {
   initialShortcutCapture?: string;
   initialShortcutOcr?: string;
   initialInstantPaste?: boolean;
+  initialSidebarOrder?: string[] | null;
 }
 
 export default function App(props: AppProps) {
@@ -117,6 +132,7 @@ function AppShell({
   initialShortcutCapture = "Alt+C",
   initialShortcutOcr = "Alt+Shift+C",
   initialInstantPaste = true,
+  initialSidebarOrder = null,
   themeName,
   onThemeChange,
 }: AppProps & {
@@ -124,7 +140,10 @@ function AppShell({
   onThemeChange: (next: ThemeId) => void;
 }) {
   const [activeTab, setActiveTab] = useState<TabId>("text");
+  const [visitedPassword, setVisitedPassword] = useState(false);
+  const [visitedTranslation, setVisitedTranslation] = useState(false);
   const [search, setSearch] = useState("");
+  const deferredSearch = useDeferredValue(search);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [ctx, setCtx] = useState<{ x: number; y: number; item: AnyClip; itemType: ItemType } | null>(null);
   const [ambientEffects, setAmbientEffects] = useState<boolean>(initialAmbientEffects);
@@ -133,12 +152,19 @@ function AppShell({
   const [shortcutCapture, setShortcutCapture] = useState<string>(initialShortcutCapture);
   const [shortcutOcr, setShortcutOcr] = useState<string>(initialShortcutOcr);
   const [instantPaste, setInstantPaste] = useState<boolean>(initialInstantPaste);
+  const [sidebarOrder, setSidebarOrder] = useState<string[] | null>(initialSidebarOrder);
   const quickPasteSessionRef = useRef<boolean>(false);
   const nativeDragFiredRef = useRef<boolean>(false);
   const { triggerCopyToFlask } = useFlaskActions();
 
+  useEffect(() => {
+    if (activeTab === "password") setVisitedPassword(true);
+    else if (activeTab === "translation") setVisitedTranslation(true);
+  }, [activeTab]);
+
   useEffect(() => setAmbientEffects(initialAmbientEffects), [initialAmbientEffects]);
   useEffect(() => setAlwaysOnTop(initialAlwaysOnTop), [initialAlwaysOnTop]);
+  useEffect(() => setSidebarOrder(initialSidebarOrder), [initialSidebarOrder]);
 
   const handleThemeChange = onThemeChange;
 
@@ -226,7 +252,7 @@ function AppShell({
   const views = useClipboardViews({
     activeTab,
     activeCollectionId,
-    search,
+    search: deferredSearch,
     textClips,
     imageClips,
     textCollections,
@@ -350,6 +376,7 @@ function AppShell({
           if (s.shortcut_capture !== undefined) setShortcutCapture(s.shortcut_capture);
           if (s.shortcut_ocr !== undefined) setShortcutOcr(s.shortcut_ocr);
           if (s.instant_paste !== undefined) setInstantPaste(s.instant_paste);
+          if (s.sidebar_order !== undefined) setSidebarOrder(s.sidebar_order ?? null);
         })
         .catch(() => {});
     }, [notesStore, onThemeChange, reloadClipboardAll]),
@@ -708,15 +735,18 @@ function AppShell({
       });
   };
 
+  const selectionRef = useRef(selection);
+  selectionRef.current = selection;
+
   const handleCtx = useCallback(
     ({ e, item, itemType }: { e: MouseEvent; item: AnyClip; itemType: ItemType }) => {
       e.preventDefault();
-      if (!selection.has(item.id)) {
+      if (!selectionRef.current.has(item.id)) {
         selectOnly(item.id);
       }
       setCtx({ x: e.clientX, y: e.clientY, item, itemType });
     },
-    [selectOnly, selection],
+    [selectOnly],
   );
 
   const getHandlers = (item: AnyClip, type: ItemType, ctxOrigin?: CopyOrigin): CtxHandlers => {
@@ -948,6 +978,8 @@ function AppShell({
             onOcrCapture={handleOcrCapture}
             capturePulse={capturePulse}
             delayedCaptureTrigger={delayedCaptureTrigger}
+            shortcutCapture={shortcutCapture}
+            initialOrder={sidebarOrder}
           />
           <main
             style={{
@@ -1027,41 +1059,51 @@ function AppShell({
                     />
                   )}
                   {activeTab === "notes" && (
-                    <NotesPanel
-                      store={notesStore}
-                      search={search}
-                      fire={fire}
-                      pendingOpenNoteId={pendingOpenNoteId}
-                      onPendingOpenConsumed={() => setPendingOpenNoteId(null)}
-                    />
+                    <Suspense fallback={null}>
+                      <NotesPanel
+                        store={notesStore}
+                        search={deferredSearch}
+                        fire={fire}
+                        pendingOpenNoteId={pendingOpenNoteId}
+                        onPendingOpenConsumed={() => setPendingOpenNoteId(null)}
+                      />
+                    </Suspense>
                   )}
 
-                  {/* Gardés montés pour ne jamais perdre l'état lors des changements d'onglets */}
-                  <div
-                    style={{
-                      flex: 1,
-                      minHeight: 0,
-                      minWidth: 0,
-                      display: activeTab === "password" ? "flex" : "none",
-                      flexDirection: "column",
-                    }}
-                  >
-                    <PasswordPanel fire={fire} />
-                  </div>
-                  <div
-                    style={{
-                      flex: 1,
-                      minHeight: 0,
-                      minWidth: 0,
-                      display: activeTab === "translation" ? "flex" : "none",
-                      flexDirection: "column",
-                    }}
-                  >
-                    <TranslationTab
-                      pendingText={pendingTranslateText}
-                      onPendingConsumed={() => setPendingTranslateText(null)}
-                    />
-                  </div>
+                  {/* Montés paresseusement au premier accès, puis gardés montés pour préserver l'état */}
+                  {visitedPassword && (
+                    <div
+                      style={{
+                        flex: 1,
+                        minHeight: 0,
+                        minWidth: 0,
+                        display: activeTab === "password" ? "flex" : "none",
+                        flexDirection: "column",
+                      }}
+                    >
+                      <Suspense fallback={null}>
+                        <PasswordPanel fire={fire} />
+                      </Suspense>
+                    </div>
+                  )}
+                  {visitedTranslation && (
+                    <div
+                      style={{
+                        flex: 1,
+                        minHeight: 0,
+                        minWidth: 0,
+                        display: activeTab === "translation" ? "flex" : "none",
+                        flexDirection: "column",
+                      }}
+                    >
+                      <Suspense fallback={null}>
+                        <TranslationTab
+                          pendingText={pendingTranslateText}
+                          onPendingConsumed={() => setPendingTranslateText(null)}
+                        />
+                      </Suspense>
+                    </div>
+                  )}
 
                   <DragOverlay dropAnimation={null} adjustScale={false} modifiers={[snapOverlayToCursor]}>
                     {activeDragItem && (
@@ -1083,27 +1125,29 @@ function AppShell({
                   </DragOverlay>
                 </div>
                 {editingItem && (
-                  <EditorPanel
-                    item={editingItem.item}
-                    itemType={editingItem.type}
-                    onClose={() => setEditingItem(null)}
-                    onCopyOnly={(text) => {
-                      copyPlainText(text)
-                        .then(() => {
-                          triggerCopyToFlask(null, editingItem.type);
-                          fire(t("toast.copied"));
-                        })
-                        .catch(() => fire(t("toast.copy.failed")));
-                    }}
-                    onSave={(id, text, type, copyAfter) => {
-                      updateTextClip(id, text, type, copyAfter)
-                        .then(() => fire(t("toast.save.success")))
-                        .catch((error) => {
-                          console.error("[update_clip] failed:", error);
-                          fire(t("toast.save.failed"));
-                        });
-                    }}
-                  />
+                  <Suspense fallback={null}>
+                    <EditorPanel
+                      item={editingItem.item}
+                      itemType={editingItem.type}
+                      onClose={() => setEditingItem(null)}
+                      onCopyOnly={(text) => {
+                        copyPlainText(text)
+                          .then(() => {
+                            triggerCopyToFlask(null, editingItem.type);
+                            fire(t("toast.copied"));
+                          })
+                          .catch(() => fire(t("toast.copy.failed")));
+                      }}
+                      onSave={(id, text, type, copyAfter) => {
+                        updateTextClip(id, text, type, copyAfter)
+                          .then(() => fire(t("toast.save.success")))
+                          .catch((error) => {
+                            console.error("[update_clip] failed:", error);
+                            fire(t("toast.save.failed"));
+                          });
+                      }}
+                    />
+                  </Suspense>
                 )}
               </DndContext>
             </div>
@@ -1133,23 +1177,29 @@ function AppShell({
             handlers={getHandlers(ctx.item, ctx.itemType, { x: ctx.x, y: ctx.y })}
           />
         )}
-        {sysOpen && <SysDrawer onClose={() => setSysOpen(false)} />}
+        {sysOpen && (
+          <Suspense fallback={null}>
+            <SysDrawer onClose={() => setSysOpen(false)} />
+          </Suspense>
+        )}
         {settOpen && (
-          <Settings
-            onClose={() => setSettOpen(false)}
-            themeName={themeName}
-            onThemeChange={handleThemeChange}
-            ambientEffects={ambientEffects}
-            onAmbientEffectsChange={handleAmbientEffectsChange}
-            clipboardSettings={clipboardSettings}
-            onClipboardSettingsChange={handleSettingsChange}
-            shortcutToggle={shortcutToggle}
-            shortcutCapture={shortcutCapture}
-            shortcutOcr={shortcutOcr}
-            instantPaste={instantPaste}
-            onShortcutsChange={handleShortcutsChange}
-            fire={fire}
-          />
+          <Suspense fallback={null}>
+            <Settings
+              onClose={() => setSettOpen(false)}
+              themeName={themeName}
+              onThemeChange={handleThemeChange}
+              ambientEffects={ambientEffects}
+              onAmbientEffectsChange={handleAmbientEffectsChange}
+              clipboardSettings={clipboardSettings}
+              onClipboardSettingsChange={handleSettingsChange}
+              shortcutToggle={shortcutToggle}
+              shortcutCapture={shortcutCapture}
+              shortcutOcr={shortcutOcr}
+              instantPaste={instantPaste}
+              onShortcutsChange={handleShortcutsChange}
+              fire={fire}
+            />
+          </Suspense>
         )}
         <CreateCollectionModal
           open={createCollectionOpen && activeSilo !== null}
@@ -1175,12 +1225,6 @@ function AppShell({
             }}
           />
         )}
-        <style>{`
-          @keyframes dragOverlayFadeIn {
-            from { opacity: 0; transform: scale(0.92); }
-            to { opacity: 1; transform: scale(1); }
-          }
-        `}</style>
         {(isDraggingExternal || importingImage) && (
           <div
             style={{

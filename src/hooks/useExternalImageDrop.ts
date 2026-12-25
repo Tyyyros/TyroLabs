@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { ImageClip } from "../types";
 import type { CopyOrigin } from "../lib/flask-fx";
 
-const IMAGE_EXT_RE = /\.(png|jpe?g|jfif|gif|webp|bmp|tiff?|ico|avif)$/i;
+const IMAGE_EXT_RE = /\.(png|jpe?g|jfif|gif|webp|bmp|tiff?)$/i;
+const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
+const MAX_BASE64_CHARS = Math.ceil((MAX_IMAGE_BYTES * 4) / 3) + 256;
+const MAX_HTTP_CANDIDATES = 5;
 
 let internalDragOutActive = false;
 let internalDragOutEndedAt = 0;
@@ -28,6 +30,16 @@ function isImagePath(p: string): boolean {
   return IMAGE_EXT_RE.test(p.trim());
 }
 
+function isLocalOrPrivateHost(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  if (h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h === "::1" || h === "[::1]") {
+    return true;
+  }
+  if (/^(127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(h)) return true;
+  if (/^172\.(1[6-9]|2\d|3[01])\./.test(h)) return true;
+  return false;
+}
+
 function unescapeHtmlEntities(str: string): string {
   return str
     .replace(/&amp;/gi, "&")
@@ -38,15 +50,19 @@ function unescapeHtmlEntities(str: string): string {
 }
 
 function decodeDataUrl(dataUrl: string): Uint8Array | null {
+  if (dataUrl.length > MAX_BASE64_CHARS) return null;
   const match = dataUrl.match(/^data:image\/[a-zA-Z0-9.+-]+(?:;[a-zA-Z0-9=_-]+)*;base64,(.+)$/s);
   if (!match) return null;
   try {
-    const bin = atob(match[1].replace(/\s+/g, ""));
+    const cleaned = match[1].replace(/\s+/g, "");
+    if (cleaned.length > MAX_BASE64_CHARS) return null;
+    const bin = atob(cleaned);
+    if (bin.length === 0 || bin.length > MAX_IMAGE_BYTES) return null;
     const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) {
       bytes[i] = bin.charCodeAt(i);
     }
-    return bytes.length > 0 ? bytes : null;
+    return bytes;
   } catch {
     return null;
   }
@@ -54,7 +70,7 @@ function decodeDataUrl(dataUrl: string): Uint8Array | null {
 
 /**
  * Extrait toutes les sources d'image candidates d'un drop navigateur
- * (notamment Google Images : `imgres?imgurl=...`, `<img src="...">`, `data:image/...`, URL directe).
+ * (Google Images `imgres?imgurl=...`, `<img src="...">`, `data:image/...`, URL directe).
  */
 function extractWebImageSources(dt: DataTransfer): {
   httpUrls: string[];
@@ -69,27 +85,26 @@ function extractWebImageSources(dt: DataTransfer): {
     const cleaned = unescapeHtmlEntities(raw.trim());
     if (!cleaned) return;
     if (cleaned.startsWith("data:image/")) {
-      dataSet.add(cleaned);
+      if (cleaned.length <= MAX_BASE64_CHARS) dataSet.add(cleaned);
       return;
     }
     if (!cleaned.startsWith("http://") && !cleaned.startsWith("https://")) return;
 
-    // Cas Google Images : https://www.google.com/imgres?imgurl=https%3A%2F%2F...
     try {
       const parsed = new URL(cleaned);
       const imgurl = parsed.searchParams.get("imgurl");
       if (imgurl && (imgurl.startsWith("http://") || imgurl.startsWith("https://"))) {
-        // Prioritaire : image source haute résolution.
-        const existing = Array.from(httpSet);
-        httpSet.clear();
-        httpSet.add(imgurl);
-        for (const u of existing) httpSet.add(u);
+        const inner = new URL(imgurl);
+        if (!isLocalOrPrivateHost(inner.hostname)) {
+          const existing = Array.from(httpSet);
+          httpSet.clear();
+          httpSet.add(inner.href);
+          for (const u of existing) httpSet.add(u);
+        }
         return;
       }
-      // Ne pas tenter de télécharger la page HTML /imgres elle-même.
-      if (parsed.pathname.includes("/imgres")) return;
+      if (parsed.pathname.includes("/imgres") || isLocalOrPrivateHost(parsed.hostname)) return;
     } catch {
-      // URL malformée ignorée
       return;
     }
 
@@ -112,13 +127,11 @@ function extractWebImageSources(dt: DataTransfer): {
 
   const html = dt.getData("text/html") || "";
   if (html) {
-    // Extraire un éventuel attribut alt comme nom lisible de l'image.
     const altMatch = html.match(/<img[^>]*\balt\s*=\s*["']([^"']{2,60})["']/i);
     if (altMatch?.[1]) {
       altName = unescapeHtmlEntities(altMatch[1]).trim();
     }
 
-    // Extraire les <a href="...imgres?imgurl=..."> éventuels.
     const hrefRegex = /\bhref\s*=\s*["']([^"']+)["']/gi;
     let hrefMatch: RegExpExecArray | null;
     while ((hrefMatch = hrefRegex.exec(html)) !== null) {
@@ -127,7 +140,6 @@ function extractWebImageSources(dt: DataTransfer): {
       }
     }
 
-    // Extraire les <img src="..."> et data-src="...".
     const imgSrcRegex = /<img[^>]*\b(?:src|data-src)\s*=\s*["']([^"']+)["']/gi;
     let m: RegExpExecArray | null;
     while ((m = imgSrcRegex.exec(html)) !== null) {
@@ -138,14 +150,18 @@ function extractWebImageSources(dt: DataTransfer): {
   const plain = dt.getData("text/plain") || "";
   if (plain) {
     const trimmed = plain.trim();
-    if (trimmed.startsWith("http://") || trimmed.startsWith("https://") || trimmed.startsWith("data:image/")) {
+    if (
+      trimmed.startsWith("http://") ||
+      trimmed.startsWith("https://") ||
+      trimmed.startsWith("data:image/")
+    ) {
       pushCandidateUrl(trimmed);
     }
   }
 
   return {
-    httpUrls: Array.from(httpSet),
-    dataUrls: Array.from(dataSet),
+    httpUrls: Array.from(httpSet).slice(0, MAX_HTTP_CANDIDATES),
+    dataUrls: Array.from(dataSet).slice(0, 3),
     altName,
   };
 }
@@ -177,7 +193,6 @@ export function useExternalImageDrop({
   const collectionRef = useRef(targetCollectionId);
   const onImportedRef = useRef(onImported);
   const onErrorRef = useRef(onError);
-  const lastNativeDropRef = useRef(0);
   const dragDepthRef = useRef(0);
 
   useEffect(() => {
@@ -190,61 +205,8 @@ export function useExternalImageDrop({
     onErrorRef.current = onError;
   }, [onError]);
 
-  // 1) Drop natif Tauri (fichiers glissés depuis l'Explorateur Windows)
-  useEffect(() => {
-    let unlisten: (() => void) | undefined;
-    const win = getCurrentWindow();
-
-    win
-      .onDragDropEvent(async (event) => {
-        if (isSuppressingExternalDrop()) return;
-        const payload = event.payload;
-        if (payload.type === "enter" || payload.type === "over") {
-          const paths = "paths" in payload ? payload.paths : [];
-          if (paths.length === 0 || paths.some(isImagePath)) {
-            setIsDraggingExternal(true);
-          }
-          return;
-        }
-        if (payload.type === "leave") {
-          setIsDraggingExternal(false);
-          return;
-        }
-        if (payload.type === "drop") {
-          setIsDraggingExternal(false);
-          const imagePaths = payload.paths.filter(isImagePath);
-          if (imagePaths.length === 0) return;
-
-          lastNativeDropRef.current = Date.now();
-          setImporting(true);
-          try {
-            const clips = await invoke<ImageClip[]>("import_image_from_paths", {
-              paths: imagePaths,
-              collectionId: collectionRef.current,
-            });
-            const origin = payload.position
-              ? { x: payload.position.x, y: payload.position.y }
-              : null;
-            onImportedRef.current(clips.length, origin);
-          } catch (err) {
-            console.error("[import_image_from_paths] failed:", err);
-            onErrorRef.current();
-          } finally {
-            setImporting(false);
-          }
-        }
-      })
-      .then((fn) => {
-        unlisten = fn;
-      })
-      .catch((e) => console.error("[onDragDropEvent] subscribe failed:", e));
-
-    return () => {
-      unlisten?.();
-    };
-  }, []);
-
-  // 2) Drop HTML5 (images glissées depuis Chrome / Edge / Google Images / autres web apps)
+  // Drop HTML5 unifié (fichiers Explorateur + images glissées depuis Chrome/Edge/Google Images).
+  // `dragDropEnabled: false` dans tauri.conf.json laisse WebView2 gérer les deux cas.
   useEffect(() => {
     const insideNoteEditor = (target: EventTarget | null) =>
       target instanceof Element && Boolean(target.closest(".tyrolabs-rte-content"));
@@ -279,15 +241,15 @@ export function useExternalImageDrop({
       if (isSuppressingExternalDrop() || insideNoteEditor(e.target)) return;
       if (!e.dataTransfer) return;
 
-      // Évite le double traitement si Tauri onDragDropEvent vient déjà de gérer des fichiers locaux.
-      if (Date.now() - lastNativeDropRef.current < 350) return;
-
       const dt = e.dataTransfer;
       const origin: CopyOrigin = { x: e.clientX, y: e.clientY };
 
       // Cas A : Fichiers image directement dans dataTransfer.files
       const imageFiles = Array.from(dt.files || []).filter(
-        (f) => f.type.startsWith("image/") || isImagePath(f.name),
+        (f) =>
+          f.size > 0 &&
+          f.size <= MAX_IMAGE_BYTES &&
+          (f.type.startsWith("image/") || isImagePath(f.name)),
       );
       if (imageFiles.length > 0) {
         e.preventDefault();
@@ -321,7 +283,6 @@ export function useExternalImageDrop({
       e.preventDefault();
       setImporting(true);
       try {
-        // 1. Tenter d'abord les URLs HTTP/HTTPS (ex. image haute-res imgurl, puis src fallback)
         if (httpUrls.length > 0) {
           try {
             await invoke<ImageClip>("import_image_from_url", {
@@ -336,7 +297,6 @@ export function useExternalImageDrop({
           }
         }
 
-        // 2. Fallback sur data:image/...;base64,... (très fréquent sur les vignettes Google Images)
         for (const dataUrl of dataUrls) {
           const bytes = decodeDataUrl(dataUrl);
           if (!bytes) continue;

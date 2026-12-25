@@ -15,6 +15,42 @@ interface ToolbarPosition {
   left: number;
 }
 
+function ToolbarBtn({
+  icon,
+  title,
+  active,
+  accent,
+  onClick,
+}: {
+  icon: React.ReactNode;
+  title: string;
+  active?: boolean;
+  accent: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      onMouseDown={(e) => {
+        e.preventDefault();
+        onClick();
+      }}
+      title={title}
+      style={{
+        background: active ? accent : "transparent",
+        color: active ? "#fff" : C.t1,
+        border: "none",
+        padding: "4px 6px",
+        borderRadius: 5,
+        cursor: "pointer",
+        display: "flex",
+        alignItems: "center",
+      }}
+    >
+      {icon}
+    </button>
+  );
+}
+
 /** Bubble-style floating toolbar that appears above the current selection. */
 export function FloatingToolbar({ editor }: Props) {
   const theme = useTheme();
@@ -30,17 +66,21 @@ export function FloatingToolbar({ editor }: Props) {
       const { state, view } = editor;
       const { from, to, empty } = state.selection;
       if (empty || !view.hasFocus()) {
-        setPos(null);
+        setPos((prev) => (prev === null ? prev : null));
         return;
       }
       try {
         const start = view.coordsAtPos(from);
         const end = view.coordsAtPos(to);
         const rawTop = Math.min(start.top, end.top) - 42;
-        const clampedTop = rawTop < 56 ? Math.max(start.bottom, end.bottom) + 8 : rawTop;
+        const clampedTop = Math.round(rawTop < 56 ? Math.max(start.bottom, end.bottom) + 8 : rawTop);
         const rawLeft = (start.left + end.left) / 2;
-        const clampedLeft = Math.max(116, Math.min(window.innerWidth - 116, rawLeft));
-        setPos({ top: clampedTop, left: clampedLeft });
+        const clampedLeft = Math.round(Math.max(116, Math.min(window.innerWidth - 116, rawLeft)));
+        setPos((prev) =>
+          prev && prev.top === clampedTop && prev.left === clampedLeft
+            ? prev
+            : { top: clampedTop, left: clampedLeft },
+        );
       } catch {
         setPos(null);
       }
@@ -61,38 +101,6 @@ export function FloatingToolbar({ editor }: Props) {
   const isActive = (name: string, attrs?: Record<string, unknown>) =>
     attrs ? editor.isActive(name, attrs) : editor.isActive(name);
 
-  const Btn = ({
-    icon,
-    title,
-    active,
-    onClick,
-  }: {
-    icon: React.ReactNode;
-    title: string;
-    active?: boolean;
-    onClick: () => void;
-  }) => (
-    <button
-      onMouseDown={(e) => {
-        e.preventDefault();
-        onClick();
-      }}
-      title={title}
-      style={{
-        background: active ? theme.accent : "transparent",
-        color: active ? "#fff" : C.t1,
-        border: "none",
-        padding: "4px 6px",
-        borderRadius: 5,
-        cursor: "pointer",
-        display: "flex",
-        alignItems: "center",
-      }}
-    >
-      {icon}
-    </button>
-  );
-
   return (
     <div
       style={{
@@ -111,41 +119,47 @@ export function FloatingToolbar({ editor }: Props) {
         zIndex: 200,
       }}
     >
-      <Btn
+      <ToolbarBtn
         icon={<Ic.Bold width={13} height={13} />}
         title={t("notes.toolbar.bold")}
         active={isActive("bold")}
+        accent={theme.accent}
         onClick={() => editor.chain().focus().toggleBold().run()}
       />
-      <Btn
+      <ToolbarBtn
         icon={<Ic.Italic width={13} height={13} />}
         title={t("notes.toolbar.italic")}
         active={isActive("italic")}
+        accent={theme.accent}
         onClick={() => editor.chain().focus().toggleItalic().run()}
       />
-      <Btn
+      <ToolbarBtn
         icon={<Ic.Code width={13} height={13} />}
         title={t("notes.toolbar.code")}
         active={isActive("code")}
+        accent={theme.accent}
         onClick={() => editor.chain().focus().toggleCode().run()}
       />
       <div style={{ width: 1, background: C.borderDim, margin: "2px 2px" }} />
-      <Btn
+      <ToolbarBtn
         icon={<Ic.H1 width={13} height={13} />}
         title={t("notes.toolbar.h1")}
         active={isActive("heading", { level: 1 })}
+        accent={theme.accent}
         onClick={() => editor.chain().focus().toggleHeading({ level: 1 }).run()}
       />
-      <Btn
+      <ToolbarBtn
         icon={<Ic.H2 width={13} height={13} />}
         title={t("notes.toolbar.h2")}
         active={isActive("heading", { level: 2 })}
+        accent={theme.accent}
         onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}
       />
-      <Btn
+      <ToolbarBtn
         icon={<Ic.Quote width={13} height={13} />}
         title={t("notes.toolbar.quote")}
         active={isActive("blockquote")}
+        accent={theme.accent}
         onClick={() => editor.chain().focus().toggleBlockquote().run()}
       />
     </div>

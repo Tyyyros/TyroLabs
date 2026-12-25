@@ -1,6 +1,7 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 
 const VALID_HASH_RE = /^[A-Za-z0-9_-]+$/;
+const MAX_CACHE_ENTRIES = 1000;
 const imageAssetCache = new Map<string, Promise<string>>();
 let imagesDirPromise: Promise<string> | null = null;
 
@@ -20,6 +21,11 @@ export function resolveImageAsset(hash: string): Promise<string> {
 
   if (!VALID_HASH_RE.test(hash)) {
     return Promise.reject(new Error("invalid image hash"));
+  }
+
+  if (imageAssetCache.size >= MAX_CACHE_ENTRIES) {
+    const oldest = imageAssetCache.keys().next().value;
+    if (oldest !== undefined) imageAssetCache.delete(oldest);
   }
 
   const request = getImagesDir()

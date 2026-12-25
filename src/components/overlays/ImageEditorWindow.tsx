@@ -305,40 +305,47 @@ function ImageEditorWorkspace() {
 
   // Hydrate le clipId initial depuis l'état Rust + écoute les changements live
   useEffect(() => {
+    let cancelled = false;
     invoke<number>("get_editor_clip_id")
       .then((id) => {
-        if (id > 0) setClipId(id);
+        if (!cancelled && id > 0) setClipId(id);
       })
       .catch((err) => console.error("[get_editor_clip_id] failed:", err));
 
     let unlisten: (() => void) | undefined;
     listen<number>("editor://load-clip", (e) => {
-      if (typeof e.payload === "number" && e.payload > 0) {
+      if (!cancelled && typeof e.payload === "number" && e.payload > 0) {
         setClipId(e.payload);
       }
     }).then((fn) => {
-      unlisten = fn;
+      if (cancelled) fn();
+      else unlisten = fn;
     });
     return () => {
+      cancelled = true;
       unlisten?.();
     };
   }, []);
 
-  // Charge les métadonnées + l'image de base du clip sélectionné
+  // Charge les métadonnées + l'image de base du clip sélectionné (IPC O(1) via `get_clip`)
   useEffect(() => {
     if (!clipId) return;
     let alive = true;
+    // Libère les Blob URLs & cache de calques du clip précédent pour éviter toute fuite mémoire.
+    for (const u of objectUrlsRef.current) URL.revokeObjectURL(u);
+    objectUrlsRef.current = [];
+    layerImgCacheRef.current.clear();
+
     setLoadError(false);
     setBaseImg(null);
     setSelectedLayerId(null);
     setCropDraft(null);
     setTextDraft(null);
 
-    invoke<AnyClip[]>("get_history")
-      .then(async (list) => {
+    invoke<AnyClip>("get_clip", { id: clipId })
+      .then(async (found) => {
         if (!alive) return;
-        const found = list.find((c) => c.id === clipId && isImageClip(c)) as ImageClip | undefined;
-        if (!found) {
+        if (!found || !isImageClip(found)) {
           setLoadError(true);
           return;
         }
@@ -387,8 +394,13 @@ function ImageEditorWorkspace() {
 
   const pushSnapshot = useCallback(
     (next: EditorSnapshot) => {
-      setHistory((prev) => [...prev.slice(0, histIdx + 1), next]);
-      setHistIdx((i) => i + 1);
+      const MAX_UNDO = 50;
+      setHistory((prev) => {
+        const sliced = prev.slice(0, histIdx + 1);
+        sliced.push(next);
+        return sliced.length > MAX_UNDO ? sliced.slice(sliced.length - MAX_UNDO) : sliced;
+      });
+      setHistIdx((i) => Math.min(MAX_UNDO - 1, i + 1));
     },
     [histIdx],
   );
@@ -504,14 +516,17 @@ function ImageEditorWorkspace() {
     [baseImg, canvasBg, cropDraft, draftAnn, liveLayerOverride, selectedLayerId, theme.accent, tool, zoom],
   );
 
-  // Rendu canvas principal
+  // Rendu canvas principal : ne réalloue le backing store GPU QUE si les dimensions changent.
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || !baseImg || !current) return;
-    canvas.width = Math.max(1, Math.round(current.canvas.w));
-    canvas.height = Math.max(1, Math.round(current.canvas.h));
+    const nextW = Math.max(1, Math.round(current.canvas.w));
+    const nextH = Math.max(1, Math.round(current.canvas.h));
+    if (canvas.width !== nextW) canvas.width = nextW;
+    if (canvas.height !== nextH) canvas.height = nextH;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
+    ctx.clearRect(0, 0, nextW, nextH);
     renderScene(ctx, current, true);
   }, [baseImg, current, renderScene]);
 
@@ -756,9 +771,7 @@ function ImageEditorWorkspace() {
 
   const handleOpenPaint = useCallback(() => {
     if (!clip) return;
-    invoke<string>("get_image_path", { hash: clip.hash })
-      .then((filePath) => invoke("open_in_paint", { path: filePath }))
-      .catch(console.error);
+    invoke("open_in_paint", { hash: clip.hash }).catch(console.error);
   }, [clip]);
 
   const applyCrop = useCallback(() => {

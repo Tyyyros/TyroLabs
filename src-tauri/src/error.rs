@@ -4,7 +4,6 @@ use std::fmt;
 /// Erreur unifiée renvoyée par toutes les commandes Tauri.
 /// Sérialisée en simple string côté frontend.
 #[derive(Debug)]
-#[allow(dead_code)] // certaines variantes seront consommées par des outils à venir
 pub enum ToolError {
     Message(String),
     Io(std::io::Error),

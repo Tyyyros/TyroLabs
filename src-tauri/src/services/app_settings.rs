@@ -1,21 +1,26 @@
 //! Préférences d'application transverses (langue, thème, ambiance, fenêtre, etc.).
 //!
-//! Persistées dans le store partagé sous la clé `app.settings`. Lues au boot
-//! par le frontend et le backend pour hydrater la langue, le thème, les effets
-//! d'ambiance, l'ordre de la sidebar et la géométrie de fenêtre.
-//!
-//! Le setter accepte un *patch partiel* : seuls les champs fournis sont
-//! écrasés, les autres conservent leur valeur actuelle.
+//! Persistées dans leur propre store (`app_settings.json`) sous la clé
+//! `app.settings` afin que le redimensionnement ou la perte de focus de fenêtre
+//! ne réécrive jamais l'historique du presse-papiers.
+
+use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 use tauri_plugin_store::StoreExt;
 
 use crate::error::{ToolError, ToolResult};
-use crate::services::store::STORE_FILE;
+use crate::services::store::{migrate_key_between_stores, APP_SETTINGS_STORE_FILE};
 use crate::services::tray;
 
 const KEY: &str = "app.settings";
+
+static LAST_SAVED_BOUNDS: OnceLock<Mutex<Option<WindowBounds>>> = OnceLock::new();
+
+fn bounds_cache() -> &'static Mutex<Option<WindowBounds>> {
+    LAST_SAVED_BOUNDS.get_or_init(|| Mutex::new(None))
+}
 
 fn default_true() -> bool {
     true
@@ -33,7 +38,7 @@ fn default_shortcut_ocr() -> String {
     "Alt+Shift+C".into()
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct WindowBounds {
     pub x: i32,
     pub y: i32,
@@ -107,8 +112,6 @@ pub struct AppSettingsPatch {
     #[serde(default)]
     pub autostart_enabled: Option<bool>,
     #[serde(default)]
-    pub window_bounds: Option<WindowBounds>,
-    #[serde(default)]
     pub shortcut_toggle: Option<String>,
     #[serde(default)]
     pub shortcut_capture: Option<String>,
@@ -119,34 +122,64 @@ pub struct AppSettingsPatch {
 }
 
 pub fn load_app_settings(app: &AppHandle) -> AppSettings {
-    let Ok(store) = app.store(STORE_FILE) else {
+    migrate_key_between_stores(app, KEY, APP_SETTINGS_STORE_FILE);
+    let Ok(store) = app.store(APP_SETTINGS_STORE_FILE) else {
         return AppSettings::default();
     };
-    store
+    let settings: AppSettings = store
         .get(KEY)
         .and_then(|v| serde_json::from_value(v).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+
+    let mut cache = bounds_cache().lock().unwrap_or_else(|e| e.into_inner());
+    *cache = settings.window_bounds.clone();
+    settings
 }
 
+/// Persiste la géométrie fenêtre uniquement si elle a réellement changé,
+/// sur un thread bloquant dédié (zéro latence sur le thread UI au blur).
 pub fn save_window_bounds(app: &AppHandle, bounds: WindowBounds) {
-    let mut current = load_app_settings(app);
-    current.window_bounds = Some(bounds);
-    if let Ok(store) = app.store(STORE_FILE) {
-        if let Ok(val) = serde_json::to_value(&current) {
-            store.set(KEY, val);
-            let _ = store.save();
+    {
+        let mut cache = bounds_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if cache.as_ref() == Some(&bounds) {
+            return;
         }
+        *cache = Some(bounds.clone());
     }
+
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut current = load_app_settings(&app_handle);
+        if current.window_bounds.as_ref() == Some(&bounds) {
+            return;
+        }
+        current.window_bounds = Some(bounds);
+        if let Ok(store) = app_handle.store(APP_SETTINGS_STORE_FILE) {
+            if let Ok(val) = serde_json::to_value(&current) {
+                store.set(KEY, val);
+                let _ = store.save();
+            }
+        }
+    });
 }
 
 fn load(app: &AppHandle) -> ToolResult<AppSettings> {
+    migrate_key_between_stores(app, KEY, APP_SETTINGS_STORE_FILE);
     let store = app
-        .store(STORE_FILE)
+        .store(APP_SETTINGS_STORE_FILE)
         .map_err(|e| ToolError::Message(format!("store: {e}")))?;
     Ok(store
         .get(KEY)
         .and_then(|v| serde_json::from_value(v).ok())
         .unwrap_or_default())
+}
+
+fn validate_shortcut(value: &str) -> ToolResult<String> {
+    let trimmed = value.trim();
+    if trimmed.len() > 64 || trimmed.chars().any(|c| c.is_control()) {
+        return Err(ToolError::InvalidInput("raccourci invalide".into()));
+    }
+    Ok(trimmed.to_string())
 }
 
 #[tauri::command]
@@ -155,19 +188,50 @@ pub fn get_app_settings(app: AppHandle) -> ToolResult<AppSettings> {
 }
 
 #[tauri::command]
-pub fn set_app_settings(app: AppHandle, settings: AppSettingsPatch) -> ToolResult<()> {
+pub fn set_app_settings(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    settings: AppSettingsPatch,
+) -> ToolResult<()> {
+    if window.label() != "main" {
+        return Err(ToolError::InvalidInput("fenêtre non autorisée".into()));
+    }
+
     let mut current = load(&app)?;
     let mut lang_changed = false;
     if let Some(language) = settings.language {
+        if language != "fr" && language != "en" {
+            return Err(ToolError::InvalidInput("langue non supportée".into()));
+        }
         if current.language != language {
             lang_changed = true;
         }
         current.language = language;
     }
     if let Some(theme) = settings.theme {
-        current.theme = theme;
+        let trimmed = theme.trim();
+        if trimmed.is_empty()
+            || trimmed.len() > 32
+            || !trimmed
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return Err(ToolError::InvalidInput("thème invalide".into()));
+        }
+        current.theme = trimmed.to_string();
     }
     if let Some(sidebar_order) = settings.sidebar_order {
+        if sidebar_order.len() > 32
+            || sidebar_order.iter().any(|s| {
+                s.is_empty()
+                    || s.len() > 32
+                    || !s
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            })
+        {
+            return Err(ToolError::InvalidInput("ordre sidebar invalide".into()));
+        }
         current.sidebar_order = Some(sidebar_order);
     }
     if let Some(ambient_effects) = settings.ambient_effects {
@@ -179,24 +243,21 @@ pub fn set_app_settings(app: AppHandle, settings: AppSettingsPatch) -> ToolResul
     if let Some(autostart_enabled) = settings.autostart_enabled {
         current.autostart_enabled = autostart_enabled;
     }
-    if let Some(window_bounds) = settings.window_bounds {
-        current.window_bounds = Some(window_bounds);
-    }
     if let Some(shortcut_toggle) = settings.shortcut_toggle {
-        current.shortcut_toggle = shortcut_toggle;
+        current.shortcut_toggle = validate_shortcut(&shortcut_toggle)?;
     }
     if let Some(shortcut_capture) = settings.shortcut_capture {
-        current.shortcut_capture = shortcut_capture;
+        current.shortcut_capture = validate_shortcut(&shortcut_capture)?;
     }
     if let Some(shortcut_ocr) = settings.shortcut_ocr {
-        current.shortcut_ocr = shortcut_ocr;
+        current.shortcut_ocr = validate_shortcut(&shortcut_ocr)?;
     }
     if let Some(instant_paste) = settings.instant_paste {
         current.instant_paste = instant_paste;
     }
 
     let store = app
-        .store(STORE_FILE)
+        .store(APP_SETTINGS_STORE_FILE)
         .map_err(|e| ToolError::Message(format!("store: {e}")))?;
     store.set(KEY, serde_json::to_value(&current)?);
     store

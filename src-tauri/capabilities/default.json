@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capacités par défaut de la fenêtre principale",
-  "windows": ["main", "capture", "image-editor"],
+  "description": "Capacités minimales de la fenêtre principale",
+  "windows": ["main"],
   "permissions": [
     "core:default",
     "core:window:allow-minimize",
@@ -10,18 +10,12 @@
     "core:window:allow-close",
     "core:window:allow-start-dragging",
     "core:window:allow-set-always-on-top",
-    "store:allow-get",
-    "store:allow-set",
-    "store:allow-load",
-    "store:allow-save",
     "core:window:allow-show",
     "core:window:allow-hide",
     "core:window:allow-set-focus",
     "core:event:default",
     "global-shortcut:allow-register",
     "global-shortcut:allow-unregister",
-    "global-shortcut:allow-is-registered",
-    "dialog:allow-save",
-    "dialog:allow-open"
+    "global-shortcut:allow-is-registered"
   ]
 }

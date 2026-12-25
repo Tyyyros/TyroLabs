@@ -14,27 +14,16 @@ import { hexToRgba } from "./colors";
 export type CopyOrigin = { x: number; y: number };
 export type CopyKind = "text" | "image" | "link" | "password" | "translation";
 
-export type FlaskCounts = Record<CopyKind, number>;
-
-const EMPTY_COUNTS: FlaskCounts = {
-  text: 0,
-  image: 0,
-  link: 0,
-  password: 0,
-  translation: 0,
-};
-
-/** Couleur d'alchimie associée à chaque type d'élément copié. */
-export function getAlchemyColor(kind: CopyKind, accent: string): string {
+function getParticleColor(kind: CopyKind, accent: string): string {
   switch (kind) {
     case "image":
-      return "#A855F7"; // violet
+      return "#A855F7";
     case "link":
-      return "#10B981"; // émeraude
+      return "#10B981";
     case "password":
-      return "#F59E0B"; // ambre
+      return "#F59E0B";
     case "translation":
-      return "#6366F1"; // indigo
+      return "#6366F1";
     case "text":
     default:
       return accent;
@@ -42,48 +31,24 @@ export function getAlchemyColor(kind: CopyKind, accent: string): string {
 }
 
 interface FlaskStateValue {
-  /** Niveau de remplissage actuel [0..1]. */
-  fillLevel: number;
-  /** Incrémenté à chaque impact d'un élément copié dans la fiole (déclenche bulles + onde). */
+  /** Incrémenté à chaque impact d'une particule sur le logo 3D (déclenche le pulse). */
   mixPulse: number;
-  /** Dernier type d'élément mélangé. */
-  lastKind: CopyKind;
-  /** Avant-dernier type mélangé (pour un dégradé alchimique progressif). */
-  prevKind: CopyKind;
-  /** Compteurs de la potion courante depuis la dernière distillation. */
-  counts: FlaskCounts;
-  totalCopies: number;
 }
 
 interface FlaskActionsValue {
-  /** Vide / distille la fiole et remet la potion courante à zéro. */
-  pourFlask: () => void;
-  /** Lance une particule colorée depuis l'élément copié jusqu'à la fiole, puis la remplit à l'impact. */
+  /** Lance une particule colorée depuis l'élément copié jusqu'au logo 3D. */
   triggerCopyToFlask: (origin?: CopyOrigin | null, kind?: CopyKind) => void;
 }
 
-const INITIAL_FILL = 0.22;
-const FILL_STEP = 0.14;
 const FLIGHT_MS = 520;
 
-const FlaskStateCtx = createContext<FlaskStateValue>({
-  fillLevel: INITIAL_FILL,
-  mixPulse: 0,
-  lastKind: "text",
-  prevKind: "text",
-  counts: EMPTY_COUNTS,
-  totalCopies: 0,
-});
+const FlaskStateCtx = createContext<FlaskStateValue>({ mixPulse: 0 });
+const FlaskActionsCtx = createContext<FlaskActionsValue>({ triggerCopyToFlask: () => {} });
 
-const FlaskActionsCtx = createContext<FlaskActionsValue>({
-  pourFlask: () => {},
-  triggerCopyToFlask: () => {},
-});
-
-/** Actions stables (ne déclenchent aucun re-render lorsque la fiole change de niveau). */
+/** Actions stables (ne déclenchent aucun re-render lorsque `mixPulse` change). */
 export const useFlaskActions = () => useContext(FlaskActionsCtx);
 
-/** État visuel + actions (réservé au composant AnimatedLogo). */
+/** État visuel minimal consommé par `AnimatedLogo`. */
 export const useFlask = () => ({
   ...useContext(FlaskStateCtx),
   ...useContext(FlaskActionsCtx),
@@ -98,7 +63,6 @@ interface ActiveParticle {
   tx: number;
   ty: number;
   startTime: number;
-  kind: CopyKind;
 }
 
 function easeInOutCubic(t: number): number {
@@ -110,11 +74,11 @@ function quadBezier(p0: number, p1: number, p2: number, t: number): number {
   return inv * inv * p0 + 2 * inv * t * p1 + t * t * p2;
 }
 
-function getFlaskTarget(): CopyOrigin | null {
+function getLogoTarget(): CopyOrigin | null {
   const el = document.querySelector("[data-tyro-flask-target]");
   if (!el) return null;
   const r = el.getBoundingClientRect();
-  return { x: r.left + r.width / 2, y: r.top + r.height * 0.42 };
+  return { x: r.left + r.width / 2, y: r.top + r.height * 0.48 };
 }
 
 export function getElementCenter(el: Element | null | undefined): CopyOrigin | null {
@@ -125,12 +89,7 @@ export function getElementCenter(el: Element | null | undefined): CopyOrigin | n
 
 export function FlaskProvider({ children }: { children: ReactNode }) {
   const theme = useTheme();
-  const [fillLevel, setFillLevel] = useState(INITIAL_FILL);
   const [mixPulse, setMixPulse] = useState(0);
-  const [lastKind, setLastKind] = useState<CopyKind>("text");
-  const [prevKind, setPrevKind] = useState<CopyKind>("text");
-  const [counts, setCounts] = useState<FlaskCounts>(EMPTY_COUNTS);
-  const [totalCopies, setTotalCopies] = useState(0);
 
   const particlesRef = useRef<ActiveParticle[]>([]);
   const nextIdRef = useRef(1);
@@ -143,20 +102,7 @@ export function FlaskProvider({ children }: { children: ReactNode }) {
     accentRef.current = theme.accent;
   }, [theme.accent]);
 
-  const pourFlask = useCallback(() => {
-    setFillLevel(0);
-    setCounts(EMPTY_COUNTS);
-    setTotalCopies(0);
-  }, []);
-
-  const absorbIntoFlask = useCallback((kind: CopyKind) => {
-    setLastKind((current) => {
-      setPrevKind(current);
-      return kind;
-    });
-    setCounts((prev) => ({ ...prev, [kind]: prev[kind] + 1 }));
-    setTotalCopies((n) => n + 1);
-    setFillLevel((prev) => Math.min(1, Number((prev + FILL_STEP).toFixed(3))));
+  const pulseLogo = useCallback(() => {
     setMixPulse((n) => n + 1);
   }, []);
 
@@ -176,14 +122,13 @@ export function FlaskProvider({ children }: { children: ReactNode }) {
         const rawT = (now - p.startTime) / FLIGHT_MS;
         if (rawT >= 1) {
           removeParticleNode(p.id);
-          absorbIntoFlask(p.kind);
+          pulseLogo();
           continue;
         }
 
         const t = easeInOutCubic(Math.max(0, rawT));
         const x = quadBezier(p.sx, p.cx, p.tx, t);
         const y = quadBezier(p.sy, p.cy, p.ty, t);
-        // Légère montée puis plongée fine dans le goulot de la fiole
         const scale = rawT < 0.15 ? 0.6 + (rawT / 0.15) * 0.5 : 1.1 - rawT * 0.62;
         const opacity = rawT > 0.85 ? Math.max(0, (1 - rawT) / 0.15) : 0.95;
 
@@ -225,7 +170,7 @@ export function FlaskProvider({ children }: { children: ReactNode }) {
         rafRef.current = null;
       }
     },
-    [absorbIntoFlask, removeParticleNode],
+    [pulseLogo, removeParticleNode],
   );
 
   useEffect(() => {
@@ -239,10 +184,10 @@ export function FlaskProvider({ children }: { children: ReactNode }) {
   const triggerCopyToFlask = useCallback(
     (origin?: CopyOrigin | null, kind: CopyKind = "text") => {
       const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-      const target = getFlaskTarget();
+      const target = getLogoTarget();
 
       if (reducedMotion || !target || !layerRef.current) {
-        absorbIntoFlask(kind);
+        pulseLogo();
         return;
       }
 
@@ -251,7 +196,6 @@ export function FlaskProvider({ children }: { children: ReactNode }) {
         y: window.innerHeight * 0.45,
       };
 
-      // Point de contrôle en arc doux vers le haut-gauche / haut-droite pour un vol organique
       const dx = target.x - start.x;
       const dy = target.y - start.y;
       const arcLift = Math.min(110, Math.max(36, Math.hypot(dx, dy) * 0.22));
@@ -259,7 +203,7 @@ export function FlaskProvider({ children }: { children: ReactNode }) {
       const cy = Math.min(start.y, target.y) - arcLift * 0.35 + dy * 0.12;
 
       const id = nextIdRef.current++;
-      const color = getAlchemyColor(kind, accentRef.current);
+      const color = getParticleColor(kind, accentRef.current);
 
       const wrapper = document.createElement("div");
       wrapper.style.position = "fixed";
@@ -296,24 +240,17 @@ export function FlaskProvider({ children }: { children: ReactNode }) {
         tx: target.x,
         ty: target.y,
         startTime: performance.now(),
-        kind,
       });
 
       if (rafRef.current === null) {
         rafRef.current = requestAnimationFrame(tick);
       }
     },
-    [absorbIntoFlask, tick],
+    [pulseLogo, tick],
   );
 
-  const stateValue = useMemo(
-    () => ({ fillLevel, mixPulse, lastKind, prevKind, counts, totalCopies }),
-    [fillLevel, mixPulse, lastKind, prevKind, counts, totalCopies],
-  );
-  const actionsValue = useMemo(
-    () => ({ pourFlask, triggerCopyToFlask }),
-    [pourFlask, triggerCopyToFlask],
-  );
+  const stateValue = useMemo(() => ({ mixPulse }), [mixPulse]);
+  const actionsValue = useMemo(() => ({ triggerCopyToFlask }), [triggerCopyToFlask]);
 
   return (
     <FlaskActionsCtx.Provider value={actionsValue}>

@@ -1,4 +1,6 @@
+use chrono::Local;
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_CAPTURE_ENABLED: bool = true;
@@ -6,6 +8,30 @@ pub const DEFAULT_TRACK_SOURCE_APP: bool = true;
 pub const DEFAULT_MAX_HISTORY: usize = 500;
 pub const MIN_MAX_HISTORY: usize = 50;
 pub const MAX_MAX_HISTORY: usize = 50_000;
+
+static LAST_GENERATED_ID: AtomicU64 = AtomicU64::new(0);
+
+/// Génère un identifiant strictement monotone basé sur le timestamp ms,
+/// éliminant toute collision lors d'imports ou créations rapides en rafale.
+pub fn next_monotonic_id() -> u64 {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    let mut prev = LAST_GENERATED_ID.load(Ordering::Relaxed);
+    loop {
+        let next = if now > prev { now } else { prev.saturating_add(1) };
+        match LAST_GENERATED_ID.compare_exchange_weak(
+            prev,
+            next,
+            Ordering::SeqCst,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => return next,
+            Err(actual) => prev = actual,
+        }
+    }
+}
 
 fn default_capture_enabled() -> bool {
     DEFAULT_CAPTURE_ENABLED
@@ -59,15 +85,8 @@ pub struct Collection {
 
 impl Collection {
     pub fn new(name: String, icon: String, color: String) -> Self {
-        let id = format!(
-            "col_{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis()
-        );
         Self {
-            id,
+            id: format!("col_{}", next_monotonic_id()),
             name,
             icon,
             color,
@@ -155,21 +174,14 @@ impl<'de> Deserialize<'de> for Clip {
     }
 }
 
-use chrono::Local;
-
 // ── Notes ────────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum NoteFormat {
+    #[default]
     RichText,
     Markdown,
-}
-
-impl Default for NoteFormat {
-    fn default() -> Self {
-        NoteFormat::Markdown
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -202,19 +214,16 @@ pub struct Note {
 impl Note {
     pub fn new(title: String, format: NoteFormat, collection_id: Option<String>) -> Self {
         let (date, time) = now_date_time();
-        let now_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis();
+        let now_id = next_monotonic_id();
         Self {
-            id: format!("note_{now_ms}"),
+            id: format!("note_{now_id}"),
             title,
             format,
             body: String::new(),
             tags: Vec::new(),
             date,
             time,
-            updated_at: now_ms as u64,
+            updated_at: now_id,
             cover_hash: None,
             cover_ext: None,
             collection_id,
@@ -265,7 +274,7 @@ pub fn now_date_time() -> (String, String) {
 
 #[cfg(test)]
 mod tests {
-    use super::Clip;
+    use super::{next_monotonic_id, Clip};
 
     #[test]
     fn deserializes_legacy_fav_into_pinned_without_reserializing_fav() {
@@ -310,5 +319,13 @@ mod tests {
             Some("col_1")
         );
         assert!(serialized.get("group_id").is_none());
+    }
+
+    #[test]
+    fn monotonic_ids_never_collide() {
+        let a = next_monotonic_id();
+        let b = next_monotonic_id();
+        let c = next_monotonic_id();
+        assert!(a < b && b < c);
     }
 }

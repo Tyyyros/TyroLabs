@@ -1,11 +1,13 @@
 //! Helpers Windows pour combler les lacunes d'`arboard` :
 //!
 //! - **CF_HDROP** : liste de fichiers (Ctrl+C dans l'Explorateur).
-//! - **Formats custom `PNG` / `image/png`** : utilisés par les apps modernes
-//!   (browsers, Notion, Claude, Slack, Discord, web apps) qui mettent un
-//!   PNG-stream brut au lieu de — ou en plus de — CF_DIB. arboard ne lit
-//!   que CF_DIB/CF_DIBV5 ; on lit ces formats à la main et on retombe sur
-//!   le pipeline image standard via `image::load_from_memory`.
+//! - **Formats custom `PNG` / `image/png`** : utilisés par les apps modernes.
+//! - **Copie sensible** : écrit `CF_UNICODETEXT` accompagné des marqueurs
+//!   Windows `ExcludeClipboardContentFromMonitorProcessing`,
+//!   `CanIncludeInClipboardHistory = 0` et `CanUploadClipboardDataToCloud = 0`
+//!   pour empêcher Windows `Win+V` et la synchro cloud de capturer les mots de passe.
+//! - **Gardes RAII** (`ClipboardGuard`, `GlobalLockGuard`) garantissant que le
+//!   presse-papiers OS n'est jamais laissé verrouillé en cas d'erreur ou panic.
 
 #![cfg(windows)]
 
@@ -15,13 +17,14 @@ use std::path::PathBuf;
 use windows::core::{w, BOOL, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, GlobalFree, HANDLE, HGLOBAL, HWND, POINT};
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
-    IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardOwner,
+    GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard,
+    RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{
     GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
 };
-use windows::Win32::System::Ole::CF_HDROP;
+use windows::Win32::System::Ole::{CF_HDROP, CF_UNICODETEXT};
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
@@ -33,6 +36,40 @@ use windows::Win32::UI::WindowsAndMessaging::{
 const IMAGE_EXTS: &[&str] = &[
     "png", "jpg", "jpeg", "jfif", "gif", "webp", "bmp", "tif", "tiff",
 ];
+
+const MAX_CLIPBOARD_IMAGE_BYTES: usize = 25 * 1024 * 1024;
+const MAX_CLIPBOARD_FLAG_BYTES: usize = 64;
+const MAX_HDROP_FILES: u32 = 256;
+
+/// Garde RAII : appelle `CloseClipboard()` automatiquement au drop.
+struct ClipboardGuard;
+
+impl ClipboardGuard {
+    unsafe fn open() -> Result<Self, String> {
+        OpenClipboard(Some(HWND::default()))
+            .map(|_| Self)
+            .map_err(|e| format!("OpenClipboard: {e}"))
+    }
+}
+
+impl Drop for ClipboardGuard {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseClipboard();
+        }
+    }
+}
+
+/// Garde RAII : appelle `GlobalUnlock()` automatiquement au drop.
+struct GlobalLockGuard(HGLOBAL);
+
+impl Drop for GlobalLockGuard {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = GlobalUnlock(self.0);
+        }
+    }
+}
 
 /// Renvoie le compteur système Windows incrémenté à chaque modification réelle
 /// du presse-papiers. Appel O(1) sans verrouiller le presse-papiers.
@@ -50,53 +87,38 @@ fn has_image_ext(path: &std::path::Path) -> bool {
 }
 
 /// Renvoie les chemins de fichiers image actuellement dans le presse-papier
-/// (CF_HDROP). Vide si le format n'est pas présent ou si aucun fichier n'est
-/// une image. Sans IO disque — on ne fait que parser la liste.
+/// (CF_HDROP), plafonné à `MAX_HDROP_FILES`.
 pub fn get_clipboard_image_files() -> Vec<PathBuf> {
     let mut paths: Vec<PathBuf> = Vec::new();
 
     unsafe {
-        // Vérification rapide : le format CF_HDROP est-il présent ?
         if IsClipboardFormatAvailable(CF_HDROP.0 as u32).is_err() {
             return paths;
         }
-
-        // OpenClipboard avec HWND null = on prend ownership "libre".
-        // Si une autre app détient le presse-papier, ça échoue silencieusement.
-        if OpenClipboard(Some(HWND::default())).is_err() {
+        let Ok(_cb) = ClipboardGuard::open() else {
             return paths;
-        }
-
-        let handle = match GetClipboardData(CF_HDROP.0 as u32) {
-            Ok(h) => h,
-            Err(_) => {
-                let _ = CloseClipboard();
-                return paths;
-            }
+        };
+        let Ok(handle) = GetClipboardData(CF_HDROP.0 as u32) else {
+            return paths;
         };
 
         let hdrop = HDROP(handle.0);
-
-        // 0xFFFFFFFF demande le nombre total de fichiers.
-        let count = DragQueryFileW(hdrop, 0xFFFFFFFF, None);
+        let count = DragQueryFileW(hdrop, 0xFFFFFFFF, None).min(MAX_HDROP_FILES);
         for i in 0..count {
-            // Premier appel : longueur (sans le \0 final).
             let len = DragQueryFileW(hdrop, i, None);
-            if len == 0 {
+            if len == 0 || len > 4096 {
                 continue;
             }
-            // Buffer de longueur len+1 pour le \0.
             let mut buf = vec![0u16; (len as usize) + 1];
             let written = DragQueryFileW(hdrop, i, Some(&mut buf));
             if written == 0 {
                 continue;
             }
-            buf.truncate(written as usize);
+            let safe_len = (written as usize).min(buf.len());
+            buf.truncate(safe_len);
             let path_str = String::from_utf16_lossy(&buf);
             paths.push(PathBuf::from(path_str));
         }
-
-        let _ = CloseClipboard();
     }
 
     paths.into_iter().filter(|p| has_image_ext(p)).collect()
@@ -104,19 +126,7 @@ pub fn get_clipboard_image_files() -> Vec<PathBuf> {
 
 /// Tente de lire les bytes d'une image encodée sur le presse-papier via
 /// l'un des formats custom courants (PNG, JPEG, GIF, WebP, BMP, TIFF).
-/// Renvoie `None` si aucun n'est présent ou si la lecture échoue. Les
-/// bytes sont le contenu binaire prêt à passer à `image::load_from_memory`,
-/// qui détecte le format réel via les magic bytes — l'ordre des candidats
-/// privilégie juste les formats les plus courants en premier.
-///
-/// Pourquoi ce détour : les apps modernes (browsers, Notion, Claude,
-/// Slack, Discord, web apps via HTML5 Clipboard API) écrivent souvent
-/// l'image sous un format custom au lieu de — ou en plus de — CF_DIB.
-/// `arboard::get_image()` ne lit que CF_DIB/CF_DIBV5 et rate ces cas.
 pub fn get_clipboard_image_bytes() -> Option<Vec<u8>> {
-    // PNG et image/png en tête : c'est ce que la majorité des apps Web et
-    // Electron mettent. Les autres sont des fallbacks pour apps legacy ou
-    // apps qui copient directement le format source (JPEG photo, GIF…).
     let candidates: &[PCWSTR] = &[
         w!("PNG"),
         w!("image/png"),
@@ -134,11 +144,10 @@ pub fn get_clipboard_image_bytes() -> Option<Vec<u8>> {
         if id == 0 {
             continue;
         }
-        let available = unsafe { IsClipboardFormatAvailable(id) }.is_ok();
-        if !available {
+        if unsafe { IsClipboardFormatAvailable(id) }.is_err() {
             continue;
         }
-        if let Some(bytes) = unsafe { read_clipboard_format_bytes(id) } {
+        if let Some(bytes) = unsafe { read_clipboard_format_bytes(id, MAX_CLIPBOARD_IMAGE_BYTES) } {
             if !bytes.is_empty() {
                 return Some(bytes);
             }
@@ -148,44 +157,86 @@ pub fn get_clipboard_image_bytes() -> Option<Vec<u8>> {
     None
 }
 
-/// Lit le contenu brut d'un format clipboard arbitraire (par id). La
-/// fonction gère ouverture/fermeture du presse-papier et le verrouillage
-/// global. Doit rester `unsafe` car elle interagit avec des handles et
-/// pointeurs Windows.
-unsafe fn read_clipboard_format_bytes(format_id: u32) -> Option<Vec<u8>> {
-    if OpenClipboard(Some(HWND::default())).is_err() {
-        return None;
-    }
-
-    let handle = match GetClipboardData(format_id) {
-        Ok(h) => h,
-        Err(_) => {
-            let _ = CloseClipboard();
-            return None;
-        }
-    };
+/// Lit le contenu brut d'un format clipboard borné à `max_bytes`.
+unsafe fn read_clipboard_format_bytes(format_id: u32, max_bytes: usize) -> Option<Vec<u8>> {
+    let _cb = ClipboardGuard::open().ok()?;
+    let handle = GetClipboardData(format_id).ok()?;
 
     let hglobal = HGLOBAL(handle.0);
     let size = GlobalSize(hglobal);
-    if size == 0 {
-        let _ = CloseClipboard();
+    if size == 0 || size > max_bytes {
         return None;
     }
 
     let ptr = GlobalLock(hglobal) as *const u8;
     if ptr.is_null() {
-        let _ = CloseClipboard();
         return None;
     }
+    let _lock = GlobalLockGuard(hglobal);
 
-    let bytes = std::slice::from_raw_parts(ptr, size).to_vec();
-    let _ = GlobalUnlock(hglobal);
-    let _ = CloseClipboard();
-    Some(bytes)
+    Some(std::slice::from_raw_parts(ptr, size).to_vec())
 }
 
-/// Fallback Windows : écrit directement des bytes PNG bruts dans le format presse-papiers `"PNG"`.
-/// Utilisé si `arboard::set_image` échoue pour une raison quelconque.
+/// Alloue un bloc `GMEM_MOVEABLE`, y copie `data` et le transfère au presse-papiers.
+/// En cas d'échec, libère proprement `HGLOBAL`.
+unsafe fn set_clipboard_bytes(format_id: u32, data: &[u8]) -> Result<(), String> {
+    let alloc_len = data.len().max(1);
+    let hmem = GlobalAlloc(GMEM_MOVEABLE, alloc_len).map_err(|e| format!("GlobalAlloc: {e}"))?;
+    let ptr = GlobalLock(hmem) as *mut u8;
+    if ptr.is_null() {
+        let _ = GlobalFree(Some(hmem));
+        return Err("GlobalLock returned null".into());
+    }
+    if !data.is_empty() {
+        std::ptr::copy_nonoverlapping(data.as_ptr(), ptr, data.len());
+    } else {
+        *ptr = 0;
+    }
+    let _ = GlobalUnlock(hmem);
+
+    if let Err(e) = SetClipboardData(format_id, Some(HANDLE(hmem.0))) {
+        let _ = GlobalFree(Some(hmem));
+        return Err(format!("SetClipboardData: {e}"));
+    }
+    Ok(())
+}
+
+/// Écrit un texte sensible (ex. mot de passe généré) dans le presse-papiers
+/// Windows avec les formats d'exclusion officiels afin que ni Windows `Win+V`,
+/// ni la synchro Cloud Microsoft, ni les moniteurs tiers ne l'historisent.
+pub fn write_sensitive_clipboard_text(text: &str) -> Result<(), String> {
+    let mut wide: Vec<u16> = text.encode_utf16().collect();
+    wide.push(0);
+    let byte_len = wide
+        .len()
+        .checked_mul(std::mem::size_of::<u16>())
+        .ok_or_else(|| "text too large".to_string())?;
+    let raw_bytes = unsafe { std::slice::from_raw_parts(wide.as_ptr() as *const u8, byte_len) };
+
+    unsafe {
+        let _cb = ClipboardGuard::open()?;
+        EmptyClipboard().map_err(|e| format!("EmptyClipboard: {e}"))?;
+        set_clipboard_bytes(CF_UNICODETEXT.0 as u32, raw_bytes)?;
+
+        // Marqueurs d'exclusion Windows 10/11 et conventions tierces.
+        let excl_monitor =
+            RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing"));
+        if excl_monitor != 0 {
+            let _ = set_clipboard_bytes(excl_monitor, &[]);
+        }
+        let can_history = RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory"));
+        if can_history != 0 {
+            let _ = set_clipboard_bytes(can_history, &0u32.to_le_bytes());
+        }
+        let can_cloud = RegisterClipboardFormatW(w!("CanUploadClipboardDataToCloud"));
+        if can_cloud != 0 {
+            let _ = set_clipboard_bytes(can_cloud, &0u32.to_le_bytes());
+        }
+    }
+    Ok(())
+}
+
+/// Fallback Windows : écrit directement des bytes PNG bruts dans le format `"PNG"`.
 pub fn write_clipboard_png_fallback(png_bytes: &[u8]) -> Result<(), String> {
     if png_bytes.is_empty() {
         return Err("empty png bytes".into());
@@ -195,36 +246,9 @@ pub fn write_clipboard_png_fallback(png_bytes: &[u8]) -> Result<(), String> {
         if format_id == 0 {
             return Err("RegisterClipboardFormatW(PNG) failed".into());
         }
-        OpenClipboard(Some(HWND::default())).map_err(|e| format!("OpenClipboard: {e}"))?;
-        if let Err(e) = EmptyClipboard() {
-            let _ = CloseClipboard();
-            return Err(format!("EmptyClipboard: {e}"));
-        }
-
-        let hmem = match GlobalAlloc(GMEM_MOVEABLE, png_bytes.len()) {
-            Ok(h) => h,
-            Err(e) => {
-                let _ = CloseClipboard();
-                return Err(format!("GlobalAlloc: {e}"));
-            }
-        };
-
-        let ptr = GlobalLock(hmem) as *mut u8;
-        if ptr.is_null() {
-            let _ = GlobalFree(Some(hmem));
-            let _ = CloseClipboard();
-            return Err("GlobalLock returned null".into());
-        }
-        std::ptr::copy_nonoverlapping(png_bytes.as_ptr(), ptr, png_bytes.len());
-        let _ = GlobalUnlock(hmem);
-
-        if let Err(e) = SetClipboardData(format_id, Some(HANDLE(hmem.0))) {
-            let _ = GlobalFree(Some(hmem));
-            let _ = CloseClipboard();
-            return Err(format!("SetClipboardData: {e}"));
-        }
-
-        let _ = CloseClipboard();
+        let _cb = ClipboardGuard::open()?;
+        EmptyClipboard().map_err(|e| format!("EmptyClipboard: {e}"))?;
+        set_clipboard_bytes(format_id, png_bytes)?;
     }
     Ok(())
 }
@@ -240,14 +264,12 @@ pub fn normalize_hdrop_path(path: &std::path::Path) -> PathBuf {
 }
 
 /// Écrit une liste de fichiers image dans le presse-papiers Windows au format
-/// natif `CF_HDROP` (+ `Preferred DropEffect = DROPEFFECT_COPY`), identique à
-/// un Ctrl+C de plusieurs fichiers dans l'Explorateur Windows.
+/// natif `CF_HDROP` (+ `Preferred DropEffect = DROPEFFECT_COPY`).
 pub fn write_clipboard_image_files(paths: &[PathBuf]) -> Result<(), String> {
     if paths.is_empty() {
         return Err("empty file list".into());
     }
 
-    // Construit le buffer UTF-16LE : chaque chemin terminé par \0 + \0 final.
     let mut wide_list: Vec<u16> = Vec::new();
     for p in paths {
         let normalized = normalize_hdrop_path(p);
@@ -263,79 +285,44 @@ pub fn write_clipboard_image_files(paths: &[PathBuf]) -> Result<(), String> {
         fWide: BOOL(1),
     };
     let header_size = std::mem::size_of::<DROPFILES>();
-    let list_bytes_len = wide_list.len() * std::mem::size_of::<u16>();
-    let total_size = header_size + list_bytes_len;
+    let list_bytes_len = wide_list
+        .len()
+        .checked_mul(std::mem::size_of::<u16>())
+        .ok_or_else(|| "file list overflow".to_string())?;
+    let total_size = header_size
+        .checked_add(list_bytes_len)
+        .ok_or_else(|| "CF_HDROP size overflow".to_string())?;
 
+    let mut buf = Vec::with_capacity(total_size);
     unsafe {
-        OpenClipboard(Some(HWND::default())).map_err(|e| format!("OpenClipboard: {e}"))?;
-        if let Err(e) = EmptyClipboard() {
-            let _ = CloseClipboard();
-            return Err(format!("EmptyClipboard: {e}"));
-        }
-
-        let hmem = match GlobalAlloc(GMEM_MOVEABLE, total_size) {
-            Ok(h) => h,
-            Err(e) => {
-                let _ = CloseClipboard();
-                return Err(format!("GlobalAlloc(CF_HDROP): {e}"));
-            }
-        };
-
-        let ptr = GlobalLock(hmem) as *mut u8;
-        if ptr.is_null() {
-            let _ = GlobalFree(Some(hmem));
-            let _ = CloseClipboard();
-            return Err("GlobalLock(CF_HDROP) returned null".into());
-        }
-
-        std::ptr::copy_nonoverlapping(
+        buf.extend_from_slice(std::slice::from_raw_parts(
             &header as *const DROPFILES as *const u8,
-            ptr,
             header_size,
-        );
-        std::ptr::copy_nonoverlapping(
+        ));
+        buf.extend_from_slice(std::slice::from_raw_parts(
             wide_list.as_ptr() as *const u8,
-            ptr.add(header_size),
             list_bytes_len,
-        );
-        let _ = GlobalUnlock(hmem);
+        ));
 
-        if let Err(e) = SetClipboardData(CF_HDROP.0 as u32, Some(HANDLE(hmem.0))) {
-            let _ = GlobalFree(Some(hmem));
-            let _ = CloseClipboard();
-            return Err(format!("SetClipboardData(CF_HDROP): {e}"));
-        }
+        let _cb = ClipboardGuard::open()?;
+        EmptyClipboard().map_err(|e| format!("EmptyClipboard: {e}"))?;
+        set_clipboard_bytes(CF_HDROP.0 as u32, &buf)?;
 
-        // Indique explicitement DROPEFFECT_COPY (1) pour l'Explorateur et les apps tierces.
         let drop_effect_fmt = RegisterClipboardFormatW(w!("Preferred DropEffect"));
         if drop_effect_fmt != 0 {
-            if let Ok(heff) = GlobalAlloc(GMEM_MOVEABLE, 4) {
-                let eptr = GlobalLock(heff) as *mut u8;
-                if !eptr.is_null() {
-                    let copy_effect = 1u32.to_le_bytes();
-                    std::ptr::copy_nonoverlapping(copy_effect.as_ptr(), eptr, 4);
-                    let _ = GlobalUnlock(heff);
-                    if SetClipboardData(drop_effect_fmt, Some(HANDLE(heff.0))).is_err() {
-                        let _ = GlobalFree(Some(heff));
-                    }
-                } else {
-                    let _ = GlobalFree(Some(heff));
-                }
-            }
+            let _ = set_clipboard_bytes(drop_effect_fmt, &1u32.to_le_bytes());
         }
-
-        let _ = CloseClipboard();
     }
     Ok(())
 }
 
-/// Informations sur l'application au premier plan au moment d'une copie.
+/// Informations sur une fenêtre / application source d'une copie.
 pub struct ForegroundAppInfo {
-    /// Nom d'exécutable normalisé en minuscules sans `.exe` (ex. `"keepassxc"`, `"chrome"`).
+    /// Nom d'exécutable normalisé en minuscules sans `.exe` (vide si accès refusé).
     pub exe_lower: String,
     /// Nom lisible pour l'UI (ex. `"Chrome"`, `"VS Code"`).
     pub display_name: String,
-    /// Titre de la fenêtre active en minuscules (pour détecter les coffres web/extensions).
+    /// Titre de la fenêtre en minuscules (pour détecter les coffres web/extensions).
     pub title_lower: String,
 }
 
@@ -358,10 +345,10 @@ pub fn is_clipboard_excluded_by_format() -> bool {
             }
         }
 
-        // Format officiel Windows 10/11 : DWORD == 0 signifie "ne pas historiser".
         let can_history = RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory"));
         if can_history != 0 && IsClipboardFormatAvailable(can_history).is_ok() {
-            if let Some(bytes) = read_clipboard_format_bytes(can_history) {
+            if let Some(bytes) = read_clipboard_format_bytes(can_history, MAX_CLIPBOARD_FLAG_BYTES)
+            {
                 if bytes.len() >= 4 {
                     let val = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
                     if val == 0 {
@@ -406,8 +393,6 @@ const PASSWORD_MANAGER_EXES: &[&str] = &[
     "consent",
 ];
 
-/// Signatures de fenêtres (coffres web ou popups d'extensions navigateur) de
-/// gestionnaires de mots de passe.
 const PASSWORD_MANAGER_TITLE_HINTS: &[&str] = &[
     "bitwarden",
     "1password",
@@ -424,9 +409,10 @@ const PASSWORD_MANAGER_TITLE_HINTS: &[&str] = &[
 ];
 
 pub fn is_password_manager(info: &ForegroundAppInfo) -> bool {
-    if PASSWORD_MANAGER_EXES
-        .iter()
-        .any(|pm| info.exe_lower == *pm || info.exe_lower.contains(pm))
+    if !info.exe_lower.is_empty()
+        && PASSWORD_MANAGER_EXES
+            .iter()
+            .any(|pm| info.exe_lower == *pm || info.exe_lower.contains(pm))
     {
         return true;
     }
@@ -492,58 +478,82 @@ fn friendly_app_name(exe_stem: &str) -> String {
     }
 }
 
-/// Récupère le processus et le titre de la fenêtre actuellement au premier plan.
-pub fn get_foreground_app_info() -> Option<ForegroundAppInfo> {
-    unsafe {
-        let hwnd = GetForegroundWindow();
-        if hwnd.0.is_null() {
-            return None;
-        }
+unsafe fn app_info_for_hwnd(hwnd: HWND) -> Option<ForegroundAppInfo> {
+    if hwnd.0.is_null() {
+        return None;
+    }
 
-        let mut pid: u32 = 0;
-        GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        if pid == 0 {
-            return None;
-        }
+    let mut pid: u32 = 0;
+    GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    if pid == 0 {
+        return None;
+    }
 
-        let mut title_buf = [0u16; 256];
-        let title_len = GetWindowTextW(hwnd, &mut title_buf);
-        let title_lower = if title_len > 0 {
-            String::from_utf16_lossy(&title_buf[..title_len as usize]).to_lowercase()
-        } else {
-            String::new()
+    let mut title_buf = [0u16; 256];
+    let title_len = GetWindowTextW(hwnd, &mut title_buf);
+    let title_lower = if title_len > 0 {
+        let len = (title_len as usize).min(title_buf.len());
+        String::from_utf16_lossy(&title_buf[..len]).to_lowercase()
+    } else {
+        String::new()
+    };
+
+    // Même si `OpenProcess` échoue (processus élevé / protégé), on retourne
+    // `title_lower` pour ne jamais contourner la détection par titre de fenêtre.
+    let (exe_lower, display_name) =
+        match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+            Ok(proc_handle) => {
+                let mut path_buf = [0u16; 1024];
+                let mut size = path_buf.len() as u32;
+                let ok = QueryFullProcessImageNameW(
+                    proc_handle,
+                    PROCESS_NAME_WIN32,
+                    PWSTR(path_buf.as_mut_ptr()),
+                    &mut size,
+                )
+                .is_ok();
+                let _ = CloseHandle(proc_handle);
+                if ok && size > 0 {
+                    let safe_len = (size as usize).min(path_buf.len());
+                    let full_path = String::from_utf16_lossy(&path_buf[..safe_len]);
+                    if let Some(stem) = std::path::Path::new(&full_path)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        (stem.to_ascii_lowercase(), friendly_app_name(stem))
+                    } else {
+                        (String::new(), String::new())
+                    }
+                } else {
+                    (String::new(), String::new())
+                }
+            }
+            Err(_) => (String::new(), String::new()),
         };
 
-        let proc_handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-        let mut path_buf = [0u16; 1024];
-        let mut size = path_buf.len() as u32;
-        let ok = QueryFullProcessImageNameW(
-            proc_handle,
-            PROCESS_NAME_WIN32,
-            PWSTR(path_buf.as_mut_ptr()),
-            &mut size,
-        )
-        .is_ok();
-        let _ = CloseHandle(proc_handle);
-        if !ok || size == 0 {
-            return None;
-        }
+    if exe_lower.is_empty() && title_lower.is_empty() {
+        return None;
+    }
 
-        let full_path = String::from_utf16_lossy(&path_buf[..size as usize]);
-        let stem = std::path::Path::new(&full_path)
-            .file_stem()
-            .and_then(|s| s.to_str())?
-            .trim();
-        if stem.is_empty() {
-            return None;
-        }
+    Some(ForegroundAppInfo {
+        exe_lower,
+        display_name,
+        title_lower,
+    })
+}
 
-        let exe_lower = stem.to_ascii_lowercase();
-        let display_name = friendly_app_name(stem);
-        Some(ForegroundAppInfo {
-            exe_lower,
-            display_name,
-            title_lower,
-        })
+/// Récupère le processus et le titre de la fenêtre actuellement au premier plan.
+pub fn get_foreground_app_info() -> Option<ForegroundAppInfo> {
+    unsafe { app_info_for_hwnd(GetForegroundWindow()) }
+}
+
+/// Récupère le processus et le titre de la fenêtre propriétaire du presse-papiers
+/// (`GetClipboardOwner`), résistant aux bascules `Alt+Tab` rapides.
+pub fn get_clipboard_owner_app_info() -> Option<ForegroundAppInfo> {
+    unsafe {
+        let hwnd = GetClipboardOwner().ok()?;
+        app_info_for_hwnd(hwnd)
     }
 }

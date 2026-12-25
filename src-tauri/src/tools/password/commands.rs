@@ -1,20 +1,25 @@
 //! Commandes Tauri du générateur de mot de passe.
 //!
-//! Deux modes :
 //! - `generate_password` : chaîne aléatoire à partir de classes de caractères
-//!   configurables (majuscules / minuscules / chiffres / symboles).
+//!   configurables (OsRng + inclusion garantie + Fisher-Yates).
 //! - `generate_passphrase` : phrase mémorisable construite à partir de la
-//!   wordlist embarquée (cf. `wordlist.rs`), avec capitalisation et
-//!   chiffres/symbole optionnels.
+//!   wordlist embarquée (1 296 mots, ~10,34 bits/mot).
+//! - `copy_sensitive_password` : écrit dans le presse-papiers OS avec les
+//!   formats d'exclusion Windows (`ExcludeClipboardContentFromMonitorProcessing`,
+//!   `CanIncludeInClipboardHistory = 0`, `CanUploadClipboardDataToCloud = 0`)
+//!   + auto-effacement optionnel garanti côté Rust.
 //!
-//! La force est mesurée par `zxcvbn` (score 0-4) et l'entropie par la formule
-//! théorique `length * log2(charset)` ou `word_count * log2(wordlist)`.
+//! Le score (0–4) combine `zxcvbn` et un plafond basé sur l'entropie réelle
+//! (`entropy_bits`) afin de ne jamais surévaluer une passphrase courte.
 
 use arboard::Clipboard;
 use rand::rngs::OsRng;
 use rand::seq::SliceRandom;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use crate::error::{ToolError, ToolResult};
 use crate::tools::clipboard::SuppressState;
@@ -26,6 +31,13 @@ const DIGITS: &str = "0123456789";
 const SYMBOLS: &str = "!@#$%^&*()-_=+[]{};:,.<>?/";
 /// Caractères ambigus visuellement filtrés sur option.
 const AMBIGUOUS: &[char] = &['l', '1', 'I', 'O', '0', 'o'];
+
+static SENSITIVE_GEN: AtomicU64 = AtomicU64::new(0);
+static LAST_SENSITIVE_TEXT: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+
+fn last_sensitive_slot() -> &'static Mutex<Option<String>> {
+    LAST_SENSITIVE_TEXT.get_or_init(|| Mutex::new(None))
+}
 
 #[derive(Deserialize, Debug, Default)]
 pub struct PasswordOpts {
@@ -81,8 +93,6 @@ pub fn generate_password(opts: PasswordOpts) -> ToolResult<PasswordResult> {
     let target_len = opts.length as usize;
     let mut chars: Vec<char> = Vec::with_capacity(target_len);
 
-    // Garantit au moins 1 caractère de chaque classe activée (si la longueur le permet)
-    // puis complète uniformément et mélange via Fisher-Yates (OsRng).
     for pool in &pools {
         if chars.len() >= target_len {
             break;
@@ -98,7 +108,7 @@ pub fn generate_password(opts: PasswordOpts) -> ToolResult<PasswordResult> {
     let value: String = chars.into_iter().collect();
 
     let entropy_bits = (charset.len() as f64).log2() * opts.length as f64;
-    let score = score_password(&value);
+    let score = score_password_with_entropy(&value, entropy_bits);
     Ok(PasswordResult {
         value,
         entropy_bits,
@@ -132,14 +142,12 @@ pub fn generate_passphrase(opts: PassphraseOpts) -> ToolResult<PasswordResult> {
         .collect();
 
     if opts.append_digits {
-        // Rejection sampling uniforme sans biais modulo (00..=99).
         let n: u32 = rng.gen_range(0..100);
         parts.push(format!("{n:02}"));
     }
     if opts.append_symbol {
         let symbols: Vec<char> = SYMBOLS.chars().collect();
         let s = symbols[rng.gen_range(0..symbols.len())];
-        // Symbole accolé au dernier composant pour ne pas créer un séparateur fantôme.
         if let Some(last) = parts.last_mut() {
             last.push(s);
         }
@@ -154,7 +162,7 @@ pub fn generate_passphrase(opts: PassphraseOpts) -> ToolResult<PasswordResult> {
         entropy_bits += (SYMBOLS.chars().count() as f64).log2();
     }
 
-    let score = score_password(&value);
+    let score = score_password_with_entropy(&value, entropy_bits);
     Ok(PasswordResult {
         value,
         entropy_bits,
@@ -162,43 +170,126 @@ pub fn generate_passphrase(opts: PassphraseOpts) -> ToolResult<PasswordResult> {
     })
 }
 
-/// Efface le presse-papiers OS uniquement s'il contient encore exactement le
-/// mot de passe généré (`expected`), afin de ne jamais écraser une copie plus
-/// récente faite par l'utilisateur.
-#[tauri::command]
-pub async fn clear_clipboard_if_matches(
-    suppress: tauri::State<'_, SuppressState>,
-    expected: String,
+fn clear_if_matches_sync(
+    suppress_arc: &Arc<Mutex<crate::tools::clipboard::SuppressNext>>,
+    expected: &str,
 ) -> ToolResult<bool> {
-    if expected.is_empty() {
+    let _io_guard = crate::tools::clipboard::clipboard_io_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+
+    let mut cb = Clipboard::new().map_err(|e| ToolError::Message(format!("clipboard: {e}")))?;
+    let Ok(current) = cb.get_text() else {
+        return Ok(false);
+    };
+    if current != expected {
         return Ok(false);
     }
-    let suppress_arc = std::sync::Arc::clone(&suppress.0);
-    tauri::async_runtime::spawn_blocking(move || -> ToolResult<bool> {
+
+    let _ = cb.clear();
+    #[cfg(windows)]
+    {
+        let seq = crate::tools::clipboard::win_files::clipboard_sequence_number();
+        if seq != 0 {
+            suppress_arc
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clipboard_seq = Some(seq);
+        }
+    }
+    Ok(true)
+}
+
+/// Copie un mot de passe généré dans le presse-papiers OS avec les marqueurs
+/// d'exclusion Windows (bloque `Win+V`, Cloud Sync et le watcher TyroLabs),
+/// et planifie un auto-effacement sécurisé côté Rust si `auto_clear_secs > 0`.
+#[tauri::command]
+pub async fn copy_sensitive_password(
+    suppress: tauri::State<'_, SuppressState>,
+    text: String,
+    auto_clear_secs: Option<u64>,
+) -> ToolResult<()> {
+    if text.is_empty() || text.len() > 2048 {
+        return Err(ToolError::InvalidInput("secret invalide".into()));
+    }
+    let suppress_arc = Arc::clone(&suppress.0);
+    let text_for_copy = text.clone();
+
+    tauri::async_runtime::spawn_blocking(move || -> ToolResult<()> {
+        {
+            let mut guard = suppress_arc.lock().unwrap_or_else(|e| e.into_inner());
+            guard.text = Some(text_for_copy.clone());
+        }
+
         let _io_guard = crate::tools::clipboard::clipboard_io_lock()
             .lock()
-            .expect("clipboard io lock poisoned");
+            .unwrap_or_else(|e| e.into_inner());
 
-        let mut cb = Clipboard::new().map_err(|e| ToolError::Message(format!("clipboard: {e}")))?;
-        let Ok(current) = cb.get_text() else {
-            return Ok(false);
-        };
-        if current != expected {
-            return Ok(false);
-        }
-
-        let _ = cb.clear();
         #[cfg(windows)]
         {
-            let seq = crate::tools::clipboard::win_files::clipboard_sequence_number();
-            if seq != 0 {
-                suppress_arc.lock().expect("suppress lock poisoned").clipboard_seq = Some(seq);
+            let mut last_err = None;
+            for attempt in 0..6 {
+                if attempt > 0 {
+                    std::thread::sleep(Duration::from_millis(30));
+                }
+                match crate::tools::clipboard::win_files::write_sensitive_clipboard_text(
+                    &text_for_copy,
+                ) {
+                    Ok(()) => {
+                        let seq = crate::tools::clipboard::win_files::clipboard_sequence_number();
+                        if seq != 0 {
+                            suppress_arc
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .clipboard_seq = Some(seq);
+                        }
+                        return Ok(());
+                    }
+                    Err(e) => last_err = Some(e),
+                }
             }
+            Err(ToolError::Message(
+                last_err.unwrap_or_else(|| "sensitive clipboard copy failed".into()),
+            ))
         }
-        Ok(true)
+
+        #[cfg(not(windows))]
+        {
+            let mut cb =
+                Clipboard::new().map_err(|e| ToolError::Message(format!("clipboard: {e}")))?;
+            cb.set_text(text_for_copy)
+                .map_err(|e| ToolError::Message(format!("clipboard set_text: {e}")))?;
+            Ok(())
+        }
     })
     .await
-    .map_err(|e| ToolError::Message(format!("clear clipboard join: {e}")))?
+    .map_err(|e| ToolError::Message(format!("copy sensitive join: {e}")))??;
+
+    // Enregistre le secret actif + arme le timer côté Rust (immunisé contre le
+    // throttling WebView quand la fenêtre est cachée).
+    let gen = SENSITIVE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    *last_sensitive_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some(text.clone());
+
+    if let Some(secs) = auto_clear_secs.filter(|&s| s > 0 && s <= 600) {
+        let suppress_timer = Arc::clone(&suppress.0);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(secs));
+            if SENSITIVE_GEN.load(Ordering::SeqCst) != gen {
+                return;
+            }
+            let _ = clear_if_matches_sync(&suppress_timer, &text);
+            let mut slot = last_sensitive_slot()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if slot.as_deref() == Some(text.as_str()) {
+                *slot = None;
+            }
+        });
+    }
+
+    Ok(())
 }
 
 fn filter_pool(raw: &str, exclude_ambiguous: bool) -> Vec<char> {
@@ -270,15 +361,25 @@ fn capitalize(word: &str) -> String {
     }
 }
 
-fn score_password(pw: &str) -> u8 {
-    match zxcvbn::zxcvbn(pw, &[]).score() {
+fn score_password_with_entropy(pw: &str, entropy_bits: f64) -> u8 {
+    let z_score = match zxcvbn::zxcvbn(pw, &[]).score() {
         zxcvbn::Score::Zero => 0,
         zxcvbn::Score::One => 1,
         zxcvbn::Score::Two => 2,
         zxcvbn::Score::Three => 3,
         zxcvbn::Score::Four => 4,
         _ => 0,
-    }
+    };
+    let entropy_cap = if entropy_bits < 36.0 {
+        1
+    } else if entropy_bits < 52.0 {
+        2
+    } else if entropy_bits < 70.0 {
+        3
+    } else {
+        4
+    };
+    z_score.min(entropy_cap)
 }
 
 #[cfg(test)]
@@ -324,15 +425,19 @@ mod tests {
             })
             .expect("should generate");
             for c in r.value.chars() {
-                assert!(!AMBIGUOUS.contains(&c), "found ambiguous char {c} in {}", r.value);
+                assert!(
+                    !AMBIGUOUS.contains(&c),
+                    "found ambiguous char {c} in {}",
+                    r.value
+                );
             }
         }
     }
 
     #[test]
-    fn passphrase_uses_wordlist() {
+    fn passphrase_uses_wordlist_and_caps_low_entropy_score() {
         let r = generate_passphrase(PassphraseOpts {
-            word_count: 4,
+            word_count: 3,
             separator: "-".into(),
             capitalize: false,
             append_digits: false,
@@ -340,10 +445,11 @@ mod tests {
         })
         .expect("should generate");
         let parts: Vec<&str> = r.value.split('-').collect();
-        assert_eq!(parts.len(), 4);
+        assert_eq!(parts.len(), 3);
         for p in parts {
             assert!(WORDS.contains(&p), "{p} not in wordlist");
         }
+        assert!(r.score <= 2, "3-word passphrase must not be rated score 4");
     }
 
     #[test]
@@ -375,10 +481,10 @@ mod tests {
             })
             .expect("should generate");
             assert_eq!(r.value.chars().count(), 8);
-            assert!(r.value.chars().any(|c| UPPER.contains(c)), "missing upper in {}", r.value);
-            assert!(r.value.chars().any(|c| LOWER.contains(c)), "missing lower in {}", r.value);
-            assert!(r.value.chars().any(|c| DIGITS.contains(c)), "missing digit in {}", r.value);
-            assert!(r.value.chars().any(|c| SYMBOLS.contains(c)), "missing symbol in {}", r.value);
+            assert!(r.value.chars().any(|c| UPPER.contains(c)));
+            assert!(r.value.chars().any(|c| LOWER.contains(c)));
+            assert!(r.value.chars().any(|c| DIGITS.contains(c)));
+            assert!(r.value.chars().any(|c| SYMBOLS.contains(c)));
         }
     }
 }

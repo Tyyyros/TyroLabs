@@ -13,7 +13,7 @@ use crate::services::system::{self, LastExternalWindow};
 use crate::services::tray;
 use crate::tools::capture::{self, CaptureState};
 use crate::tools::clipboard::storage::{
-    load_collections, load_history, load_settings, CollectionSilo,
+    load_collections, load_history, load_settings, migrate_unified_collections, CollectionSilo,
 };
 use crate::tools::clipboard::{self, ClipboardState, SuppressNext, SuppressState};
 use crate::tools::notes::storage::{load_note_collections, load_notes};
@@ -48,21 +48,22 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             // services/system : primitives OS partagées
             system::is_production_build,
-            system::set_always_on_top,
             system::open_file_or_url,
+            system::reveal_in_explorer,
             system::open_in_paint,
             system::get_system_info,
             system::get_public_ip,
             system::toggle_main_window,
             system::paste_to_previous_window,
-            // services/backup : export/import complet .zip
+            // services/backup : export/import complet .zip (dialogues pilotés côté Rust)
             backup::export_backup_zip,
             backup::import_backup_zip,
-            // services/app_settings : préférences transverses (langue)
+            // services/app_settings : préférences transverses
             app_settings::get_app_settings,
             app_settings::set_app_settings,
             // tools/clipboard
             clipboard::get_history,
+            clipboard::get_clip,
             clipboard::get_clipboard_settings,
             clipboard::update_clipboard_settings,
             clipboard::toggle_pinned,
@@ -84,7 +85,6 @@ pub fn run() {
             clipboard::start_native_image_drag,
             clipboard::import_image_from_bytes,
             clipboard::import_image_from_url,
-            clipboard::import_image_from_paths,
             clipboard::get_collections,
             clipboard::create_collection,
             clipboard::update_collection,
@@ -109,17 +109,22 @@ pub fn run() {
             notes::save_note_asset_cmd,
             notes::clip_image_to_note_asset,
             notes::get_note_asset_path,
-            notes::export_note_markdown,
-            notes::write_note_to_file,
+            notes::get_notes_assets_dir,
+            notes::export_note_to_markdown_file,
             // tools/password
             password::generate_password,
             password::generate_passphrase,
-            password::clear_clipboard_if_matches,
+            password::copy_sensitive_password,
             // tools/translator
             translator::translate_text,
         ])
         .setup(move |app| {
-            // Load initial data into memory
+            // Nettoyage d'un éventuel screenshot temporaire laissé par un crash précédent.
+            capture::commands::cleanup_stale_staging(app.handle());
+
+            // Migration unique des collections unifiées avant chargement des 3 silos.
+            migrate_unified_collections(app.handle());
+
             let history = load_history(app.handle());
             let settings = load_settings(app.handle());
             let text_collections = load_collections(app.handle(), CollectionSilo::Text);
@@ -152,8 +157,6 @@ pub fn run() {
             if !cfg!(debug_assertions) {
                 let autolaunch = app.autolaunch();
                 if app_cfg.autostart_enabled {
-                    // Ré-enregistre l'entrée Windows Run à chaque démarrage en release pour
-                    // l'activer par défaut et réparer le chemin après une nouvelle installation.
                     let _ = autolaunch.disable();
                     let _ = autolaunch.enable();
                 } else if autolaunch.is_enabled().unwrap_or(false) {
@@ -161,7 +164,6 @@ pub fn run() {
                 }
             }
 
-            // ── Position & size of the main window (persisted or bottom-right default) ──
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_always_on_top(app_cfg.always_on_top);
 
@@ -211,8 +213,6 @@ pub fn run() {
                     }
                 }
 
-                // Désactive les animations DWM (minimize/restore/maximize) sur la
-                // fenêtre principale → minimize avant capture est instantané.
                 #[cfg(windows)]
                 unsafe {
                     use windows::core::BOOL;
@@ -221,7 +221,6 @@ pub fn run() {
                         DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED,
                     };
                     if let Ok(tauri_hwnd) = window.hwnd() {
-                        // Tauri tire windows 0.61 ; on linke 0.62 → conversion par le pointeur sous-jacent.
                         let hwnd = HWND(tauri_hwnd.0 as _);
                         let disable = BOOL::from(true);
                         let _ = DwmSetWindowAttribute(
@@ -239,9 +238,6 @@ pub fn run() {
                 }
             }
 
-            // ── Pré-spawn de l'overlay de capture (caché) ──
-            // À chaque déclenchement on ne fait que repositionner + show().
-            // Évite le coût de création de webview à chaque capture (~100-150 ms).
             let _ = tauri::WebviewWindowBuilder::new(
                 app,
                 "capture",

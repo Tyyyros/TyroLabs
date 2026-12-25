@@ -1,18 +1,34 @@
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 
 // @ts-expect-error process is a nodejs global
 const host = process.env.TAURI_DEV_HOST;
 
+/**
+ * Retire les fallbacks `.woff` legacy des CSS `@fontsource/*` : WebView2 (Chromium)
+ * supporte nativement `.woff2`, économisant ~660 Ko de fichiers de polices dans `dist/`.
+ */
+function stripLegacyWoffPlugin(): Plugin {
+  return {
+    name: "tyrolabs-strip-legacy-woff",
+    enforce: "pre",
+    transform(code, id) {
+      if (id.includes("@fontsource") && id.endsWith(".css") && code.includes(".woff)")) {
+        return {
+          code: code.replace(/,\s*url\([^)]+\.woff\)\s*format\(['"]woff['"]\)/g, ""),
+          map: null,
+        };
+      }
+      return null;
+    },
+  };
+}
+
 // https://vite.dev/config/
 export default defineConfig(async () => ({
-  plugins: [react()],
+  plugins: [stripLegacyWoffPlugin(), react()],
 
-  // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
-  //
-  // 1. prevent Vite from obscuring rust errors
   clearScreen: false,
-  // 2. tauri expects a fixed port, fail if that port is not available
   server: {
     port: 1420,
     strictPort: true,
@@ -25,7 +41,6 @@ export default defineConfig(async () => ({
         }
       : undefined,
     watch: {
-      // 3. tell Vite to ignore watching `src-tauri`
       ignored: ["**/src-tauri/**"],
     },
   },

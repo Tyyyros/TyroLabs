@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useTheme } from "../../lib/theme";
 import { useI18n } from "../../lib/i18n";
@@ -71,12 +71,23 @@ export function SysDrawer({ onClose }: { onClose: () => void }) {
     loadData();
   }, [loadData]);
 
+  const copyTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
   const handleCopy = (key: string, value: string) => {
     if (!value) return;
     copyTextSilently(value)
       .then(() => {
         setCopiedKey(key);
-        window.setTimeout(() => setCopiedKey((k) => (k === key ? null : k)), 1200);
+        if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = window.setTimeout(
+          () => setCopiedKey((k) => (k === key ? null : k)),
+          1200,
+        );
       })
       .catch((e) => console.error("[copyTextSilently] failed:", e));
   };
@@ -175,7 +186,7 @@ export function SysDrawer({ onClose }: { onClose: () => void }) {
                     : publicIp.value ?? ""
               }
               copyKey="public_ip"
-              onCopy={handleCopy}
+              onCopy={publicIp.status === "ok" ? handleCopy : () => {}}
               copied={copiedKey === "public_ip"}
               t={t}
               dim={publicIp.status !== "ok"}

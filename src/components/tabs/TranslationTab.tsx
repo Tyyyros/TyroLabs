@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from "react";
+import { useState, useCallback, useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useTheme } from "../../lib/theme";
 import { useI18n } from "../../lib/i18n";
@@ -85,6 +85,13 @@ export function TranslationTab({ pendingText, onPendingConsumed }: Props) {
     void runTranslate(pendingText, "auto", targetLang);
   }, [pendingText, onPendingConsumed, runTranslate, targetLang]);
 
+  const copyTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
   const handleCopy = useCallback(
     async (e: React.MouseEvent<HTMLButtonElement>) => {
       if (!targetText) return;
@@ -93,7 +100,8 @@ export function TranslationTab({ pendingText, onPendingConsumed }: Props) {
         await copyTextSilently(targetText);
         triggerCopyToFlask(origin, "translation");
         setCopyFeedback(true);
-        window.setTimeout(() => setCopyFeedback(false), 1800);
+        if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = window.setTimeout(() => setCopyFeedback(false), 1800);
       } catch (err) {
         console.error("Failed to copy:", err);
       }
@@ -141,7 +149,6 @@ export function TranslationTab({ pendingText, onPendingConsumed }: Props) {
     >
       {/* Main Panels — responsive flex-wrap so narrow windows stack cleanly */}
       <div
-        className="tyro-translation-grid"
         style={{
           flex: 1,
           display: "flex",

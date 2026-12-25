@@ -38,24 +38,29 @@ export const SlashMenu = forwardRef<SlashMenuRef, Props>(({ items, onSelect }, r
     setSelected(0);
   }, [items]);
 
-  useImperativeHandle(ref, () => ({
-    onKeyDown(event) {
-      if (event.key === "ArrowDown") {
-        setSelected((s) => (s + 1) % items.length);
-        return true;
-      }
-      if (event.key === "ArrowUp") {
-        setSelected((s) => (s - 1 + items.length) % items.length);
-        return true;
-      }
-      if (event.key === "Enter") {
-        const item = items[selected];
-        if (item) onSelect(item);
-        return true;
-      }
-      return false;
-    },
-  }));
+  useImperativeHandle(
+    ref,
+    () => ({
+      onKeyDown(event) {
+        if (items.length === 0) return false;
+        if (event.key === "ArrowDown") {
+          setSelected((s) => (s + 1) % items.length);
+          return true;
+        }
+        if (event.key === "ArrowUp") {
+          setSelected((s) => (s - 1 + items.length) % items.length);
+          return true;
+        }
+        if (event.key === "Enter") {
+          const item = items[selected];
+          if (item) onSelect(item);
+          return true;
+        }
+        return false;
+      },
+    }),
+    [items, selected, onSelect],
+  );
 
   if (items.length === 0) {
     return (

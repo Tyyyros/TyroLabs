@@ -1,16 +1,14 @@
 /**
  * TipTap JSON → Markdown pour l'export `.md`.
  *
- * Best-effort : les nœuds custom non couverts par `tiptap-markdown`
- * (callouts, tableaux complexes, etc.) sont simplifiés ou perdus.
- *
- * On utilise un éditeur TipTap **headless** (pas monté dans le DOM) comme
- * convertisseur — c'est l'API supportée par tiptap-markdown.
+ * Utilise un éditeur TipTap **headless** (non monté dans le DOM) incluant
+ * `Link` afin de préserver tous les hyperliens lors de l'export `.md`.
  */
 
 import { Editor } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import Image from "@tiptap/extension-image";
+import Link from "@tiptap/extension-link";
 import { Markdown } from "tiptap-markdown";
 
 let cached: Editor | null = null;
@@ -19,6 +17,7 @@ function headless(): Editor {
   cached = new Editor({
     extensions: [
       StarterKit.configure({}),
+      Link.configure({ openOnClick: false }),
       Image,
       Markdown.configure({ html: false, linkify: true, breaks: true }),
     ],
@@ -34,13 +33,11 @@ export function tipTapToMarkdown(body: string): string {
   try {
     parsed = JSON.parse(body);
   } catch {
-    // Pas du JSON — on suppose déjà du markdown ou du plain text.
     return body;
   }
   if (!parsed || typeof parsed !== "object") return body;
   const editor = headless();
   editor.commands.setContent(parsed as never, false);
-  // tiptap-markdown attache une storage.markdown
   const storage = (editor.storage as Record<string, unknown>).markdown as
     | { getMarkdown: () => string }
     | undefined;

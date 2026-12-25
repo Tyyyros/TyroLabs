@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 
 import type { NotesStore } from "../../../hooks/useNotesStore";
 import { useNotesViews } from "../../../hooks/useNotesViews";
@@ -51,7 +50,6 @@ export function NotesPanel({
 
   const { filtered, allTags, collectionCounts } = useNotesViews({
     notes: store.notes,
-    collections: store.collections,
     activeCollectionId,
     search,
     activeTags,
@@ -62,9 +60,11 @@ export function NotesPanel({
     [openNoteId, store.notes],
   );
 
-  if (openNoteId && !openNote) {
-    setOpenNoteId(null);
-  }
+  useEffect(() => {
+    if (openNoteId && !openNote) {
+      setOpenNoteId(null);
+    }
+  }, [openNoteId, openNote]);
 
   useEffect(() => {
     if (!pendingOpenNoteId) return;
@@ -126,20 +126,13 @@ export function NotesPanel({
     async (id: string) => {
       try {
         const note = store.notes.find((n) => n.id === id);
-        const defaultName = (note?.title || "note").replace(/[\\/:*?"<>|]/g, "_") + ".md";
-        const path = await saveDialog({
-          defaultPath: defaultName,
-          filters: [{ name: "Markdown", extensions: ["md"] }],
-        });
-        if (!path) return;
-        let content = await store.exportMarkdown(id);
-        if (note && note.format === "richtext") {
-          content = tipTapToMarkdown(content);
-        }
-        await store.writeFile(path, content);
-        fire(t("notes.exported"));
+        if (!note) return;
+        const defaultName = (note.title || "note").replace(/[\\/:*?"<>|]/g, "_") + ".md";
+        const content = note.format === "richtext" ? tipTapToMarkdown(note.body) : note.body;
+        const saved = await store.exportNoteToFile(defaultName, content);
+        if (saved) fire(t("notes.exported"));
       } catch (e) {
-        console.error("[export_note_markdown] failed:", e);
+        console.error("[export_note_to_markdown_file] failed:", e);
         fire(t("notes.export.failed"));
       }
     },

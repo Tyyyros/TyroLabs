@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useTheme } from "../../lib/theme";
 import { useI18n } from "../../lib/i18n";
@@ -38,8 +37,8 @@ export function TitleBar({
   const inputRef = searchInputRef ?? localRef;
 
   useEffect(() => {
-    invoke("set_always_on_top", { value: pinned }).catch((e) =>
-      console.error("[Pin] invoke FAILED:", e),
+    win.setAlwaysOnTop(pinned).catch((e) =>
+      console.error("[Pin] setAlwaysOnTop FAILED:", e),
     );
   }, [pinned]);
 

@@ -1,28 +1,56 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 
+const MAX_CACHE_ENTRIES = 500;
 const noteAssetCache = new Map<string, Promise<string>>();
+let notesAssetsDirPromise: Promise<string> | null = null;
+
+function getNotesAssetsDir(): Promise<string> {
+  if (!notesAssetsDirPromise) {
+    notesAssetsDirPromise = invoke<string>("get_notes_assets_dir").catch((err) => {
+      notesAssetsDirPromise = null;
+      throw err;
+    });
+  }
+  return notesAssetsDirPromise;
+}
+
+function joinPath(dir: string, filename: string): string {
+  const sep = dir.includes("\\") ? "\\" : "/";
+  return dir.endsWith(sep) ? `${dir}${filename}` : `${dir}${sep}${filename}`;
+}
 
 function key(hash: string, ext: string) {
   return `${hash}.${ext}`;
 }
 
-/** Returns a `convertFileSrc()` URL pointing at the on-disk note asset. */
+/** Retourne une URL `asset://` résolue en O(1) grâce au cache du dossier `notes_assets/`. */
 export function resolveNoteAsset(hash: string, ext: string): Promise<string> {
   const k = key(hash, ext);
   const cached = noteAssetCache.get(k);
   if (cached) return cached;
 
-  const request = invoke<string>("get_note_asset_path", { hash, ext })
-    .then((filePath) => convertFileSrc(filePath))
+  if (noteAssetCache.size >= MAX_CACHE_ENTRIES) {
+    const oldest = noteAssetCache.keys().next().value;
+    if (oldest !== undefined) noteAssetCache.delete(oldest);
+  }
+
+  const request = getNotesAssetsDir()
+    .then((dir) => convertFileSrc(joinPath(dir, `${hash}.${ext}`)))
+    .catch(() =>
+      invoke<string>("get_note_asset_path", { hash, ext }).then((filePath) =>
+        convertFileSrc(filePath),
+      ),
+    )
     .catch((error) => {
       noteAssetCache.delete(k);
       throw error;
     });
+
   noteAssetCache.set(k, request);
   return request;
 }
 
-/** Persists raw bytes to the local notes_assets folder, returns the hash & ext. */
+/** Persiste des bytes image dans `notes_assets/` (validés côté Rust) et renvoie `(hash, ext, url)`. */
 export async function saveNoteAsset(
   bytes: Uint8Array,
   ext: string,
@@ -33,17 +61,4 @@ export async function saveNoteAsset(
   });
   const url = await resolveNoteAsset(result.hash, result.ext);
   return { ...result, url };
-}
-
-/** Builds the `note-asset://<hash>.<ext>` reference inserted in note bodies.
- *  Backend GC reads this scheme via `extract_asset_refs` to know what files to clean. */
-export function noteAssetRef(hash: string, ext: string): string {
-  return `note-asset://${hash}.${ext}`;
-}
-
-/** Parses a `note-asset://...` ref or full URL back to (hash, ext). */
-export function parseNoteAssetRef(ref: string): { hash: string; ext: string } | null {
-  const m = ref.match(/note-asset:\/\/([A-Za-z0-9_-]+)\.([A-Za-z0-9]+)/);
-  if (!m) return null;
-  return { hash: m[1], ext: m[2] };
 }

@@ -11,11 +11,22 @@ export interface LinkInfo {
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/i;
 const WINDOWS_PATH_RE = /^[a-zA-Z]:[\\/]/;
-const UNC_PATH_RE = /^\\\\[^\\]+\\[^\\]+/;
 const IPV4_RE =
   /^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?::\d{1,5})?$/;
 const DOMAIN_RE =
   /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}(?::\d{1,5})?(?:[/?#].*)?$/i;
+
+/** Vérifie qu'une URL appartient strictement à la liste blanche http/https/mailto. */
+export function isSafeExternalUrl(raw: string): boolean {
+  const value = raw.trim();
+  if (!value || value.length > 4096) return false;
+  try {
+    const u = new URL(value);
+    return u.protocol === "https:" || u.protocol === "http:" || u.protocol === "mailto:";
+  } catch {
+    return false;
+  }
+}
 
 function fileLabel(value: string) {
   const parts = value.replace(/\\/g, "/").split("/").filter(Boolean);
@@ -25,13 +36,16 @@ function fileLabel(value: string) {
 function urlInfo(value: string, assumedScheme = false): LinkInfo | null {
   try {
     const url = new URL(assumedScheme ? `https://${value}` : value);
+    if (url.protocol !== "https:" && url.protocol !== "http:") {
+      return null;
+    }
     const suffix = `${url.pathname === "/" ? "" : url.pathname}${url.search}${url.hash}`;
     return {
-      kind: assumedScheme ? "domain" : url.protocol === "file:" ? "filePath" : "url",
-      label: url.protocol === "file:" ? fileLabel(decodeURIComponent(url.pathname)) : url.hostname,
-      sub: url.protocol === "file:" ? value : suffix || url.protocol.replace(":", ""),
-      badge: url.protocol === "file:" ? "PATH" : assumedScheme ? "DOMAIN" : "URL",
-      openTarget: url.protocol === "file:" ? value : url.href,
+      kind: assumedScheme ? "domain" : "url",
+      label: url.hostname,
+      sub: suffix || url.protocol.replace(":", ""),
+      badge: assumedScheme ? "DOMAIN" : "URL",
+      openTarget: url.href,
       isLinkLike: true,
     };
   } catch {
@@ -45,7 +59,9 @@ export function getLinkInfo(text: string): LinkInfo {
     return { kind: "other", label: text, sub: "", badge: "OTHER", openTarget: text, isLinkLike: false };
   }
 
-  if (WINDOWS_PATH_RE.test(value) || UNC_PATH_RE.test(value)) {
+  // Chemins Windows locaux uniquement (les chemins UNC \\serveur\... sont exclus par sécurité).
+  // Ouverts via `reveal_in_explorer` (/select) et jamais exécutés.
+  if (WINDOWS_PATH_RE.test(value)) {
     return {
       kind: "filePath",
       label: fileLabel(value),
@@ -80,7 +96,7 @@ export function getLinkInfo(text: string): LinkInfo {
     };
   }
 
-  if (value.startsWith("http://") || value.startsWith("https://") || value.startsWith("file://")) {
+  if (value.startsWith("http://") || value.startsWith("https://")) {
     const parsed = urlInfo(value);
     if (parsed) return parsed;
   }
@@ -99,20 +115,6 @@ export function getLinkInfo(text: string): LinkInfo {
   if (DOMAIN_RE.test(value)) {
     const parsed = urlInfo(value, true);
     if (parsed) return parsed;
-  }
-
-  if (value.includes(".") && !/\s/.test(value) && value.length > 4) {
-    const ext = value.split(".").pop()?.toLowerCase();
-    if (ext && ext.length >= 2 && ext.length <= 6) {
-      return {
-        kind: "other",
-        label: fileLabel(value),
-        sub: value,
-        badge: "FILE",
-        openTarget: value,
-        isLinkLike: true,
-      };
-    }
   }
 
   return { kind: "other", label: value, sub: value, badge: "OTHER", openTarget: value, isLinkLike: false };

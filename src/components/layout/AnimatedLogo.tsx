@@ -426,10 +426,22 @@ export function AnimatedLogo() {
       return;
     }
 
+    const FRAME_MIN_MS = 1000 / 32; // ~30 FPS : rotation fluide, consommation CPU/GPU divisée par 2
+    let lastDrawTs = 0;
+    let running = false;
+
+    const shouldRun = () => !document.hidden && document.hasFocus();
+
     const loop = (now: number) => {
-      const dt = Math.min(0.05, (now - lastTs) / 1000);
-      lastTs = now;
-      if (!document.hidden) {
+      rafId = 0;
+      if (!shouldRun()) {
+        running = false;
+        return;
+      }
+      if (now - lastDrawTs >= FRAME_MIN_MS) {
+        const dt = Math.min(0.08, (now - lastTs) / 1000);
+        lastTs = now;
+        lastDrawTs = now;
         const speed = hoverRef.current ? 1.35 : 0.78;
         angleY = (angleY + dt * speed) % (Math.PI * 2);
         drawFrame(angleY);
@@ -437,11 +449,39 @@ export function AnimatedLogo() {
       rafId = requestAnimationFrame(loop);
     };
 
+    const startLoop = () => {
+      if (running || !shouldRun()) return;
+      running = true;
+      lastTs = performance.now();
+      lastDrawTs = 0;
+      rafId = requestAnimationFrame(loop);
+    };
+
+    const stopLoop = () => {
+      running = false;
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
+
+    const onVisibilityOrFocus = () => {
+      if (shouldRun()) startLoop();
+      else stopLoop();
+    };
+
     drawFrame(angleY);
-    rafId = requestAnimationFrame(loop);
+    if (shouldRun()) startLoop();
+
+    document.addEventListener("visibilitychange", onVisibilityOrFocus);
+    window.addEventListener("focus", onVisibilityOrFocus);
+    window.addEventListener("blur", onVisibilityOrFocus);
 
     return () => {
-      cancelAnimationFrame(rafId);
+      stopLoop();
+      document.removeEventListener("visibilitychange", onVisibilityOrFocus);
+      window.removeEventListener("focus", onVisibilityOrFocus);
+      window.removeEventListener("blur", onVisibilityOrFocus);
     };
   }, []);
 
@@ -451,7 +491,6 @@ export function AnimatedLogo() {
   return (
     <div
       className="tyro-logo"
-      data-hovered={hover ? "1" : "0"}
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
       style={{

@@ -1,17 +1,28 @@
-//! Persistance Notes : entrées et collections sous des clés namespacées
-//! `notes.entries` et `notes.collections` dans le fichier de store partagé.
+//! Persistance Notes : entrées et collections dans leur propre fichier
+//! `notes_store.json` (migrées automatiquement depuis `clipboard_history.json`
+//! au premier démarrage) afin d'éviter toute réécriture de l'historique
+//! presse-papiers lors de la frappe dans Notes.
 
 use tauri::AppHandle;
 use tauri_plugin_store::StoreExt;
 
 use crate::models::{Collection, Note};
-use crate::services::store::STORE_FILE;
+use crate::services::store::{migrate_key_between_stores, CoalescedSaver, NOTES_STORE_FILE};
 
 const NOTES_KEY: &str = "notes.entries";
 const COLLECTIONS_KEY: &str = "notes.collections";
 
+static NOTES_SAVER: CoalescedSaver = CoalescedSaver::new();
+static COLLECTIONS_SAVER: CoalescedSaver = CoalescedSaver::new();
+
+pub fn wait_pending_saves() {
+    NOTES_SAVER.wait_idle();
+    COLLECTIONS_SAVER.wait_idle();
+}
+
 pub fn load_notes(app: &AppHandle) -> Vec<Note> {
-    let Ok(store) = app.store(STORE_FILE) else {
+    migrate_key_between_stores(app, NOTES_KEY, NOTES_STORE_FILE);
+    let Ok(store) = app.store(NOTES_STORE_FILE) else {
         return vec![];
     };
     store
@@ -20,15 +31,13 @@ pub fn load_notes(app: &AppHandle) -> Vec<Note> {
         .unwrap_or_default()
 }
 
-pub fn save_notes(app: &AppHandle, notes: &Vec<Note>) {
-    if let Ok(store) = app.store(STORE_FILE) {
-        let _ = store.set(NOTES_KEY, serde_json::to_value(notes).unwrap_or_default());
-        let _ = store.save();
-    }
+pub fn save_notes(app: &AppHandle, notes: &[Note]) {
+    NOTES_SAVER.enqueue(app, NOTES_STORE_FILE, NOTES_KEY, notes.to_vec());
 }
 
 pub fn load_note_collections(app: &AppHandle) -> Vec<Collection> {
-    let Ok(store) = app.store(STORE_FILE) else {
+    migrate_key_between_stores(app, COLLECTIONS_KEY, NOTES_STORE_FILE);
+    let Ok(store) = app.store(NOTES_STORE_FILE) else {
         return vec![];
     };
     store
@@ -37,12 +46,11 @@ pub fn load_note_collections(app: &AppHandle) -> Vec<Collection> {
         .unwrap_or_default()
 }
 
-pub fn save_note_collections(app: &AppHandle, collections: &Vec<Collection>) {
-    if let Ok(store) = app.store(STORE_FILE) {
-        let _ = store.set(
-            COLLECTIONS_KEY,
-            serde_json::to_value(collections).unwrap_or_default(),
-        );
-        let _ = store.save();
-    }
+pub fn save_note_collections(app: &AppHandle, collections: &[Collection]) {
+    COLLECTIONS_SAVER.enqueue(
+        app,
+        NOTES_STORE_FILE,
+        COLLECTIONS_KEY,
+        collections.to_vec(),
+    );
 }

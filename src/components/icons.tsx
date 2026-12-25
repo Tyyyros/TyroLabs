@@ -1,5 +1,4 @@
 import type { ReactNode, SVGProps } from "react";
-import { C } from "../lib/colors";
 
 export type IcProps = SVGProps<SVGSVGElement> & { strokeWidth?: number };
 
@@ -47,19 +46,12 @@ export const Ic = {
       <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
     </>,
   ),
-  Star: mkSvg(<polygon points="12,2 15.09,8.26 22,9.27 17,14.14 18.18,21.02 12,17.77 5.82,21.02 7,14.14 2,9.27 8.91,8.26" />),
   Home: mkSvg(
     <>
       <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
       <polyline points="9 22 9 12 15 12 15 22" />
     </>,
   ),
-  Folder: mkSvg(
-    <>
-      <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
-    </>,
-  ),
-  Bookmark: mkSvg(<path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />),
   Camera: mkSvg(
     <>
       <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
@@ -175,9 +167,6 @@ export const Ic = {
       <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" />
     </>,
   ),
-  Paperclip: mkSvg(
-    <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />,
-  ),
   Paint: mkSvg(
     <>
       <path d="M2 13.5V18a2 2 0 0 0 2 2h5" />
@@ -193,26 +182,6 @@ export const Ic = {
       <circle cx="15" cy="9" r="1" fill="currentColor" stroke="none" />
     </>,
   ),
-  Wand: mkSvg(
-    <>
-      <path d="M15 4V2" /><path d="M15 16v-2" /><path d="M8 9h2" /><path d="M20 9h2" /><path d="M17.8 11.8L19 13" /><path d="M10.2 6.2L9 5" /><path d="M17.8 6.2L19 5" /><path d="M10.2 11.8L9 13" /><path d="m3 21 9-9" /><path d="M12.2 11.8A2 2 0 1 1 15 9a2 2 0 0 1-2.8 2.8z" />
-    </>
-  ),
-  CaseUpper: mkSvg(
-    <>
-      <path d="m3 15 4-8 4 8" /><path d="M4 13h6" /><path d="M15 11h4.5a2 2 0 0 1 0 4H15V7h4a2 2 0 0 1 0 4" />
-    </>
-  ),
-  CaseLower: mkSvg(
-    <>
-      <circle cx="7" cy="12" r="3" /><path d="M10 9v6" /><circle cx="17" cy="12" r="3" /><path d="M14 7v8" />
-    </>
-  ),
-  AlignLeft: mkSvg(
-    <>
-      <path d="M21 12H3"/><path d="M15 6H3"/><path d="M17 18H3"/>
-    </>
-  ),
   PinFill: (p: SVGProps<SVGSVGElement>) => (
     <svg
       {...p}
@@ -226,32 +195,10 @@ export const Ic = {
       <path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V17z" />
     </svg>
   ),
-  StarFill: (p: SVGProps<SVGSVGElement>) => (
-    <svg
-      {...p}
-      viewBox="0 0 24 24"
-      fill={C.amber}
-      stroke={C.amber}
-      strokeWidth={1.5}
-      strokeLinecap="round"
-    >
-      <polygon points="12,2 15.09,8.26 22,9.27 17,14.14 18.18,21.02 12,17.77 5.82,21.02 7,14.14 2,9.27 8.91,8.26" />
-    </svg>
-  ),
   Plus: mkSvg(
     <>
       <line x1="12" y1="5" x2="12" y2="19" />
       <line x1="5" y1="12" x2="19" y2="12" />
-    </>,
-  ),
-  GripVertical: mkSvg(
-    <>
-      <circle cx="9" cy="5" r="1" fill="currentColor" stroke="none" />
-      <circle cx="9" cy="12" r="1" fill="currentColor" stroke="none" />
-      <circle cx="9" cy="19" r="1" fill="currentColor" stroke="none" />
-      <circle cx="15" cy="5" r="1" fill="currentColor" stroke="none" />
-      <circle cx="15" cy="12" r="1" fill="currentColor" stroke="none" />
-      <circle cx="15" cy="19" r="1" fill="currentColor" stroke="none" />
     </>,
   ),
   Note: mkSvg(
@@ -272,14 +219,6 @@ export const Ic = {
     <>
       <line x1="19" y1="12" x2="5" y2="12" />
       <polyline points="12 19 5 12 12 5" />
-    </>,
-  ),
-  Hash: mkSvg(
-    <>
-      <line x1="4" y1="9" x2="20" y2="9" />
-      <line x1="4" y1="15" x2="20" y2="15" />
-      <line x1="10" y1="3" x2="8" y2="21" />
-      <line x1="16" y1="3" x2="14" y2="21" />
     </>,
   ),
   H1: mkSvg(
@@ -357,19 +296,6 @@ export const Ic = {
       <line x1="12" y1="15" x2="12" y2="3" />
     </>,
   ),
-  Globe: mkSvg(
-    <>
-      <circle cx="12" cy="12" r="10" />
-      <line x1="2" y1="12" x2="22" y2="12" />
-      <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
-    </>,
-  ),
-  Mail: mkSvg(
-    <>
-      <path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z" />
-      <polyline points="22,6 12,13 2,6" />
-    </>,
-  ),
   Translate: mkSvg(
     <>
       <path d="m5 8 6 6" />
@@ -396,20 +322,12 @@ export const Ic = {
     </>,
   ),
   Check: mkSvg(<polyline points="20 6 9 17 4 12" />),
-  Sparkles: mkSvg(
-    <>
-      <path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3z" />
-      <path d="M19 3v4" />
-      <path d="M21 5h-4" />
-    </>,
-  ),
   Pause: mkSvg(
     <>
       <rect x="6" y="4" width="4" height="16" rx="1" />
       <rect x="14" y="4" width="4" height="16" rx="1" />
     </>,
   ),
-  Play: mkSvg(<polygon points="6 4 20 12 6 20 6 4" />),
   Upload: mkSvg(
     <>
       <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
@@ -490,9 +408,6 @@ export const Ic = {
       <line x1="7" y1="16" x2="17" y2="16" />
     </>,
   ),
-  Shield: mkSvg(
-    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />,
-  ),
   Save: mkSvg(
     <>
       <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z" />
@@ -501,14 +416,3 @@ export const Ic = {
     </>,
   ),
 };
-
-export const TYRO_STAR_PATH =
-  "M50 7 C51.6 7 52.3 8.1 52.3 10.2 L52.3 33.5 C52.3 39.2 55.2 41.6 60.4 39.2 L83.8 27.6 C85.4 26.8 87.0 27.3 87.6 28.6 C88.2 29.9 87.6 31.3 86.0 32.1 L68.8 41.4 C64.2 43.8 64.2 47.4 69.2 47.7 L90.0 47.7 C91.8 47.7 93.0 48.7 93.0 50.0 C93.0 51.3 91.8 52.3 90.0 52.3 L69.2 52.3 C64.2 52.6 64.2 56.2 68.8 58.6 L86.0 67.9 C87.6 68.7 88.2 70.1 87.6 71.4 C87.0 72.7 85.4 73.2 83.8 72.4 L60.4 60.8 C55.2 58.4 52.3 60.8 52.3 66.5 L52.3 89.8 C52.3 91.9 51.6 93 50 93 C48.4 93 47.7 91.9 47.7 89.8 L47.7 66.5 C47.7 60.8 44.8 58.4 39.6 60.8 L16.2 72.4 C14.6 73.2 13.0 72.7 12.4 71.4 C11.8 70.1 12.4 68.7 14.0 67.9 L31.2 58.6 C35.8 56.2 35.8 52.6 30.8 52.3 L10.0 52.3 C8.2 52.3 7.0 51.3 7.0 50.0 C7.0 48.7 8.2 47.7 10.0 47.7 L30.8 47.7 C35.8 47.4 35.8 43.8 31.2 41.4 L14.0 32.1 C12.4 31.3 11.8 29.9 12.4 28.6 C13.0 27.3 14.6 26.8 16.2 27.6 L39.6 39.2 C44.8 41.6 47.7 39.2 47.7 33.5 L47.7 10.2 C47.7 8.1 48.4 7 50 7 Z";
-
-export function TyroLogo({ size = 28, color = "#FAFAFA" }: { size?: number; color?: string }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 100 100" fill="none">
-      <path d={TYRO_STAR_PATH} fill={color} opacity="0.94" />
-    </svg>
-  );
-}

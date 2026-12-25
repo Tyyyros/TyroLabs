@@ -68,16 +68,7 @@ button {
   }
 }
 
-/* ── TyroLabs 3D horizontal spin logo ────────────────────────────────── */
-
-@keyframes tyro-star-spin-3d-slow {
-  0% {
-    transform: rotateY(0deg);
-  }
-  100% {
-    transform: rotateY(360deg);
-  }
-}
+/* ── TyroLabs 3D star pulse & overlay animations ─────────────────────── */
 
 @keyframes tyro-star-pulse {
   0% {
@@ -87,6 +78,17 @@ button {
     transform: scale(1.14);
   }
   100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes dragOverlayFadeIn {
+  from {
+    opacity: 0;
+    transform: scale(0.92);
+  }
+  to {
+    opacity: 1;
     transform: scale(1);
   }
 }

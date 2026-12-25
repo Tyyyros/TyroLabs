@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { AnyClip, ItemType } from "../../types";
 import { useTheme } from "../../lib/theme";
 import { useI18n } from "../../lib/i18n";
@@ -90,14 +90,19 @@ export function EditorPanel({ item, itemType, onSave, onCopyOnly, onClose }: Pro
   const [history, setHistory] = useState<string[]>([]);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [anim, setAnim] = useState(false);
+  const hintTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     requestAnimationFrame(() => setAnim(true));
+    return () => {
+      if (hintTimerRef.current) window.clearTimeout(hintTimerRef.current);
+    };
   }, []);
 
   const showHint = (msg: string) => {
     setFeedback(msg);
-    window.setTimeout(() => setFeedback(null), 2000);
+    if (hintTimerRef.current) window.clearTimeout(hintTimerRef.current);
+    hintTimerRef.current = window.setTimeout(() => setFeedback(null), 2000);
   };
 
   const applyTransform = (fn: (v: string) => string) => {

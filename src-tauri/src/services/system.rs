@@ -1,31 +1,46 @@
-//! Commandes système transverses (info OS, ouverture de fichiers, fenêtre,
-//! diagnostics réseau / hardware / runtimes). Réutilisables par tous les
-//! outils.
+//! Commandes système transverses (info OS, ouverture sécurisée d'URLs,
+//! fenêtre, diagnostics réseau / hardware / runtimes).
 
 use serde::Serialize;
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::io::Read;
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
+use std::sync::OnceLock;
 use std::time::Duration;
-use sysinfo::System;
+use sysinfo::{CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
 use tauri::{AppHandle, Manager};
 
 use crate::error::{ToolError, ToolResult};
 
-/// Mémorise le HWND de la dernière fenêtre externe active avant l'invocation
-/// rapide de TyroLabs (via raccourci global) pour le collage instantané.
-pub struct LastExternalWindow(pub AtomicIsize);
+/// Mémorise le HWND et le PID de la dernière fenêtre externe active avant
+/// l'invocation rapide de TyroLabs (via raccourci global) pour le collage instantané.
+pub struct LastExternalWindow {
+    pub hwnd: AtomicIsize,
+    pub pid: AtomicU32,
+}
 
 impl Default for LastExternalWindow {
     fn default() -> Self {
-        Self(AtomicIsize::new(0))
+        Self {
+            hwnd: AtomicIsize::new(0),
+            pid: AtomicU32::new(0),
+        }
     }
 }
 
+/// Résout un binaire système Windows via `%SystemRoot%` pour empêcher tout
+/// détournement par le `PATH` ou le répertoire courant.
+fn windows_system_binary(relative: &str) -> PathBuf {
+    let root = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    root.join(relative)
+}
+
 /// Affiche ou masque la fenêtre principale via le raccourci global.
-/// Retourne `"shown"` si la fenêtre vient d'être ouverte (session quick-paste)
-/// ou `"hidden"` si elle vient d'être masquée.
 #[tauri::command]
 pub fn toggle_main_window(
     app: AppHandle,
@@ -42,18 +57,31 @@ pub fn toggle_main_window(
     if visible && focused && !minimized {
         let _ = window.hide();
         #[cfg(windows)]
-        restore_hwnd(last_ext.0.load(Ordering::SeqCst));
+        {
+            let h = last_ext.hwnd.load(Ordering::SeqCst);
+            let p = last_ext.pid.load(Ordering::SeqCst);
+            let _ = restore_hwnd(h, p);
+        }
         return Ok("hidden".into());
     }
 
     #[cfg(windows)]
     {
-        use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, GetWindowThreadProcessId,
+        };
         let fg = unsafe { GetForegroundWindow() };
         let main_ptr = window.hwnd().map(|h| h.0 as isize).unwrap_or(0);
         let fg_ptr = fg.0 as isize;
         if fg_ptr != 0 && fg_ptr != main_ptr {
-            last_ext.0.store(fg_ptr, Ordering::SeqCst);
+            let mut pid: u32 = 0;
+            unsafe {
+                GetWindowThreadProcessId(fg, Some(&mut pid));
+            }
+            if pid != 0 {
+                last_ext.hwnd.store(fg_ptr, Ordering::SeqCst);
+                last_ext.pid.store(pid, Ordering::SeqCst);
+            }
         }
     }
 
@@ -63,29 +91,38 @@ pub fn toggle_main_window(
     Ok("shown".into())
 }
 
-/// Masque TyroLabs, rend le focus à la fenêtre précédente et simule `Ctrl+V`.
+/// Masque TyroLabs, rend le focus à la fenêtre précédente (après vérification
+/// stricte HWND + PID + `GetForegroundWindow()`) et simule `Ctrl+V`.
 #[tauri::command]
 pub async fn paste_to_previous_window(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     last_ext: tauri::State<'_, LastExternalWindow>,
 ) -> ToolResult<bool> {
-    let target_hwnd = last_ext.0.load(Ordering::SeqCst);
-    if target_hwnd == 0 {
+    if window.label() != "main" {
+        return Err(ToolError::InvalidInput("fenêtre non autorisée".into()));
+    }
+
+    let target_hwnd = last_ext.hwnd.swap(0, Ordering::SeqCst);
+    let target_pid = last_ext.pid.swap(0, Ordering::SeqCst);
+    if target_hwnd == 0 || target_pid == 0 {
         return Ok(false);
     }
 
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.hide();
-    }
+    let _ = window.hide();
 
+    let _ = app;
     tauri::async_runtime::spawn_blocking(move || {
         #[cfg(windows)]
         {
             std::thread::sleep(Duration::from_millis(65));
-            if !restore_hwnd(target_hwnd) {
+            if !restore_hwnd(target_hwnd, target_pid) {
                 return false;
             }
             std::thread::sleep(Duration::from_millis(45));
+            if !is_expected_foreground(target_hwnd, target_pid) {
+                return false;
+            }
             send_ctrl_v();
             true
         }
@@ -99,24 +136,44 @@ pub async fn paste_to_previous_window(
 }
 
 #[cfg(windows)]
-fn restore_hwnd(raw: isize) -> bool {
-    if raw == 0 {
+fn restore_hwnd(raw: isize, expected_pid: u32) -> bool {
+    if raw == 0 || expected_pid == 0 {
         return false;
     }
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{
-        IsIconic, IsWindow, SetForegroundWindow, ShowWindow, SW_RESTORE,
+        GetWindowThreadProcessId, IsIconic, IsWindow, SetForegroundWindow, ShowWindow, SW_RESTORE,
     };
     unsafe {
         let hwnd = HWND(raw as *mut std::ffi::c_void);
         if !IsWindow(Some(hwnd)).as_bool() {
             return false;
         }
+        let mut current_pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut current_pid));
+        if current_pid != expected_pid {
+            return false;
+        }
         if IsIconic(hwnd).as_bool() {
             let _ = ShowWindow(hwnd, SW_RESTORE);
         }
-        let _ = SetForegroundWindow(hwnd);
-        true
+        SetForegroundWindow(hwnd).as_bool()
+    }
+}
+
+#[cfg(windows)]
+fn is_expected_foreground(raw: isize, expected_pid: u32) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    unsafe {
+        let fg = GetForegroundWindow();
+        let target = HWND(raw as *mut std::ffi::c_void);
+        if fg != target {
+            return false;
+        }
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(fg, Some(&mut pid));
+        pid == expected_pid
     }
 }
 
@@ -144,8 +201,6 @@ fn send_ctrl_v() {
         },
     };
 
-    // Relâche d'abord Alt/Shift au cas où un modificateur serait encore enfoncé,
-    // puis envoie Ctrl+V proprement.
     let inputs = [
         make_key(VK_MENU, true),
         make_key(VK_SHIFT, true),
@@ -181,36 +236,94 @@ pub fn is_production_build() -> bool {
     !cfg!(debug_assertions)
 }
 
-#[tauri::command]
-pub fn set_always_on_top(window: tauri::WebviewWindow, value: bool) -> ToolResult<()> {
-    window
-        .set_always_on_top(value)
-        .map_err(|e| ToolError::Message(e.to_string()))
+/// Valide qu'une URL appartient strictement à la liste blanche (`https`, `http`, `mailto`).
+fn validate_external_url(raw: &str) -> ToolResult<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 4096
+        || trimmed.chars().any(|c| c.is_control())
+        || trimmed.starts_with('/')
+        || trimmed.starts_with('\\')
+    {
+        return Err(ToolError::InvalidInput("URL invalide".into()));
+    }
+    let parsed = url::Url::parse(trimmed)
+        .map_err(|_| ToolError::InvalidInput("URL non reconnue".into()))?;
+    match parsed.scheme() {
+        "https" | "http" | "mailto" => Ok(parsed.as_str().to_string()),
+        _ => Err(ToolError::InvalidInput(
+            "protocole d'URL non autorisé (seuls http, https et mailto sont permis)".into(),
+        )),
+    }
 }
 
+/// Ouvre strictement une URL externe (`http://`, `https://`, `mailto:`) dans
+/// l'application par défaut. Refuse tout fichier local, exécutable, chemin UNC
+/// ou schéma URI dangereux (`file:`, `ms-msdt:`, `shell:`, etc.).
 #[tauri::command]
-pub fn open_file_or_url(path: String) -> ToolResult<()> {
-    if path.trim().is_empty() || path.contains('\0') {
-        return Err(ToolError::InvalidInput("chemin invalide".into()));
+pub fn open_file_or_url(window: tauri::WebviewWindow, path: String) -> ToolResult<()> {
+    if window.label() != "main" {
+        return Err(ToolError::InvalidInput("fenêtre non autorisée".into()));
     }
-    Command::new("explorer")
-        .arg(&path)
+    let safe_url = validate_external_url(&path)?;
+    Command::new(windows_system_binary("explorer.exe"))
+        .arg(&safe_url)
         .spawn()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| ToolError::Message(e.to_string()))?;
     Ok(())
 }
 
+/// Révèle un fichier ou dossier **local existant** dans l'Explorateur Windows
+/// via `/select,<chemin>` sans jamais exécuter le fichier. Refuse UNC et chemins invalides.
 #[tauri::command]
-pub fn open_in_paint(path: String) -> ToolResult<()> {
-    if !path.ends_with(".png") && !path.ends_with(".jpg") && !path.ends_with(".bmp") {
+pub fn reveal_in_explorer(window: tauri::WebviewWindow, path: String) -> ToolResult<()> {
+    if window.label() != "main" {
+        return Err(ToolError::InvalidInput("fenêtre non autorisée".into()));
+    }
+    let trimmed = path.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().any(|c| c.is_control())
+        || trimmed.starts_with(r"\\")
+        || trimmed.starts_with("//")
+        || trimmed.to_ascii_lowercase().starts_with("file:")
+    {
+        return Err(ToolError::InvalidInput("chemin local invalide".into()));
+    }
+    let target = Path::new(trimmed);
+    if !target.exists() {
+        return Err(ToolError::NotFound("fichier ou dossier introuvable".into()));
+    }
+    let canonical = std::fs::canonicalize(target)?;
+    let raw = canonical.to_string_lossy();
+    let clean = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    if clean.starts_with(r"\\") || clean.starts_with("UNC\\") {
         return Err(ToolError::InvalidInput(
-            "format d'image non supporté".into(),
+            "les chemins réseau UNC ne sont pas autorisés".into(),
         ));
     }
-    Command::new("mspaint")
-        .arg(&path)
+    let explorer = windows_system_binary("explorer.exe");
+    if canonical.is_dir() {
+        Command::new(explorer)
+            .arg(clean)
+            .spawn()
+            .map_err(|e| ToolError::Message(e.to_string()))?;
+    } else {
+        Command::new(explorer)
+            .arg(format!("/select,{clean}"))
+            .spawn()
+            .map_err(|e| ToolError::Message(e.to_string()))?;
+    }
+    Ok(())
+}
+
+/// Ouvre une image **de l'historique TyroLabs** (par son `hash` validé) dans MS Paint.
+#[tauri::command]
+pub fn open_in_paint(app: AppHandle, hash: String) -> ToolResult<()> {
+    let file_path = crate::tools::clipboard::commands::resolve_image_path(&app, &hash)?;
+    Command::new(windows_system_binary(r"System32\mspaint.exe"))
+        .arg(&file_path)
         .spawn()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| ToolError::Message(e.to_string()))?;
     Ok(())
 }
 
@@ -268,8 +381,12 @@ pub async fn get_system_info() -> SysInfoResult {
 }
 
 fn collect_system_info() -> SysInfoResult {
-    let mut sys = System::new_all();
-    sys.refresh_all();
+    // Rafraîchit uniquement CPU + RAM (sans énumérer les processus Windows : 10-20× plus rapide).
+    let sys = System::new_with_specifics(
+        RefreshKind::nothing()
+            .with_cpu(CpuRefreshKind::everything())
+            .with_memory(MemoryRefreshKind::nothing().with_ram()),
+    );
 
     let cpu_brand = sys
         .cpus()
@@ -294,11 +411,21 @@ fn collect_system_info() -> SysInfoResult {
         .collect();
 
     let local_ips = collect_local_ips();
-    let ipconfig_text = run_ipconfig();
+
+    // Exécute les sondes externes en parallèle pour réduire la latence totale.
+    let (ipconfig_text, gpus, javas) = std::thread::scope(|s| {
+        let h_ip = s.spawn(run_ipconfig);
+        let h_gpu = s.spawn(collect_gpus);
+        let h_java = s.spawn(collect_javas);
+        (
+            h_ip.join().unwrap_or_default(),
+            h_gpu.join().unwrap_or_default(),
+            h_java.join().unwrap_or_default(),
+        )
+    });
+
     let mac_addresses = parse_macs(&ipconfig_text);
     let dns_servers = parse_dns(&ipconfig_text);
-    let gpus = collect_gpus();
-    let javas = collect_javas();
     let app_version = env!("CARGO_PKG_VERSION").to_string();
 
     SysInfoResult {
@@ -346,7 +473,10 @@ fn collect_local_ips() -> Vec<String> {
 }
 
 fn run_ipconfig() -> String {
-    let output = hidden_command("ipconfig").arg("/all").output().ok();
+    let output = hidden_command(windows_system_binary(r"System32\ipconfig.exe"))
+        .arg("/all")
+        .output()
+        .ok();
     match output {
         Some(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
         _ => String::new(),
@@ -364,10 +494,11 @@ fn parse_macs(ipconfig: &str) -> Vec<String> {
         if line.contains("Physical Address") || line.contains("Adresse physique") {
             if let Some(idx) = line.find(':') {
                 let val = line[idx + 1..].trim().to_string();
-                if val.len() == 17 && val.chars().filter(|c| *c == '-' || *c == ':').count() == 5 {
-                    if seen.insert(val.clone()) {
-                        macs.push(val);
-                    }
+                if val.len() == 17
+                    && val.chars().filter(|c| *c == '-' || *c == ':').count() == 5
+                    && seen.insert(val.clone())
+                {
+                    macs.push(val);
                 }
             }
         }
@@ -414,8 +545,6 @@ fn looks_like_ip(s: &str) -> bool {
             .all(|c| c.is_ascii_hexdigit() || c == '.' || c == ':' || c == '%')
 }
 
-/// Récupère les GPUs via PowerShell CIM (compatible Windows 10 et Windows 11 24H2+
-/// où `wmic` a été retiré), avec fallback `wmic` si PowerShell échoue.
 fn collect_gpus() -> Vec<GpuInfo> {
     if let Some(gpus) = collect_gpus_cim() {
         if !gpus.is_empty() {
@@ -426,7 +555,8 @@ fn collect_gpus() -> Vec<GpuInfo> {
 }
 
 fn collect_gpus_cim() -> Option<Vec<GpuInfo>> {
-    let output = hidden_command("powershell")
+    let ps_path = windows_system_binary(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    let output = hidden_command(ps_path)
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -459,7 +589,8 @@ fn collect_gpus_cim() -> Option<Vec<GpuInfo>> {
 }
 
 fn collect_gpus_wmic() -> Vec<GpuInfo> {
-    let Ok(output) = hidden_command("wmic")
+    let wmic_path = windows_system_binary(r"System32\wbem\WMIC.exe");
+    let Ok(output) = hidden_command(wmic_path)
         .args([
             "path",
             "Win32_VideoController",
@@ -501,14 +632,34 @@ fn collect_gpus_wmic() -> Vec<GpuInfo> {
     gpus
 }
 
+/// Lit la version Java depuis le fichier `<jdk_root>/release` (`JAVA_VERSION="..."`)
+/// sans exécuter `java.exe` (instantané et immunisé contre l'exécution de binaires
+/// pointés par un `JAVA_HOME` non fiable).
+fn read_java_release_version(jdk_root: &Path) -> Option<String> {
+    let content = std::fs::read_to_string(jdk_root.join("release")).ok()?;
+    for line in content.lines() {
+        if let Some(rest) = line.trim().strip_prefix("JAVA_VERSION=") {
+            let clean = rest.trim().trim_matches('"').trim();
+            if !clean.is_empty() {
+                return Some(clean.to_string());
+            }
+        }
+    }
+    None
+}
+
 fn collect_javas() -> Vec<JavaInfo> {
     let mut found: Vec<JavaInfo> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
 
-    let mut candidates: Vec<PathBuf> = Vec::new();
+    // (jdk_root, trusted_program_files)
+    let mut candidates: Vec<(PathBuf, bool)> = Vec::new();
 
     if let Ok(java_home) = std::env::var("JAVA_HOME") {
-        candidates.push(PathBuf::from(java_home).join("bin").join("java.exe"));
+        let root = PathBuf::from(java_home);
+        if root.join("bin").join("java.exe").exists() {
+            candidates.push((root, false));
+        }
     }
     for env in ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"] {
         if let Ok(base) = std::env::var(env) {
@@ -522,9 +673,9 @@ fn collect_javas() -> Vec<JavaInfo> {
                 let dir = PathBuf::from(&base).join(vendor);
                 if let Ok(entries) = std::fs::read_dir(&dir) {
                     for entry in entries.flatten() {
-                        let path = entry.path().join("bin").join("java.exe");
-                        if path.exists() {
-                            candidates.push(path);
+                        let root = entry.path();
+                        if root.join("bin").join("java.exe").exists() {
+                            candidates.push((root, true));
                         }
                     }
                 }
@@ -532,12 +683,21 @@ fn collect_javas() -> Vec<JavaInfo> {
         }
     }
 
-    for path in candidates {
-        let key = path.display().to_string();
+    for (root, trusted_dir) in candidates {
+        let java_exe = root.join("bin").join("java.exe");
+        let key = java_exe.display().to_string();
         if !seen.insert(key.clone()) {
             continue;
         }
-        let version = run_java_version(&path).unwrap_or_else(|| "?".into());
+        let version = read_java_release_version(&root)
+            .or_else(|| {
+                if trusted_dir {
+                    run_java_version(&java_exe)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_else(|| "?".into());
         found.push(JavaInfo {
             path: key,
             version,
@@ -564,25 +724,31 @@ fn run_java_version(path: &PathBuf) -> Option<String> {
     None
 }
 
+static IP_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+
 #[tauri::command]
 pub async fn get_public_ip() -> ToolResult<String> {
     tauri::async_runtime::spawn_blocking(|| {
-        let agent = ureq::AgentBuilder::new()
-            .timeout(Duration::from_secs(4))
-            .build();
+        let agent = IP_AGENT.get_or_init(|| {
+            ureq::AgentBuilder::new()
+                .timeout(Duration::from_secs(4))
+                .redirects(0)
+                .build()
+        });
         let resp = agent
             .get("https://api.ipify.org")
             .call()
             .map_err(|e| ToolError::Message(format!("public ip lookup failed: {e}")))?;
-        let text = resp
-            .into_string()
-            .map_err(|e| ToolError::Message(format!("public ip read failed: {e}")))?
-            .trim()
-            .to_string();
-        if text.is_empty() {
-            return Err(ToolError::Message("empty response".into()));
-        }
-        Ok(text)
+        let mut buf = Vec::new();
+        resp.into_reader()
+            .take(128)
+            .read_to_end(&mut buf)
+            .map_err(|e| ToolError::Message(format!("public ip read failed: {e}")))?;
+        let text = String::from_utf8_lossy(&buf).trim().to_string();
+        let parsed: IpAddr = text
+            .parse()
+            .map_err(|_| ToolError::Message("invalid ip response".into()))?;
+        Ok(parsed.to_string())
     })
     .await
     .map_err(|e| ToolError::Message(format!("join error: {e}")))?
@@ -599,5 +765,18 @@ mod tests {
         assert!(looks_like_ip("fe80::1"));
         assert!(!looks_like_ip("hello"));
         assert!(!looks_like_ip(""));
+    }
+
+    #[test]
+    fn validate_external_url_enforces_strict_allowlist() {
+        assert!(validate_external_url("https://github.com/Tyyyros/tyrolabs").is_ok());
+        assert!(validate_external_url("http://example.com").is_ok());
+        assert!(validate_external_url("mailto:test@example.com").is_ok());
+        assert!(validate_external_url(r"C:\Windows\System32\calc.exe").is_err());
+        assert!(validate_external_url(r"\\attacker\share\evil.exe").is_err());
+        assert!(validate_external_url("file:///C:/Windows/win.ini").is_err());
+        assert!(validate_external_url("ms-msdt:/id").is_err());
+        assert!(validate_external_url("javascript:alert(1)").is_err());
+        assert!(validate_external_url("/e,/root,C:\\").is_err());
     }
 }

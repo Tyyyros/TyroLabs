@@ -9,6 +9,7 @@ import { useTheme } from "../../../../lib/theme";
 import { useI18n } from "../../../../lib/i18n";
 import type { StringKey } from "../../../../lib/strings";
 import { C, hexToRgba } from "../../../../lib/colors";
+import { isSafeExternalUrl } from "../../../../lib/clips";
 import { Ic } from "../../../icons";
 import { SlashCommand } from "./extensions/SlashCommand";
 import { ImagePaste } from "./extensions/ImagePaste";
@@ -121,7 +122,14 @@ export function RichTextEditor({ value, onChange }: Props) {
     tRef.current = t;
   }, [t]);
 
-  const initialContent = useMemo(() => safeParse(value) ?? value ?? "", [value]);
+  // Parsé une seule fois au montage (évite JSON.parse à chaque frappe).
+  const initialContentRef = useRef<unknown>(undefined);
+  if (initialContentRef.current === undefined) {
+    initialContentRef.current = safeParse(value) ?? value ?? "";
+  }
+
+  // Suit la dernière valeur synchronisée (évite double JSON.parse + JSON.stringify à chaque frappe).
+  const lastSyncedValueRef = useRef(value);
 
   const slashItems = useMemo(
     () =>
@@ -155,6 +163,8 @@ export function RichTextEditor({ value, onChange }: Props) {
       Link.configure({
         openOnClick: false,
         autolink: true,
+        protocols: ["http", "https", "mailto"],
+        validate: (href) => isSafeExternalUrl(href),
         HTMLAttributes: {
           rel: "noopener noreferrer",
           class: "tyrolabs-rte-link",
@@ -167,7 +177,7 @@ export function RichTextEditor({ value, onChange }: Props) {
       ImagePaste,
       SlashCommand.configure({ items: slashItems }),
     ],
-    content: initialContent,
+    content: initialContentRef.current as never,
     editorProps: {
       attributes: {
         class: "tyrolabs-rte-content",
@@ -176,7 +186,7 @@ export function RichTextEditor({ value, onChange }: Props) {
         const target = (event.target as HTMLElement | null)?.closest("a.tyrolabs-rte-link");
         if (target && (event.ctrlKey || event.metaKey)) {
           const href = target.getAttribute("href");
-          if (href) {
+          if (href && isSafeExternalUrl(href)) {
             event.preventDefault();
             invoke("open_file_or_url", { path: href }).catch(console.error);
             return true;
@@ -186,13 +196,13 @@ export function RichTextEditor({ value, onChange }: Props) {
       },
     },
     onUpdate({ editor }) {
-      const json = editor.getJSON();
-      onChangeRef.current(JSON.stringify(json));
+      const serialized = JSON.stringify(editor.getJSON());
+      lastSyncedValueRef.current = serialized;
+      onChangeRef.current(serialized);
     },
   });
 
-  // Sync external value (note swap or external clip append) without rebuilding the editor.
-  const lastSyncedValueRef = useRef(value);
+  // Sync uniquement en cas de changement externe (changement de note ou ajout de clip).
   useEffect(() => {
     if (!editor) return;
     if (value === lastSyncedValueRef.current) return;

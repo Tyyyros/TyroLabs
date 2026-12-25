@@ -103,7 +103,6 @@ export type AmbientPattern = "dots" | "grid" | "grain" | "none";
 export interface Theme {
   id: ThemeId;
   name: string;
-  desc: string;
   accent: string;
   accentRGB: string;
   /** Secondary ambient glow color (hex) for soft radial depth. */
@@ -111,9 +110,6 @@ export interface Theme {
   fontUI: string;
   fontMono: string;
   iconStroke: number;
-  logoPrefix: string;
-  logoSuffix: string;
-  logoLetterSpacing: string;
   bg: string;
   sidebar: string;
   /** Elevated card / input surface. */

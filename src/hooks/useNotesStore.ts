@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
@@ -19,14 +19,25 @@ export interface NotesStore {
   createCollection: (args: { name: string; icon: string; color: string }) => Promise<Collection>;
   updateCollection: (id: string, args: { name: string; icon: string; color: string }) => Promise<void>;
   deleteCollection: (id: string) => Promise<void>;
-  exportMarkdown: (id: string) => Promise<string>;
-  writeFile: (path: string, content: string) => Promise<void>;
+  exportNoteToFile: (defaultFilename: string, markdownContent: string) => Promise<boolean>;
   reloadAll: () => Promise<void>;
 }
 
-function upsertById<T extends { id: string }>(list: T[], item: T): T[] {
+function upsertNote(list: Note[], item: Note): Note[] {
   const idx = list.findIndex((x) => x.id === item.id);
   if (idx === -1) return [item, ...list];
+  const prev = list[idx];
+  // Évite un double re-render lorsque l'event `notes://changed` renvoie la même version déjà appliquée.
+  if (
+    prev.updated_at === item.updated_at &&
+    prev.title === item.title &&
+    prev.body === item.body &&
+    prev.pinned === item.pinned &&
+    prev.collection_id === item.collection_id &&
+    prev.tags.length === item.tags.length
+  ) {
+    return list;
+  }
   const next = list.slice();
   next[idx] = item;
   return next;
@@ -37,20 +48,44 @@ export function useNotesStore(): NotesStore {
   const [collections, setCollections] = useState<Collection[]>([]);
 
   useEffect(() => {
-    invoke<Note[]>("get_notes").then(setNotes).catch((e) => console.error("[get_notes]", e));
+    let cancelled = false;
+    invoke<Note[]>("get_notes")
+      .then((list) => {
+        if (!cancelled) setNotes(list);
+      })
+      .catch((e) => console.error("[get_notes]", e));
     invoke<Collection[]>("get_note_collections")
-      .then(setCollections)
+      .then((cols) => {
+        if (!cancelled) setCollections(cols);
+      })
       .catch((e) => console.error("[get_note_collections]", e));
 
-    const unlistenChanged = listen<Note>("notes://changed", (e) => {
-      setNotes((prev) => upsertById(prev, e.payload));
+    let unlistenChanged: (() => void) | undefined;
+    let unlistenDeleted: (() => void) | undefined;
+
+    listen<Note>("notes://changed", (e) => {
+      if (!cancelled) setNotes((prev) => upsertNote(prev, e.payload));
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlistenChanged = fn;
     });
-    const unlistenDeleted = listen<string>("notes://deleted", (e) => {
-      setNotes((prev) => prev.filter((n) => n.id !== e.payload));
+
+    listen<string>("notes://deleted", (e) => {
+      if (!cancelled) {
+        setNotes((prev) => {
+          const next = prev.filter((n) => n.id !== e.payload);
+          return next.length === prev.length ? prev : next;
+        });
+      }
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlistenDeleted = fn;
     });
+
     return () => {
-      unlistenChanged.then((fn) => fn());
-      unlistenDeleted.then((fn) => fn());
+      cancelled = true;
+      unlistenChanged?.();
+      unlistenDeleted?.();
     };
   }, []);
 
@@ -61,13 +96,13 @@ export function useNotesStore(): NotesStore {
       collectionId: args.collection_id ?? null,
       tags: args.tags ?? null,
     });
-    setNotes((prev) => upsertById(prev, note));
+    setNotes((prev) => upsertNote(prev, note));
     return note;
   }, []);
 
   const updateNote = useCallback<NotesStore["updateNote"]>(async (id, patch) => {
     const note = await invoke<Note>("update_note", { id, patch });
-    setNotes((prev) => upsertById(prev, note));
+    setNotes((prev) => upsertNote(prev, note));
     return note;
   }, []);
 
@@ -112,13 +147,15 @@ export function useNotesStore(): NotesStore {
     );
   }, []);
 
-  const exportMarkdown = useCallback<NotesStore["exportMarkdown"]>(async (id) => {
-    return await invoke<string>("export_note_markdown", { id });
-  }, []);
-
-  const writeFile = useCallback<NotesStore["writeFile"]>(async (path, content) => {
-    await invoke("write_note_to_file", { path, content });
-  }, []);
+  const exportNoteToFile = useCallback<NotesStore["exportNoteToFile"]>(
+    async (defaultFilename, markdownContent) => {
+      return await invoke<boolean>("export_note_to_markdown_file", {
+        defaultFilename,
+        markdownContent,
+      });
+    },
+    [],
+  );
 
   const reloadAll = useCallback(async () => {
     try {
@@ -133,18 +170,32 @@ export function useNotesStore(): NotesStore {
     }
   }, []);
 
-  return {
-    notes,
-    collections,
-    createNote,
-    updateNote,
-    deleteNote,
-    setNotesCollection,
-    createCollection,
-    updateCollection,
-    deleteCollection,
-    exportMarkdown,
-    writeFile,
-    reloadAll,
-  };
+  return useMemo(
+    () => ({
+      notes,
+      collections,
+      createNote,
+      updateNote,
+      deleteNote,
+      setNotesCollection,
+      createCollection,
+      updateCollection,
+      deleteCollection,
+      exportNoteToFile,
+      reloadAll,
+    }),
+    [
+      notes,
+      collections,
+      createNote,
+      updateNote,
+      deleteNote,
+      setNotesCollection,
+      createCollection,
+      updateCollection,
+      deleteCollection,
+      exportNoteToFile,
+      reloadAll,
+    ],
+  );
 }

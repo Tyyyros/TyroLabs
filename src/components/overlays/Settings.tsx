@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
-import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import type { BackupSummary, ClipboardSettings, Theme, ThemeId } from "../../types";
 import { THEMES } from "../../themes";
 import { useTheme } from "../../lib/theme";
@@ -70,15 +69,10 @@ export function Settings({
 
   const handleExportZip = async () => {
     if (backupBusy) return;
-    const today = new Date().toISOString().slice(0, 10).replace(/-/g, "");
-    const dest = await saveDialog({
-      defaultPath: `tyrolabs-backup-${today}.zip`,
-      filters: [{ name: "TyroLabs Backup", extensions: ["zip"] }],
-    });
-    if (!dest) return;
     setBackupBusy("export");
     try {
-      const summary = await invoke<BackupSummary>("export_backup_zip", { destPath: dest });
+      const summary = await invoke<BackupSummary | null>("export_backup_zip");
+      if (!summary) return;
       fire(
         t("toast.backup.exported", {
           clips: summary.clips_count,
@@ -96,14 +90,10 @@ export function Settings({
 
   const handleImportZip = async () => {
     if (backupBusy) return;
-    const selected = await openDialog({
-      multiple: false,
-      filters: [{ name: "TyroLabs Backup", extensions: ["zip"] }],
-    });
-    if (!selected || Array.isArray(selected)) return;
     setBackupBusy("import");
     try {
-      const summary = await invoke<BackupSummary>("import_backup_zip", { srcPath: selected });
+      const summary = await invoke<BackupSummary | null>("import_backup_zip");
+      if (!summary) return;
       fire(
         t("toast.backup.imported", {
           clips: summary.clips_count,
@@ -497,35 +487,43 @@ function Row({
   );
 }
 
+function LanguageBtn({
+  active,
+  label,
+  onClick,
+}: {
+  active: boolean;
+  label: string;
+  onClick: () => void;
+}) {
+  const theme = useTheme();
+  return (
+    <button
+      onClick={onClick}
+      style={{
+        padding: "5px 12px",
+        fontSize: 12,
+        fontFamily: theme.fontUI,
+        fontWeight: active ? 600 : 400,
+        background: active ? hexToRgba(theme.accent, 0.16) : C.surface2,
+        border: `1px solid ${active ? theme.accent : C.border}`,
+        borderRadius: 7,
+        color: active ? theme.accent : C.t1,
+        cursor: "pointer",
+        transition: "all 0.12s",
+      }}
+    >
+      {label}
+    </button>
+  );
+}
+
 function LanguagePicker({ lang, onChange }: { lang: Lang; onChange: (l: Lang) => void }) {
   const { t } = useI18n();
-  const theme = useTheme();
-  const Btn = ({ value, label }: { value: Lang; label: string }) => {
-    const active = lang === value;
-    return (
-      <button
-        onClick={() => onChange(value)}
-        style={{
-          padding: "5px 12px",
-          fontSize: 12,
-          fontFamily: theme.fontUI,
-          fontWeight: active ? 600 : 400,
-          background: active ? hexToRgba(theme.accent, 0.16) : C.surface2,
-          border: `1px solid ${active ? theme.accent : C.border}`,
-          borderRadius: 7,
-          color: active ? theme.accent : C.t1,
-          cursor: "pointer",
-          transition: "all 0.12s",
-        }}
-      >
-        {label}
-      </button>
-    );
-  };
   return (
     <div style={{ display: "flex", gap: 6 }}>
-      <Btn value="fr" label={t("settings.language.fr")} />
-      <Btn value="en" label={t("settings.language.en")} />
+      <LanguageBtn active={lang === "fr"} label={t("settings.language.fr")} onClick={() => onChange("fr")} />
+      <LanguageBtn active={lang === "en"} label={t("settings.language.en")} onClick={() => onChange("en")} />
     </div>
   );
 }

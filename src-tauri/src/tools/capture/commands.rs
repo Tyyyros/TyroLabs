@@ -6,12 +6,13 @@ use tauri::Emitter;
 use tauri::{AppHandle, Manager};
 
 use crate::error::{ToolError, ToolResult};
-use crate::models::{now_date_time, Clip, WindowRect};
+use crate::models::{next_monotonic_id, now_date_time, Clip, WindowRect};
 use crate::tools::capture::state::{CaptureMode, CaptureState, MonitorRect, StagedCapture};
 use crate::tools::capture::windows::get_open_windows;
 use crate::tools::clipboard::state::{ClipboardState, SuppressState};
 use crate::tools::clipboard::storage::{
-    delete_image_file, hash_image_bytes, save_history, truncate_history,
+    delete_unreferenced_image_files, hash_image_bytes, save_history, save_rgba_fast_png,
+    truncate_history,
 };
 use serde::Serialize;
 
@@ -22,14 +23,18 @@ use ::windows_future::AsyncStatus;
 
 const STAGING_FILE: &str = "_staging.png";
 const CAPTURES_DIR: &str = "captures";
-/// Délai après `minimize()` pour laisser DWM rafraîchir le buffer écran.
-/// Avec les transitions DWM désactivées sur la fenêtre principale (cf. lib.rs),
-/// le minimize est instantané, donc 30 ms suffit.
 const HIDE_REDRAW_MS: u64 = 30;
 
-/// Capture le screenshot d'un moniteur et l'écrit en PNG **fast compression**
-/// (~3-5× plus rapide que le PNG par défaut). Renvoie aussi l'image RGBA en
-/// mémoire pour permettre un crop ultérieur sans re-décodage disque.
+/// Nettoie tout fichier `_staging.png` orphelin laissé par un crash précédent.
+pub fn cleanup_stale_staging(app: &AppHandle) {
+    if let Ok(app_data) = app.path().app_data_dir() {
+        let stale = app_data.join(CAPTURES_DIR).join(STAGING_FILE);
+        if stale.exists() {
+            let _ = std::fs::remove_file(stale);
+        }
+    }
+}
+
 fn capture_monitor_to_disk(
     screen: &screenshots::Screen,
     path: &Path,
@@ -61,7 +66,6 @@ fn capture_monitor_to_disk(
     Ok(img)
 }
 
-/// Retourne le moniteur sous le curseur souris (multi-écran), sinon celui de la fenêtre principale.
 fn resolve_target_monitor(main: &tauri::WebviewWindow) -> ToolResult<tauri::Monitor> {
     #[cfg(windows)]
     {
@@ -86,14 +90,10 @@ fn resolve_target_monitor(main: &tauri::WebviewWindow) -> ToolResult<tauri::Moni
         }
     }
 
-    main.current_monitor()
-        .map_err(|e| ToolError::Message(e.to_string()))?
+    main.current_monitor()?
         .ok_or_else(|| ToolError::Message("moniteur courant inconnu".into()))
 }
 
-/// Capture le moniteur sous le curseur, énumère les fenêtres visibles, prépare l'overlay.
-/// L'overlay (pré-spawné caché au boot) est repositionné puis notifié via event ;
-/// il se montre lui-même une fois l'image préchargée (pas de flash).
 #[tauri::command]
 pub async fn prepare_capture(
     app: AppHandle,
@@ -114,10 +114,14 @@ pub async fn prepare_capture(
         main.is_visible().unwrap_or(false) && !main.is_minimized().unwrap_or(false);
     if was_visible {
         let _ = main.minimize();
-        std::thread::sleep(Duration::from_millis(HIDE_REDRAW_MS));
     }
 
-    let result = (|| -> ToolResult<StagedCapture> {
+    let app_data = app.path().app_data_dir()?;
+    let staged_res = tauri::async_runtime::spawn_blocking(move || -> ToolResult<StagedCapture> {
+        if was_visible {
+            std::thread::sleep(Duration::from_millis(HIDE_REDRAW_MS));
+        }
+
         let screens = screenshots::Screen::all().map_err(|e| e.to_string())?;
         let screen = screens
             .iter()
@@ -125,12 +129,8 @@ pub async fn prepare_capture(
             .or_else(|| screens.first())
             .ok_or(ToolError::Message("aucun écran détecté".into()))?;
 
-        let app_data = app
-            .path()
-            .app_data_dir()
-            .map_err(|e| ToolError::Message(e.to_string()))?;
         let staging_dir = app_data.join(CAPTURES_DIR);
-        std::fs::create_dir_all(&staging_dir).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&staging_dir)?;
         let staging_path = staging_dir.join(STAGING_FILE);
 
         let rgba = capture_monitor_to_disk(screen, &staging_path)?;
@@ -171,9 +171,11 @@ pub async fn prepare_capture(
             image: Some(Arc::new(rgba)),
             main_was_visible: was_visible,
         })
-    })();
+    })
+    .await
+    .map_err(|e| ToolError::Message(format!("capture join: {e}")))?;
 
-    let staged = match result {
+    let staged = match staged_res {
         Ok(s) => s,
         Err(e) => {
             if was_visible {
@@ -185,7 +187,10 @@ pub async fn prepare_capture(
         }
     };
 
-    *capture.staging.lock().expect("capture staging poisoned") = Some(staged.clone());
+    *capture
+        .staging
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some(staged);
 
     let overlay = app
         .get_webview_window("capture")
@@ -202,32 +207,29 @@ pub async fn prepare_capture(
     Ok(())
 }
 
-/// Renvoie la capture préparée à l'overlay (chemin du PNG + fenêtres locales).
 #[tauri::command]
 pub fn get_capture_data(capture: tauri::State<'_, CaptureState>) -> ToolResult<StagedCapture> {
     capture
         .staging
         .lock()
-        .expect("capture staging poisoned")
+        .unwrap_or_else(|e| e.into_inner())
         .clone()
         .ok_or(ToolError::Message("aucune capture préparée".into()))
 }
 
-/// Annule la capture en cours (Esc dans l'overlay).
 #[tauri::command]
 pub fn cancel_capture(app: AppHandle, capture: tauri::State<'_, CaptureState>) {
     if let Some(staged) = capture
         .staging
         .lock()
-        .expect("capture staging poisoned")
+        .unwrap_or_else(|e| e.into_inner())
         .take()
     {
         restore_main_and_cleanup_staging(&app, &staged.image_path, staged.main_was_visible);
     }
 }
 
-/// Découpe la capture préparée à la zone donnée, l'enregistre dans l'historique
-/// ET la copie directement dans le presse-papiers OS (Ctrl+V prêt).
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn save_capture_area(
     app: AppHandle,
@@ -246,7 +248,7 @@ pub async fn save_capture_area(
     let staged = capture
         .staging
         .lock()
-        .expect("capture staging poisoned")
+        .unwrap_or_else(|e| e.into_inner())
         .take()
         .ok_or(ToolError::Message("aucune capture préparée".into()))?;
 
@@ -258,51 +260,84 @@ pub async fn save_capture_area(
         ))?
         .clone();
 
-    let img_w = rgba.width() as i64;
-    let img_h = rgba.height() as i64;
-    let cx = (x as i64).clamp(0, img_w.saturating_sub(1));
-    let cy = (y as i64).clamp(0, img_h.saturating_sub(1));
-    let cw = (width as i64).min(img_w - cx).max(1) as u32;
-    let ch = (height as i64).min(img_h - cy).max(1) as u32;
+    let app_data = app.path().app_data_dir()?;
+    let suppress_arc = Arc::clone(&suppress.0);
 
-    let cropped = image::imageops::crop_imm(&*rgba, cx as u32, cy as u32, cw, ch).to_image();
+    let (id, name, hash, cw, ch, date, time) = tauri::async_runtime::spawn_blocking(
+        move || -> ToolResult<(u64, String, String, u32, u32, String, String)> {
+            let img_w = rgba.width() as i64;
+            let img_h = rgba.height() as i64;
+            let cx = (x as i64).clamp(0, img_w.saturating_sub(1));
+            let cy = (y as i64).clamp(0, img_h.saturating_sub(1));
+            let cw = (width as i64).min(img_w - cx).max(1) as u32;
+            let ch = (height as i64).min(img_h - cy).max(1) as u32;
 
-    let (date, time) = now_date_time();
-    let id = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64;
-    let now = chrono::Local::now();
-    let name = now.format("capture_%d%m%y_%H%M%S").to_string();
-    let hash = format!("cap_{}", id);
+            let cropped =
+                image::imageops::crop_imm(&*rgba, cx as u32, cy as u32, cw, ch).to_image();
 
-    let app_data = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| ToolError::Message(e.to_string()))?;
-    let img_dir = app_data.join("images");
-    std::fs::create_dir_all(&img_dir).map_err(|e| e.to_string())?;
-    let file_path = img_dir.join(format!("{}.png", hash));
-    cropped.save(&file_path).map_err(|e| e.to_string())?;
+            let (date, time) = now_date_time();
+            let id = next_monotonic_id();
+            let now = chrono::Local::now();
+            let name = now.format("capture_%d%m%y_%H%M%S").to_string();
+            let hash = format!("cap_{}", id);
 
-    // Copier la capture dans le presse-papiers OS (Ctrl+V prêt), tout en
-    // prévenant le watcher pour éviter un doublon dans l'historique.
-    let raw_bytes = cropped.as_raw().clone();
-    let cb_hash = hash_image_bytes(&raw_bytes);
-    {
-        let mut guard = suppress.0.lock().expect("suppress lock poisoned");
-        guard.image_hash = Some(cb_hash);
-    }
-    if let Ok(mut cb) = arboard::Clipboard::new() {
-        let img_data = arboard::ImageData {
-            width: cw as usize,
-            height: ch as usize,
-            bytes: std::borrow::Cow::Owned(raw_bytes),
-        };
-        if cb.set_image(img_data).is_err() {
-            suppress.0.lock().expect("suppress lock poisoned").image_hash = None;
-        }
-    }
+            let img_dir = app_data.join("images");
+            std::fs::create_dir_all(&img_dir)?;
+            let file_path = img_dir.join(format!("{}.png", hash));
+            save_rgba_fast_png(&file_path, cw, ch, cropped.as_raw())
+                .map_err(|e| ToolError::Message(format!("capture png: {e}")))?;
+
+            // Copie coordonnée dans le presse-papiers OS via `clipboard_io_lock()`.
+            let raw_bytes = cropped.into_raw();
+            let cb_hash = hash_image_bytes(&raw_bytes);
+            {
+                let mut guard = suppress_arc.lock().unwrap_or_else(|e| e.into_inner());
+                guard.image_hash = Some(cb_hash);
+            }
+
+            let _io_guard = crate::tools::clipboard::clipboard_io_lock()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let mut copied = false;
+            for attempt in 0..5 {
+                if attempt > 0 {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                if let Ok(mut cb) = arboard::Clipboard::new() {
+                    let img_data = arboard::ImageData {
+                        width: cw as usize,
+                        height: ch as usize,
+                        bytes: std::borrow::Cow::Borrowed(&raw_bytes),
+                    };
+                    if cb.set_image(img_data).is_ok() {
+                        copied = true;
+                        break;
+                    }
+                }
+            }
+            if copied {
+                #[cfg(windows)]
+                {
+                    let seq = crate::tools::clipboard::win_files::clipboard_sequence_number();
+                    if seq != 0 {
+                        suppress_arc
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clipboard_seq = Some(seq);
+                    }
+                }
+            } else {
+                suppress_arc
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .image_hash = None;
+            }
+
+            Ok((id, name, hash, cw, ch, date, time))
+        },
+    )
+    .await
+    .map_err(|e| ToolError::Message(format!("save_capture join: {e}")))??;
 
     let clip = Clip {
         id,
@@ -319,20 +354,19 @@ pub async fn save_capture_area(
         source_app: Some("Capture".to_string()),
     };
 
-    {
-        let mut history = clip_state.clips.lock().expect("clips lock poisoned");
+    let (snapshot, removed) = {
+        let mut history = clip_state.clips.lock().unwrap_or_else(|e| e.into_inner());
         history.insert(0, clip.clone());
         let max_history = clip_state
             .settings
             .lock()
-            .expect("clipboard settings lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .max_history;
         let removed = truncate_history(&mut history, max_history);
-        for h in removed {
-            delete_image_file(&app, &h);
-        }
-        save_history(&app, &history);
-    }
+        (history.clone(), removed)
+    };
+    delete_unreferenced_image_files(&app, &snapshot, removed);
+    save_history(&app, &snapshot);
 
     let _ = app.emit("clipboard://new-item", &clip);
     restore_main_and_cleanup_staging(&app, &staged.image_path, staged.main_was_visible);
@@ -365,7 +399,6 @@ enum OcrErrorPayload {
     Failed { message: String },
 }
 
-/// Extrait le texte de la zone sélectionnée via Windows.Media.Ocr.
 #[tauri::command]
 pub async fn ocr_capture_area(
     app: AppHandle,
@@ -382,7 +415,7 @@ pub async fn ocr_capture_area(
     let staged = capture
         .staging
         .lock()
-        .expect("capture staging poisoned")
+        .unwrap_or_else(|e| e.into_inner())
         .take()
         .ok_or(ToolError::Message("aucune capture préparée".into()))?;
 
@@ -394,15 +427,17 @@ pub async fn ocr_capture_area(
         ))?
         .clone();
 
-    let img_w = rgba.width() as i64;
-    let img_h = rgba.height() as i64;
-    let cx = (x as i64).clamp(0, img_w.saturating_sub(1));
-    let cy = (y as i64).clamp(0, img_h.saturating_sub(1));
-    let cw = (width as i64).min(img_w - cx).max(1) as u32;
-    let ch = (height as i64).min(img_h - cy).max(1) as u32;
-    let cropped = image::imageops::crop_imm(&*rgba, cx as u32, cy as u32, cw, ch).to_image();
-
-    let outcome = tauri::async_runtime::spawn_blocking(move || run_winrt_ocr(cropped)).await;
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
+        let img_w = rgba.width() as i64;
+        let img_h = rgba.height() as i64;
+        let cx = (x as i64).clamp(0, img_w.saturating_sub(1));
+        let cy = (y as i64).clamp(0, img_h.saturating_sub(1));
+        let cw = (width as i64).min(img_w - cx).max(1) as u32;
+        let ch = (height as i64).min(img_h - cy).max(1) as u32;
+        let cropped = image::imageops::crop_imm(&*rgba, cx as u32, cy as u32, cw, ch).to_image();
+        run_winrt_ocr(cropped)
+    })
+    .await;
 
     let result: Result<String, String> = match outcome {
         Err(join_err) => Err(format!("ocr join error: {join_err}")),
@@ -419,8 +454,16 @@ pub async fn ocr_capture_area(
         }
         Ok(text) => {
             let count = text.chars().count();
-            let clip_result = arboard::Clipboard::new()
-                .and_then(|mut c| c.set_text(text.clone()).map(|_| ()));
+            let text_clone = text.clone();
+            let clip_result = tauri::async_runtime::spawn_blocking(move || {
+                let _io_guard = crate::tools::clipboard::clipboard_io_lock()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                arboard::Clipboard::new().and_then(|mut c| c.set_text(text_clone))
+            })
+            .await
+            .map_err(|e| ToolError::Message(format!("ocr clip join: {e}")))?;
+
             if let Err(e) = clip_result {
                 let _ = app.emit_to(
                     "main",
@@ -446,6 +489,13 @@ pub async fn ocr_capture_area(
 }
 
 pub(crate) fn run_winrt_ocr(rgba: image::RgbaImage) -> ToolResult<String> {
+    if rgba.width() == 0
+        || rgba.height() == 0
+        || rgba.width() > 16_384
+        || rgba.height() > 16_384
+    {
+        return Err(ToolError::InvalidInput("dimensions OCR invalides".into()));
+    }
     let w = rgba.width() as i32;
     let h = rgba.height() as i32;
 
@@ -460,9 +510,8 @@ pub(crate) fn run_winrt_ocr(rgba: image::RgbaImage) -> ToolResult<String> {
     let ibuffer = CryptographicBuffer::CreateFromByteArray(&bgra)
         .map_err(|e| ToolError::Message(format!("buffer create: {e}")))?;
 
-    let bitmap =
-        SoftwareBitmap::CreateCopyFromBuffer(&ibuffer, BitmapPixelFormat::Bgra8, w, h)
-            .map_err(|e| ToolError::Message(format!("softbitmap create: {e}")))?;
+    let bitmap = SoftwareBitmap::CreateCopyFromBuffer(&ibuffer, BitmapPixelFormat::Bgra8, w, h)
+        .map_err(|e| ToolError::Message(format!("softbitmap create: {e}")))?;
 
     let engine = OcrEngine::TryCreateFromUserProfileLanguages()
         .map_err(|e| ToolError::Message(format!("ocr engine: {e}")))?;

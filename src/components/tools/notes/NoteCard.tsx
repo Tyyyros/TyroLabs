@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useDraggable } from "@dnd-kit/core";
 
 import type { Collection, Note } from "../../../types";
@@ -72,7 +72,7 @@ export function NoteCard({
   };
 
   const accent = collection?.color ?? theme.accent;
-  const excerpt = noteExcerpt(note, 220);
+  const excerpt = useMemo(() => noteExcerpt(note, 220), [note]);
 
   return (
     <>

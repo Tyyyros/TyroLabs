@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { register, unregister } from "@tauri-apps/plugin-global-shortcut";
 
@@ -47,54 +47,59 @@ export function useTauriAppEvents({
   onTrayCaptureOcr: () => void;
   onBackupRestored?: () => void;
 }) {
-  useEffect(() => {
-    const unlisten = listen("open-settings", onOpenSettings);
-    return () => { unlisten.then((fn) => fn()); };
-  }, [onOpenSettings]);
+  const handlersRef = useRef({
+    onOpenSettings,
+    onCaptureDone,
+    onOcrDone,
+    onOcrError,
+    onTrayCaptureNormal,
+    onTrayCaptureDelayed,
+    onTrayCaptureOcr,
+    onBackupRestored,
+  });
+  handlersRef.current = {
+    onOpenSettings,
+    onCaptureDone,
+    onOcrDone,
+    onOcrError,
+    onTrayCaptureNormal,
+    onTrayCaptureDelayed,
+    onTrayCaptureOcr,
+    onBackupRestored,
+  };
 
   useEffect(() => {
-    const unlisten = listen("capture://done", onCaptureDone);
-    return () => { unlisten.then((fn) => fn()); };
-  }, [onCaptureDone]);
+    let cancelled = false;
+    const unlisteners: Array<() => void> = [];
 
-  useEffect(() => {
-    const unlisten = listen<{ count: number }>("capture://ocr-done", (e) => {
-      onOcrDone(e.payload.count);
-    });
-    return () => { unlisten.then((fn) => fn()); };
-  }, [onOcrDone]);
+    const bind = <T,>(event: string, cb: (payload: T) => void) => {
+      listen<T>(event, (e) => {
+        if (!cancelled) cb(e.payload);
+      }).then((fn) => {
+        if (cancelled) fn();
+        else unlisteners.push(fn);
+      });
+    };
 
-  useEffect(() => {
-    const unlisten = listen<{ kind: "empty" | "failed"; message?: string }>(
-      "capture://ocr-error",
-      (e) => {
-        onOcrError(e.payload.kind, e.payload.message);
-      },
+    bind<void>("open-settings", () => handlersRef.current.onOpenSettings());
+    bind<void>("capture://done", () => handlersRef.current.onCaptureDone());
+    bind<{ count: number }>("capture://ocr-done", (p) => handlersRef.current.onOcrDone(p.count));
+    bind<{ kind: "empty" | "failed"; message?: string }>("capture://ocr-error", (p) =>
+      handlersRef.current.onOcrError(p.kind, p.message),
     );
-    return () => { unlisten.then((fn) => fn()); };
-  }, [onOcrError]);
+    bind<void>("tray://capture-normal", () => handlersRef.current.onTrayCaptureNormal());
+    bind<void>("tray://capture-delayed", () => handlersRef.current.onTrayCaptureDelayed());
+    bind<void>("tray://capture-ocr", () => handlersRef.current.onTrayCaptureOcr());
+    bind<void>("app://backup-restored", () => handlersRef.current.onBackupRestored?.());
 
-  useEffect(() => {
-    const unlisten = listen("tray://capture-normal", onTrayCaptureNormal);
-    return () => { unlisten.then((fn) => fn()); };
-  }, [onTrayCaptureNormal]);
-
-  useEffect(() => {
-    const unlisten = listen("tray://capture-delayed", onTrayCaptureDelayed);
-    return () => { unlisten.then((fn) => fn()); };
-  }, [onTrayCaptureDelayed]);
-
-  useEffect(() => {
-    const unlisten = listen("tray://capture-ocr", onTrayCaptureOcr);
-    return () => { unlisten.then((fn) => fn()); };
-  }, [onTrayCaptureOcr]);
-
-  useEffect(() => {
-    if (!onBackupRestored) return;
-    const unlisten = listen("app://backup-restored", onBackupRestored);
-    return () => { unlisten.then((fn) => fn()); };
-  }, [onBackupRestored]);
+    return () => {
+      cancelled = true;
+      for (const fn of unlisteners) fn();
+    };
+  }, []);
 }
+
+let shortcutOpQueue: Promise<void> = Promise.resolve();
 
 export function useGlobalShortcuts({
   toggleShortcut,
@@ -113,6 +118,11 @@ export function useGlobalShortcuts({
 }) {
   const [capturePulse, setCapturePulse] = useState(0);
 
+  // Stocke les handlers dans une ref afin que changer de langue ne désenregistre
+  // ni ne ré-enregistre les raccourcis globaux.
+  const callbacksRef = useRef({ onToggleWindow, onCapture, onOcrCapture });
+  callbacksRef.current = { onToggleWindow, onCapture, onOcrCapture };
+
   useEffect(() => {
     const registeredShortcuts: string[] = [];
     let cancelled = false;
@@ -128,14 +138,15 @@ export function useGlobalShortcuts({
       entries.push({ key: cleaned, handler });
     };
 
-    addEntry(toggleShortcut, onToggleWindow);
+    addEntry(toggleShortcut, () => callbacksRef.current.onToggleWindow());
     addEntry(captureShortcut, () => {
-      onCapture();
+      callbacksRef.current.onCapture();
       setCapturePulse((n) => n + 1);
     });
-    addEntry(ocrShortcut, onOcrCapture);
+    addEntry(ocrShortcut, () => callbacksRef.current.onOcrCapture());
 
-    (async () => {
+    // Sérialise unregister → register dans une queue globale pour éliminer les races.
+    shortcutOpQueue = shortcutOpQueue.then(async () => {
       for (const entry of entries) {
         if (cancelled) break;
         try {
@@ -153,17 +164,20 @@ export function useGlobalShortcuts({
           console.error(`[global-shortcut] register(${entry.key}) failed:`, error);
         }
       }
-    })();
+    });
 
     return () => {
       cancelled = true;
-      for (const sc of registeredShortcuts) {
-        unregister(sc).catch((error) =>
-          console.error(`[global-shortcut] unregister(${sc}) failed:`, error),
-        );
-      }
+      const toUnregister = registeredShortcuts.splice(0);
+      shortcutOpQueue = shortcutOpQueue.then(async () => {
+        for (const sc of toUnregister) {
+          await unregister(sc).catch((error) =>
+            console.error(`[global-shortcut] unregister(${sc}) failed:`, error),
+          );
+        }
+      });
     };
-  }, [toggleShortcut, captureShortcut, ocrShortcut, onToggleWindow, onCapture, onOcrCapture]);
+  }, [toggleShortcut, captureShortcut, ocrShortcut]);
 
   return capturePulse;
 }

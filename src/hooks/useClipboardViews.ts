@@ -47,28 +47,30 @@ export function useClipboardViews({
     const countClip = (clip: AnyClip) => {
       if (clip.collection_id) counts[clip.collection_id] = (counts[clip.collection_id] || 0) + 1;
     };
-    // Les clips Links sont déjà dans textClips avec un collection_id unique globalement :
-    // compter textClips + imageClips couvre les 3 silos sans double comptage.
     textClips.forEach(countClip);
     imageClips.forEach(countClip);
     return counts;
   }, [textClips, imageClips]);
 
   const baseText = useMemo(
-    () => activeCollectionId
-      ? textClips
-          .filter((clip) => clip.collection_id === activeCollectionId)
-          .sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0))
-      : textClips.filter((clip) => !clip.collection_id),
+    () =>
+      activeCollectionId
+        ? textClips.filter((clip) => clip.collection_id === activeCollectionId)
+        : textClips.filter((clip) => !clip.collection_id),
     [textClips, activeCollectionId],
   );
 
+  // Mémoïsé indépendamment de `search` pour éviter de re-tester regex + new URL() à chaque frappe.
+  const baseLinks = useMemo(
+    () => baseText.filter((clip) => isLinkOrPath(clip.text)),
+    [baseText],
+  );
+
   const baseImages = useMemo(
-    () => activeCollectionId
-      ? imageClips
-          .filter((clip) => clip.collection_id === activeCollectionId)
-          .sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0))
-      : imageClips.filter((clip) => !clip.collection_id),
+    () =>
+      activeCollectionId
+        ? imageClips.filter((clip) => clip.collection_id === activeCollectionId)
+        : imageClips.filter((clip) => !clip.collection_id),
     [imageClips, activeCollectionId],
   );
 
@@ -82,8 +84,8 @@ export function useClipboardViews({
     [baseImages, query],
   );
   const filteredLinks = useMemo(
-    () => pinnedFirst(filterByQuery(baseText.filter((clip) => isLinkOrPath(clip.text)), query)) as TextClip[],
-    [baseText, query],
+    () => pinnedFirst(filterByQuery(baseLinks, query)) as TextClip[],
+    [baseLinks, query],
   );
   const activeCollectionName = useMemo(
     () => activeCollections.find((collection) => collection.id === activeCollectionId)?.name ?? null,
@@ -93,12 +95,7 @@ export function useClipboardViews({
     if (activeTab === "images") return filteredImages.length;
     if (activeTab === "links") return filteredLinks.length;
     return filteredText.length;
-  }, [
-    activeTab,
-    filteredImages.length,
-    filteredLinks.length,
-    filteredText.length,
-  ]);
+  }, [activeTab, filteredImages.length, filteredLinks.length, filteredText.length]);
 
   return {
     activeSilo,

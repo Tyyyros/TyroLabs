@@ -32,7 +32,6 @@ export function ThemeProvider({ theme, children }: Props) {
       "--surface-3",
       theme.surface3 || (isLight ? LIGHT_DEFAULTS.surface3 : DARK_TOKENS.surface3),
     );
-    root.style.setProperty("--font-ui", theme.fontUI);
     root.style.setProperty("--font-mono", theme.fontMono);
 
     root.style.setProperty("--t1", theme.t1 || DARK_TOKENS.t1);
