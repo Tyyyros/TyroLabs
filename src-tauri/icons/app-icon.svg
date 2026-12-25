@@ -1,8 +1,16 @@
-<svg width="512" height="512" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-  <rect width="24" height="24" rx="5" fill="#0F0F12"/>
+<svg width="1024" height="1024" viewBox="0 0 1000 1000" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="tyroGrad" x1="56" y1="40" x2="968" y2="984" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#48CAFF"/>
+      <stop offset="100%" stop-color="#2563EB"/>
+    </linearGradient>
+  </defs>
   <path
-    d="M12 2 L13.2 9.8 L20.5 7.5 L15.2 13 L20.5 18.5 L13.2 16.2 L12 22 L10.8 16.2 L3.5 18.5 L8.8 13 L3.5 7.5 L10.8 9.8 Z"
-    fill="#3B82F6"
-    opacity="0.92"
+    d="M 452 58 C 452 12 548 12 548 58 L 548 290 C 556 358 595 368 664 322 L 852 196 C 898 165 948 240 902 272 L 738 382 C 682 420 686 452 754 452 L 942 452 C 988 452 988 548 942 548 L 754 548 C 686 548 682 580 738 618 L 902 728 C 948 760 898 835 852 804 L 664 678 C 595 632 556 642 548 710 L 548 942 C 548 988 452 988 452 942 L 452 710 C 444 642 405 632 336 678 L 148 804 C 102 835 52 760 98 728 L 262 618 C 318 580 314 548 246 548 L 58 548 C 12 548 12 452 58 452 L 246 452 C 314 452 318 420 262 382 L 98 272 C 52 240 102 165 148 196 L 336 322 C 405 368 444 358 452 290 Z"
+    fill="url(#tyroGrad)"
+    stroke="#0A1A3E"
+    stroke-opacity="0.57"
+    stroke-width="22"
+    stroke-linejoin="round"
   />
 </svg>

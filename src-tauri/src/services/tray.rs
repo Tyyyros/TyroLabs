@@ -5,20 +5,24 @@ use tauri::{
 };
 use tauri_plugin_store::StoreExt;
 
-use crate::services::store::STORE_FILE;
+use crate::services::store::{APP_SETTINGS_STORE_FILE, STORE_FILE};
 
 const SETTINGS_KEY: &str = "app.settings";
 const TRAY_ID: &str = "main-tray";
 
 /// Lit la langue persistée pour étiqueter le menu tray dans la langue courante (fallback FR).
 fn read_language(app: &tauri::App) -> String {
-    let Ok(store) = app.store(STORE_FILE) else {
-        return "fr".to_string();
-    };
-    store
-        .get(SETTINGS_KEY)
-        .and_then(|v| v.get("language").and_then(|l| l.as_str()).map(String::from))
-        .unwrap_or_else(|| "fr".to_string())
+    for file in [APP_SETTINGS_STORE_FILE, STORE_FILE] {
+        if let Ok(store) = app.store(file) {
+            if let Some(lang) = store
+                .get(SETTINGS_KEY)
+                .and_then(|v| v.get("language").and_then(|l| l.as_str()).map(String::from))
+            {
+                return lang;
+            }
+        }
+    }
+    "fr".to_string()
 }
 
 struct Labels {
@@ -188,10 +192,10 @@ pub fn setup_tray(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>
     Ok(())
 }
 
-/// Charge l'icône 64×64 embarquée directement à la compilation pour le system
-/// tray Windows (nette en HiDPI et garantie à jour à chaque recompilation).
+/// Charge l'icône dédiée haute lisibilité (64×64, branches épaissies bord-à-bord)
+/// embarquée à la compilation pour le system tray Windows (nette en 16px/24px/HiDPI).
 fn load_tray_icon() -> Option<tauri::image::Image<'static>> {
-    const TRAY_PNG: &[u8] = include_bytes!("../../icons/64x64.png");
+    const TRAY_PNG: &[u8] = include_bytes!("../../icons/tray-icon.png");
     let img = image::load_from_memory(TRAY_PNG).ok()?.to_rgba8();
     let (w, h) = (img.width(), img.height());
     Some(tauri::image::Image::new_owned(img.into_raw(), w, h))
