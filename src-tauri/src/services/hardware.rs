@@ -204,15 +204,82 @@ pub struct SystemLiveMetrics {
 // ─────────────────────────────── État persistant ─────────────────────────────
 
 pub struct SystemLiveState {
+    #[cfg(windows)]
+    prev_times: Mutex<Option<(u64, u64, u64)>>,
+    #[cfg(not(windows))]
     sys: Mutex<Option<System>>,
 }
 
 impl Default for SystemLiveState {
     fn default() -> Self {
         Self {
+            #[cfg(windows)]
+            prev_times: Mutex::new(None),
+            #[cfg(not(windows))]
             sys: Mutex::new(None),
         }
     }
+}
+
+#[cfg(windows)]
+fn read_win32_system_times() -> Option<(u64, u64, u64)> {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::GetSystemTimes;
+
+    let mut idle = FILETIME::default();
+    let mut kernel = FILETIME::default();
+    let mut user = FILETIME::default();
+    unsafe {
+        GetSystemTimes(Some(&mut idle), Some(&mut kernel), Some(&mut user)).ok()?;
+    }
+    let to_u64 = |ft: FILETIME| ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64);
+    Some((to_u64(idle), to_u64(kernel), to_u64(user)))
+}
+
+fn compute_cpu_percent_from_times(prev: (u64, u64, u64), curr: (u64, u64, u64)) -> f32 {
+    let d_idle = curr.0.saturating_sub(prev.0);
+    let d_kernel = curr.1.saturating_sub(prev.1);
+    let d_user = curr.2.saturating_sub(prev.2);
+    // Sous Windows, `kernel` inclut déjà `idle`.
+    let total = d_kernel.saturating_add(d_user);
+    if total == 0 {
+        return 0.0;
+    }
+    let busy = total.saturating_sub(d_idle);
+    ((busy as f64 / total as f64) * 100.0).clamp(0.0, 100.0) as f32
+}
+
+#[cfg(windows)]
+fn read_win32_memory_status() -> Option<(f64, f64, f32, f64, f64)> {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+
+    let mut st = MEMORYSTATUSEX {
+        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        GlobalMemoryStatusEx(&mut st).ok()?;
+    }
+    let total_phys = st.ullTotalPhys;
+    let used_phys = total_phys.saturating_sub(st.ullAvailPhys);
+    let total_gb = bytes_to_gb(total_phys);
+    let used_gb = bytes_to_gb(used_phys);
+    let pct = if total_phys > 0 {
+        ((used_phys as f64 / total_phys as f64) * 100.0).clamp(0.0, 100.0) as f32
+    } else {
+        0.0
+    };
+    // Pagefile total & utilisé (hors RAM physique)
+    let swap_total = st.ullTotalPageFile.saturating_sub(total_phys);
+    let swap_avail = st.ullAvailPageFile.saturating_sub(st.ullAvailPhys);
+    let swap_used = swap_total.saturating_sub(swap_avail);
+    Some((
+        used_gb,
+        total_gb,
+        pct,
+        bytes_to_gb(swap_used),
+        bytes_to_gb(swap_total),
+    ))
 }
 
 static REPORT_CACHE: OnceLock<Mutex<Option<SystemHardwareReport>>> = OnceLock::new();
@@ -250,8 +317,36 @@ pub async fn get_system_hardware_report(
 pub async fn get_system_live_metrics(
     live: tauri::State<'_, SystemLiveState>,
 ) -> ToolResult<SystemLiveMetrics> {
-    // Capture rapide CPU/RAM sous mutex (pas d'IO disque ni processus).
-    let (cpu_total, per_core, cpu_freq, ram_used, ram_total, swap_used, swap_total) = {
+    #[cfg(windows)]
+    let (cpu_total, ram_used, ram_total, ram_percent, swap_used, swap_total) = {
+        let prev = { *live.prev_times.lock().unwrap_or_else(|e| e.into_inner()) };
+        let (sample_prev, sample_curr) = tauri::async_runtime::spawn_blocking(move || {
+            if let Some(p) = prev {
+                let c = read_win32_system_times().unwrap_or(p);
+                (p, c)
+            } else {
+                let p = read_win32_system_times().unwrap_or((0, 0, 0));
+                std::thread::sleep(std::time::Duration::from_millis(140));
+                let c = read_win32_system_times().unwrap_or(p);
+                (p, c)
+            }
+        })
+        .await
+        .map_err(|e| ToolError::Message(format!("cpu poll join: {e}")))?;
+
+        {
+            let mut guard = live.prev_times.lock().unwrap_or_else(|e| e.into_inner());
+            *guard = Some(sample_curr);
+        }
+
+        let cpu_pct = compute_cpu_percent_from_times(sample_prev, sample_curr);
+        let (r_used, r_total, r_pct, s_used, s_total) =
+            read_win32_memory_status().unwrap_or((0.0, 0.0, 0.0, 0.0, 0.0));
+        (cpu_pct, r_used, r_total, r_pct, s_used, s_total)
+    };
+
+    #[cfg(not(windows))]
+    let (cpu_total, ram_used, ram_total, ram_percent, swap_used, swap_total) = {
         let mut guard = live.sys.lock().unwrap_or_else(|e| e.into_inner());
         let sys = guard.get_or_insert_with(|| {
             let mut s = System::new_with_specifics(
@@ -263,33 +358,32 @@ pub async fn get_system_live_metrics(
             s
         });
         sys.refresh_cpu_usage();
-        sys.refresh_cpu_frequency();
         sys.refresh_memory();
-
-        let total = sys.global_cpu_usage();
-        let cores: Vec<f32> = sys.cpus().iter().map(|c| c.cpu_usage()).collect();
-        let freq = sys.cpus().first().map(|c| c.frequency()).unwrap_or(0);
         let r_used = bytes_to_gb(sys.used_memory());
         let r_total = bytes_to_gb(sys.total_memory());
-        let s_used = bytes_to_gb(sys.used_swap());
-        let s_total = bytes_to_gb(sys.total_swap());
-        (total, cores, freq, r_used, r_total, s_used, s_total)
+        let r_pct = if r_total > 0.0 {
+            ((r_used / r_total) * 100.0).clamp(0.0, 100.0) as f32
+        } else {
+            0.0
+        };
+        (
+            sys.global_cpu_usage().clamp(0.0, 100.0),
+            r_used,
+            r_total,
+            r_pct,
+            bytes_to_gb(sys.used_swap()),
+            bytes_to_gb(sys.total_swap()),
+        )
     };
 
     let gpu_sensors = tauri::async_runtime::spawn_blocking(probe_nvml_sensors)
         .await
         .unwrap_or_default();
 
-    let ram_percent = if ram_total > 0.0 {
-        ((ram_used / ram_total) * 100.0).clamp(0.0, 100.0) as f32
-    } else {
-        0.0
-    };
-
     Ok(SystemLiveMetrics {
-        cpu_total_percent: cpu_total.clamp(0.0, 100.0),
-        cpu_per_core_percent: per_core,
-        cpu_freq_mhz: cpu_freq,
+        cpu_total_percent: cpu_total,
+        cpu_per_core_percent: Vec::new(),
+        cpu_freq_mhz: 0,
         ram_used_gb: ram_used,
         ram_total_gb: ram_total,
         ram_percent,
@@ -1412,6 +1506,19 @@ mod tests {
         );
         assert_eq!(format_wmi_date(&Some("2025-11-03".into())), "2025-11-03");
         assert_eq!(format_wmi_date(&None), "");
+    }
+
+    #[test]
+    fn computes_accurate_cpu_percent_from_windows_system_times() {
+        // kernel inclut idle : d_kernel=1000, d_idle=900, d_user=0 => 10% busy
+        let pct = compute_cpu_percent_from_times((100, 200, 50), (1000, 1200, 50));
+        assert!((pct - 10.0).abs() < 0.01);
+        // 0% busy quand tout est idle
+        let idle = compute_cpu_percent_from_times((0, 0, 0), (500, 500, 0));
+        assert!((idle - 0.0).abs() < 0.01);
+        // 25% busy : d_kernel=800 (dont 750 idle => 50 kernel busy) + d_user=200 => 250/1000
+        let mixed = compute_cpu_percent_from_times((0, 0, 0), (750, 800, 200));
+        assert!((mixed - 25.0).abs() < 0.01);
     }
 
     #[test]

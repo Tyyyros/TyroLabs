@@ -1207,7 +1207,10 @@ pub async fn open_image_editor(
     .disable_drag_drop_handler()
     .visible(true);
 
-    builder.build()?;
+    let editor_win = builder.build()?;
+    if let Some(app_icon) = crate::services::tray::load_app_icon() {
+        let _ = editor_win.set_icon(app_icon);
+    }
 
     Ok(())
 }

@@ -4,18 +4,15 @@ import {
   useMemo,
   useRef,
   useState,
-  type ComponentType,
   type ReactNode,
 } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { copyTextSilently } from "../../lib/clipboard-store";
 import { C, hexToRgba } from "../../lib/colors";
 import { useI18n } from "../../lib/i18n";
-import type { StringKey } from "../../lib/strings";
 import {
   buildSystemReportMarkdown,
   buildSystemReportText,
-  formatCacheSize,
   formatFreq,
   formatRamHeadline,
   formatUptime,
@@ -28,16 +25,7 @@ import type {
   SystemHardwareReport,
   SystemLiveMetrics,
 } from "../../types";
-import { Ic, type IcProps } from "../icons";
-
-type SectionId =
-  | "summary"
-  | "cpu"
-  | "motherboard"
-  | "memory"
-  | "gpu"
-  | "storage"
-  | "network";
+import { Ic } from "../icons";
 
 type PublicIpStatus = "loading" | "ok" | "error";
 
@@ -45,20 +33,6 @@ interface SystemTabProps {
   active: boolean;
   fire: (msg: string) => void;
 }
-
-const SECTIONS: Array<{
-  id: SectionId;
-  Icon: ComponentType<IcProps>;
-  labelKey: StringKey;
-}> = [
-  { id: "summary", Icon: Ic.Activity, labelKey: "sys.nav.summary" },
-  { id: "cpu", Icon: Ic.Cpu, labelKey: "sys.nav.cpu" },
-  { id: "motherboard", Icon: Ic.CircuitBoard, labelKey: "sys.nav.motherboard" },
-  { id: "memory", Icon: Ic.Memory, labelKey: "sys.nav.memory" },
-  { id: "gpu", Icon: Ic.Monitor, labelKey: "sys.nav.gpu" },
-  { id: "storage", Icon: Ic.HardDrive, labelKey: "sys.nav.storage" },
-  { id: "network", Icon: Ic.Wifi, labelKey: "sys.nav.network" },
-];
 
 const MAX_HISTORY_SAMPLES = 30;
 const LIVE_POLL_MS = 1500;
@@ -78,9 +52,6 @@ function tempColor(c: number, accent: string): string {
 export function SystemTab({ active, fire }: SystemTabProps) {
   const theme = useTheme();
   const { t, lang } = useI18n();
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const [compact, setCompact] = useState(false);
-  const [section, setSection] = useState<SectionId>("summary");
   const [report, setReport] = useState<SystemHardwareReport | null>(null);
   const [live, setLive] = useState<SystemLiveMetrics | null>(null);
   const [cpuHistory, setCpuHistory] = useState<number[]>([]);
@@ -96,19 +67,7 @@ export function SystemTab({ active, fire }: SystemTabProps) {
   );
   const copyTimerRef = useRef<number | null>(null);
 
-  // Adaptation layout OCCT (rail latéral vs barre horizontale sur fenêtres étroites)
-  useEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
-    const ro = new ResizeObserver((entries) => {
-      const w = entries[0]?.contentRect.width ?? 800;
-      setCompact(w < 640);
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
-
-  // Suivi focus/visibilité pour 0 % CPU dès qu'on quitte l'onglet ou la fenêtre
+  // 0 % CPU dès qu'on quitte l'onglet ou que la fenêtre perd le focus
   useEffect(() => {
     const onFocus = () => setWindowFocused(true);
     const onBlur = () => setWindowFocused(false);
@@ -142,7 +101,7 @@ export function SystemTab({ active, fire }: SystemTabProps) {
     loadStaticReport(false);
   }, [loadStaticReport]);
 
-  // Polling télémétrie live léger (1,5 s) strictement actif quand onglet visible & fenêtre focus
+  // Polling télémétrie live (1,5 s) strictement actif quand onglet visible & fenêtre focus
   useEffect(() => {
     if (!active || !windowFocused) return;
     let alive = true;
@@ -171,7 +130,6 @@ export function SystemTab({ active, fire }: SystemTabProps) {
     };
   }, [active, windowFocused]);
 
-  // Ferme le menu Export sur clic extérieur
   useEffect(() => {
     if (!exportOpen) return;
     const onDown = (e: MouseEvent) => {
@@ -234,7 +192,6 @@ export function SystemTab({ active, fire }: SystemTabProps) {
   const handleExportJson = () => {
     setExportOpen(false);
     if (!report) return;
-    // Masque les numéros de série dans le JSON exporté si le mode confidentiel est actif
     const sanitized: SystemHardwareReport = revealSerials
       ? report
       : {
@@ -280,23 +237,23 @@ export function SystemTab({ active, fire }: SystemTabProps) {
       });
   };
 
-  const primaryGpuSensor = live?.gpu_sensors[0] ?? null;
+  const matchSensor = (gpuName: string): GpuLiveSensor | undefined => {
+    if (!live || live.gpu_sensors.length === 0) return undefined;
+    const norm = gpuName.toLowerCase();
+    return (
+      live.gpu_sensors.find((s) => {
+        const sn = s.name.toLowerCase();
+        return sn === norm || norm.includes(sn) || sn.includes(norm);
+      }) ?? (report && report.gpus.length === 1 ? live.gpu_sensors[0] : undefined)
+    );
+  };
 
-  const navBadge = useMemo<Partial<Record<SectionId, string>>>(() => {
-    const out: Partial<Record<SectionId, string>> = {};
-    if (live) {
-      out.cpu = `${Math.round(live.cpu_total_percent)}%`;
-      out.memory = `${Math.round(live.ram_percent)}%`;
-      if (primaryGpuSensor?.temperature_c != null) {
-        out.gpu = `${primaryGpuSensor.temperature_c}°C`;
-      }
-    }
-    return out;
-  }, [live, primaryGpuSensor]);
+  const cpuPct = live?.cpu_total_percent ?? 0;
+  const ramPct = live?.ram_percent ?? 0;
+  const primarySensor = live?.gpu_sensors[0] ?? null;
 
   return (
     <div
-      ref={containerRef}
       style={{
         flex: 1,
         display: "flex",
@@ -306,7 +263,7 @@ export function SystemTab({ active, fire }: SystemTabProps) {
         overflow: "hidden",
       }}
     >
-      {/* En-tête supérieur OCCT */}
+      {/* En-tête supérieur */}
       <div
         style={{
           display: "flex",
@@ -322,14 +279,7 @@ export function SystemTab({ active, fire }: SystemTabProps) {
       >
         <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
           <Ic.Cpu width={16} height={16} style={{ color: theme.accent, flexShrink: 0 }} strokeWidth={2} />
-          <span
-            style={{
-              fontSize: 13.5,
-              fontWeight: 600,
-              color: C.t1,
-              whiteSpace: "nowrap",
-            }}
-          >
+          <span style={{ fontSize: 13.5, fontWeight: 600, color: C.t1, whiteSpace: "nowrap" }}>
             {t("sys.title")}
           </span>
           {report?.network_os.hostname && (
@@ -378,7 +328,6 @@ export function SystemTab({ active, fire }: SystemTabProps) {
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-          {/* Masquer / Révéler les numéros de série */}
           <HeaderBtn
             active={revealSerials}
             title={revealSerials ? t("sys.serials.hide") : t("sys.serials.show")}
@@ -389,10 +338,9 @@ export function SystemTab({ active, fire }: SystemTabProps) {
             ) : (
               <Ic.EyeOff width={13} height={13} strokeWidth={2} />
             )}
-            {!compact && <span>{revealSerials ? t("sys.serials.shown") : t("sys.serials.masked")}</span>}
+            <span>{revealSerials ? t("sys.serials.shown") : t("sys.serials.masked")}</span>
           </HeaderBtn>
 
-          {/* Menu Exporter */}
           <div style={{ position: "relative" }} data-sys-export="">
             <HeaderBtn
               active={exportOpen}
@@ -432,7 +380,6 @@ export function SystemTab({ active, fire }: SystemTabProps) {
             )}
           </div>
 
-          {/* Refresh matériel complet */}
           <HeaderBtn
             title={t("sys.refresh")}
             onClick={() => loadStaticReport(true)}
@@ -448,1201 +395,526 @@ export function SystemTab({ active, fire }: SystemTabProps) {
         </div>
       </div>
 
-      {/* Corps principal : Sous-navigation OCCT + Panneau actif */}
+      {/* Vue d'ensemble unique en grille de cartes (zéro sous-onglet) */}
       <div
         style={{
           flex: 1,
           minHeight: 0,
-          minWidth: 0,
-          display: "flex",
-          flexDirection: compact ? "column" : "row",
-          overflow: "hidden",
+          overflowY: "auto",
+          padding: "12px 14px 18px",
         }}
       >
-        {/* Sous-navigation */}
-        <nav
-          style={
-            compact
-              ? {
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 4,
-                  padding: "6px 10px",
-                  borderBottom: `1px solid ${C.border}`,
-                  background: C.surface1,
-                  overflowX: "auto",
-                  flexShrink: 0,
-                  scrollbarWidth: "none",
-                }
-              : {
-                  width: 152,
-                  flexShrink: 0,
-                  borderRight: `1px solid ${C.border}`,
-                  background: C.surface1,
-                  padding: "8px 6px",
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 2,
-                  overflowY: "auto",
-                }
-          }
-        >
-          {SECTIONS.map((item) => {
-            const isActive = section === item.id;
-            const badge = navBadge[item.id];
-            const Icon = item.Icon;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setSection(item.id)}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 7,
-                  padding: compact ? "5px 9px" : "7px 9px",
-                  borderRadius: 7,
-                  border: `1px solid ${isActive ? hexToRgba(theme.accent, 0.5) : "transparent"}`,
-                  background: isActive ? hexToRgba(theme.accent, 0.14) : "transparent",
-                  color: isActive ? theme.accent : C.t2,
-                  fontSize: 11.5,
-                  fontWeight: isActive ? 600 : 500,
-                  cursor: "pointer",
-                  whiteSpace: "nowrap",
-                  flexShrink: 0,
-                  textAlign: "left",
-                  transition: "all 0.12s ease",
-                }}
-              >
-                <Icon width={14} height={14} strokeWidth={theme.iconStroke} style={{ flexShrink: 0 }} />
-                <span style={{ flex: compact ? undefined : 1, overflow: "hidden", textOverflow: "ellipsis" }}>
-                  {t(item.labelKey)}
-                </span>
-                {badge && (
-                  <span
-                    style={{
-                      fontFamily: theme.fontMono,
-                      fontSize: 9.5,
-                      color: isActive ? theme.accent : C.t3,
-                      padding: "1px 4px",
-                      borderRadius: 4,
-                      background: isActive ? hexToRgba(theme.accent, 0.16) : C.surface2,
-                    }}
-                  >
-                    {badge}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </nav>
-
-        {/* Contenu détaillé de la section active */}
-        <div
-          style={{
-            flex: 1,
-            minHeight: 0,
-            minWidth: 0,
-            overflowY: "auto",
-            padding: "12px 14px 18px",
-            display: "flex",
-            flexDirection: "column",
-            gap: 12,
-          }}
-        >
-          {!report ? (
-            <div
-              style={{
-                flex: 1,
-                display: "flex",
-                flexDirection: "column",
-                alignItems: "center",
-                justifyContent: "center",
-                gap: 8,
-                color: C.t3,
-                padding: 32,
-                fontSize: 12,
-              }}
-            >
-              <Ic.RefreshCw
-                width={20}
-                height={20}
-                style={{ color: theme.accent, animation: "spin 0.9s linear infinite" }}
-              />
-              <span>{t("sys.loading")}</span>
-            </div>
-          ) : (
-            <>
-              {section === "summary" && (
-                <SummarySection
-                  report={report}
-                  live={live}
-                  cpuHistory={cpuHistory}
-                  publicIp={publicIp}
-                  onNavigate={setSection}
-                  lang={lang}
-                />
-              )}
-              {section === "cpu" && (
-                <CpuSection
-                  report={report}
-                  live={live}
-                  cpuHistory={cpuHistory}
-                  copiedKey={copiedKey}
-                  onCopy={handleCopyField}
-                />
-              )}
-              {section === "motherboard" && (
-                <MotherboardSection
-                  report={report}
-                  revealSerials={revealSerials}
-                  copiedKey={copiedKey}
-                  onCopy={handleCopyField}
-                />
-              )}
-              {section === "memory" && (
-                <MemorySection
-                  report={report}
-                  live={live}
-                  revealSerials={revealSerials}
-                  copiedKey={copiedKey}
-                  onCopy={handleCopyField}
-                />
-              )}
-              {section === "gpu" && (
-                <GpuSection
-                  report={report}
-                  live={live}
-                  copiedKey={copiedKey}
-                  onCopy={handleCopyField}
-                />
-              )}
-              {section === "storage" && (
-                <StorageSection
-                  report={report}
-                  revealSerials={revealSerials}
-                  copiedKey={copiedKey}
-                  onCopy={handleCopyField}
-                />
-              )}
-              {section === "network" && (
-                <NetworkSection
-                  report={report}
-                  live={live}
-                  publicIp={publicIp}
-                  copiedKey={copiedKey}
-                  onCopy={handleCopyField}
-                  lang={lang}
-                />
-              )}
-            </>
-          )}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-// ─────────────────────────────── Section 1 : Summary ─────────────────────────
-
-function SummarySection({
-  report,
-  live,
-  cpuHistory,
-  publicIp,
-  onNavigate,
-  lang,
-}: {
-  report: SystemHardwareReport;
-  live: SystemLiveMetrics | null;
-  cpuHistory: number[];
-  publicIp: { status: PublicIpStatus; value?: string };
-  onNavigate: (s: SectionId) => void;
-  lang: "fr" | "en";
-}) {
-  const theme = useTheme();
-  const { t } = useI18n();
-  const cpuPct = live?.cpu_total_percent ?? 0;
-  const ramPct = live?.ram_percent ?? 0;
-  const primaryGpu = report.gpus[0];
-  const primarySensor = live?.gpu_sensors[0];
-  const totalStorageGb = report.storage.partitions.reduce((acc, p) => acc + p.total_gb, 0);
-  const freeStorageGb = report.storage.partitions.reduce((acc, p) => acc + p.free_gb, 0);
-  const boardName =
-    [report.motherboard.manufacturer, report.motherboard.product].filter(Boolean).join(" ") || "—";
-
-  return (
-    <div
-      style={{
-        display: "grid",
-        gridTemplateColumns: "repeat(auto-fit, minmax(225px, 1fr))",
-        gap: 10,
-      }}
-    >
-      <SummaryCard
-        icon={<Ic.Cpu width={15} height={15} />}
-        title={t("sys.nav.cpu")}
-        headline={report.cpu.name}
-        sub={`${report.cpu.physical_cores}C / ${report.cpu.logical_threads}T • ${formatFreq(live?.cpu_freq_mhz || report.cpu.max_clock_mhz)}`}
-        metric={live ? `${Math.round(cpuPct)}%` : undefined}
-        metricColor={loadColor(cpuPct, theme.accent)}
-        onClick={() => onNavigate("cpu")}
-      >
-        <Sparkline samples={cpuHistory} color={loadColor(cpuPct, theme.accent)} height={34} />
-      </SummaryCard>
-
-      <SummaryCard
-        icon={<Ic.Memory width={15} height={15} />}
-        title={t("sys.nav.memory")}
-        headline={formatRamHeadline(report)}
-        sub={
-          live
-            ? `${live.ram_used_gb.toFixed(1)} / ${live.ram_total_gb.toFixed(1)} GB`
-            : `${report.memory.total_gb.toFixed(1)} GB`
-        }
-        metric={live ? `${Math.round(ramPct)}%` : undefined}
-        metricColor={loadColor(ramPct, theme.accent)}
-        onClick={() => onNavigate("memory")}
-      >
-        <ProgressBar pct={ramPct} color={loadColor(ramPct, theme.accent)} />
-      </SummaryCard>
-
-      <SummaryCard
-        icon={<Ic.Monitor width={15} height={15} />}
-        title={t("sys.nav.gpu")}
-        headline={primaryGpu?.name ?? "—"}
-        sub={
-          primaryGpu
-            ? [
-                primaryGpu.vram_dedicated_mb > 0 ? formatVram(primaryGpu.vram_dedicated_mb) : null,
-                primaryGpu.driver_version ? `v${primaryGpu.driver_version}` : null,
-              ]
-                .filter(Boolean)
-                .join(" • ") || "—"
-            : "—"
-        }
-        metric={
-          primarySensor?.temperature_c != null
-            ? `${primarySensor.temperature_c}°C`
-            : primarySensor?.util_gpu_pct != null
-              ? `${primarySensor.util_gpu_pct}%`
-              : undefined
-        }
-        metricColor={
-          primarySensor?.temperature_c != null
-            ? tempColor(primarySensor.temperature_c, theme.accent)
-            : theme.accent
-        }
-        onClick={() => onNavigate("gpu")}
-      >
-        {primarySensor?.util_gpu_pct != null ? (
-          <ProgressBar
-            pct={primarySensor.util_gpu_pct}
-            color={loadColor(primarySensor.util_gpu_pct, theme.accent)}
-          />
-        ) : (
-          <div style={{ fontSize: 10.5, color: C.t3, fontFamily: theme.fontMono }}>
-            {report.monitors.length > 0
-              ? `${report.monitors.length} ${t("sys.gpu.displays").toLowerCase()}`
-              : "—"}
-          </div>
-        )}
-      </SummaryCard>
-
-      <SummaryCard
-        icon={<Ic.CircuitBoard width={15} height={15} />}
-        title={t("sys.nav.motherboard")}
-        headline={boardName}
-        sub={`BIOS ${report.motherboard.bios_version || "—"} ${report.motherboard.bios_date ? `(${report.motherboard.bios_date})` : ""}`}
-        metric={report.motherboard.boot_mode || undefined}
-        metricColor={theme.accent}
-        onClick={() => onNavigate("motherboard")}
-      >
-        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-          <Pill
-            text={
-              report.motherboard.secure_boot === true
-                ? `Secure Boot: ${t("sys.enabled")}`
-                : report.motherboard.secure_boot === false
-                  ? `Secure Boot: ${t("sys.disabled")}`
-                  : "Secure Boot: ?"
-            }
-            accent={report.motherboard.secure_boot === true}
-          />
-        </div>
-      </SummaryCard>
-
-      <SummaryCard
-        icon={<Ic.HardDrive width={15} height={15} />}
-        title={t("sys.nav.storage")}
-        headline={`${report.storage.physical_disks.length} ${t("sys.storage.drives").toLowerCase()} • ${report.storage.partitions.length} ${t("sys.storage.volumes").toLowerCase()}`}
-        sub={`${freeStorageGb.toFixed(0)} GB ${t("sys.storage.free")} / ${totalStorageGb.toFixed(0)} GB`}
-        metric={
-          totalStorageGb > 0
-            ? `${Math.round(((totalStorageGb - freeStorageGb) / totalStorageGb) * 100)}%`
-            : undefined
-        }
-        metricColor={theme.accent}
-        onClick={() => onNavigate("storage")}
-      >
-        <ProgressBar
-          pct={totalStorageGb > 0 ? ((totalStorageGb - freeStorageGb) / totalStorageGb) * 100 : 0}
-          color={theme.accent}
-        />
-      </SummaryCard>
-
-      <SummaryCard
-        icon={<Ic.Wifi width={15} height={15} />}
-        title={t("sys.nav.network")}
-        headline={report.network_os.os_name}
-        sub={`${report.network_os.local_ips[0] ?? "—"} • ${
-          publicIp.status === "ok"
-            ? publicIp.value
-            : publicIp.status === "loading"
-              ? t("sys.public_ip.loading")
-              : t("sys.public_ip.unavailable")
-        }`}
-        metric={formatUptime(live?.uptime_secs ?? report.network_os.uptime_secs, lang)}
-        metricColor={C.t2}
-        onClick={() => onNavigate("network")}
-      >
-        <div style={{ fontSize: 10.5, color: C.t3, fontFamily: theme.fontMono }}>
-          {report.network_os.adapters[0]
-            ? `${report.network_os.adapters[0].name} • ${report.network_os.adapters[0].link_speed}`
-            : `TyroLabs v${report.network_os.app_version}`}
-        </div>
-      </SummaryCard>
-    </div>
-  );
-}
-
-// ─────────────────────────────── Section 2 : CPU ─────────────────────────────
-
-function CpuSection({
-  report,
-  live,
-  cpuHistory,
-  copiedKey,
-  onCopy,
-}: {
-  report: SystemHardwareReport;
-  live: SystemLiveMetrics | null;
-  cpuHistory: number[];
-  copiedKey: string | null;
-  onCopy: (k: string, v: string) => void;
-}) {
-  const theme = useTheme();
-  const { t } = useI18n();
-  const { cpu } = report;
-  const totalPct = live?.cpu_total_percent ?? 0;
-
-  return (
-    <>
-      <Card title={t("sys.cpu.specs")}>
-        <FieldRow label={t("sys.cpu.model")} value={cpu.name} copyKey="cpu.name" copiedKey={copiedKey} onCopy={onCopy} />
-        {cpu.manufacturer && (
-          <FieldRow label={t("sys.cpu.vendor")} value={cpu.manufacturer} copyKey="cpu.vendor" copiedKey={copiedKey} onCopy={onCopy} />
-        )}
-        {cpu.socket && (
-          <FieldRow label={t("sys.cpu.socket")} value={cpu.socket} copyKey="cpu.socket" copiedKey={copiedKey} onCopy={onCopy} />
-        )}
-        <FieldRow
-          label={t("sys.cpu.topology")}
-          value={`${cpu.physical_cores} ${t("sys.cpu.cores")} / ${cpu.logical_threads} ${t("sys.cpu.threads")} (${cpu.architecture})`}
-          copyKey="cpu.topo"
-          copiedKey={copiedKey}
-          onCopy={onCopy}
-        />
-        <FieldRow
-          label={t("sys.cpu.clocks")}
-          value={`${t("sys.cpu.base")} ${formatFreq(cpu.base_clock_mhz)} • ${t("sys.cpu.max")} ${formatFreq(cpu.max_clock_mhz)}${live?.cpu_freq_mhz ? ` • Live ${formatFreq(live.cpu_freq_mhz)}` : ""}`}
-          copyKey="cpu.clocks"
-          copiedKey={copiedKey}
-          onCopy={onCopy}
-        />
-      </Card>
-
-      {/* Charge globale + Sparkline + Grille par cœur */}
-      <Card
-        title={t("sys.cpu.liveLoad")}
-        right={
-          <span
-            style={{
-              fontFamily: theme.fontMono,
-              fontSize: 13,
-              fontWeight: 700,
-              color: loadColor(totalPct, theme.accent),
-            }}
-          >
-            {live ? `${totalPct.toFixed(1)}%` : "…"}
-          </span>
-        }
-      >
-        <Sparkline samples={cpuHistory} color={loadColor(totalPct, theme.accent)} height={46} />
-        {live && live.cpu_per_core_percent.length > 0 && (
+        {!report ? (
           <div
             style={{
-              display: "grid",
-              gridTemplateColumns: "repeat(auto-fill, minmax(112px, 1fr))",
-              gap: 6,
-              marginTop: 10,
-            }}
-          >
-            {live.cpu_per_core_percent.map((pct, idx) => {
-              const col = loadColor(pct, theme.accent);
-              return (
-                <div
-                  key={idx}
-                  style={{
-                    padding: "5px 7px",
-                    borderRadius: 6,
-                    background: C.surface1,
-                    border: `1px solid ${C.borderDim}`,
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: 4,
-                  }}
-                >
-                  <div
-                    style={{
-                      display: "flex",
-                      justifyContent: "space-between",
-                      fontFamily: theme.fontMono,
-                      fontSize: 10,
-                    }}
-                  >
-                    <span style={{ color: C.t3 }}>#{idx}</span>
-                    <span style={{ color: col, fontWeight: 600 }}>{Math.round(pct)}%</span>
-                  </div>
-                  <ProgressBar pct={pct} color={col} height={4} />
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </Card>
-
-      {/* Caches L1/L2/L3 */}
-      {cpu.caches.length > 0 && (
-        <Card title={t("sys.cpu.caches")}>
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "repeat(auto-fit, minmax(135px, 1fr))",
+              height: "100%",
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              justifyContent: "center",
               gap: 8,
+              color: C.t3,
+              padding: 32,
+              fontSize: 12,
             }}
           >
-            {cpu.caches.map((c) => (
-              <div
-                key={c.label}
-                style={{
-                  padding: "8px 10px",
-                  borderRadius: 8,
-                  background: C.surface1,
-                  border: `1px solid ${C.borderDim}`,
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 2,
-                }}
-              >
-                <span style={{ fontSize: 10, fontFamily: theme.fontMono, color: C.t3, textTransform: "uppercase" }}>
-                  {c.label}
-                </span>
-                <span style={{ fontSize: 14, fontFamily: theme.fontMono, fontWeight: 700, color: C.t1 }}>
-                  {formatCacheSize(c.total_kb)}
-                </span>
-                {c.instances > 1 && (
-                  <span style={{ fontSize: 10, fontFamily: theme.fontMono, color: C.t3 }}>
-                    {c.instances} × {formatCacheSize(c.per_instance_kb)}
-                  </span>
-                )}
-              </div>
-            ))}
+            <Ic.RefreshCw
+              width={20}
+              height={20}
+              style={{ color: theme.accent, animation: "spin 0.9s linear infinite" }}
+            />
+            <span>{t("sys.loading")}</span>
           </div>
-        </Card>
-      )}
-
-      {/* Jeux d'instructions */}
-      {cpu.instructions.length > 0 && (
-        <Card title={t("sys.cpu.instructions")}>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-            {cpu.instructions.map((flag) => (
-              <Pill key={flag} text={flag} accent />
-            ))}
-          </div>
-        </Card>
-      )}
-    </>
-  );
-}
-
-// ───────────────────────── Section 3 : Motherboard & BIOS ────────────────────
-
-function MotherboardSection({
-  report,
-  revealSerials,
-  copiedKey,
-  onCopy,
-}: {
-  report: SystemHardwareReport;
-  revealSerials: boolean;
-  copiedKey: string | null;
-  onCopy: (k: string, v: string) => void;
-}) {
-  const { t } = useI18n();
-  const mb = report.motherboard;
-
-  return (
-    <>
-      <Card title={t("sys.mb.board")}>
-        <FieldRow label={t("sys.mb.manufacturer")} value={mb.manufacturer || "—"} copyKey="mb.mfg" copiedKey={copiedKey} onCopy={onCopy} />
-        <FieldRow label={t("sys.mb.product")} value={mb.product || "—"} copyKey="mb.prod" copiedKey={copiedKey} onCopy={onCopy} />
-        <FieldRow label={t("sys.mb.version")} value={mb.version || "—"} copyKey="mb.ver" copiedKey={copiedKey} onCopy={onCopy} />
-        {(mb.system_manufacturer || mb.system_model) && (
-          <FieldRow
-            label={t("sys.mb.system")}
-            value={[mb.system_manufacturer, mb.system_model].filter(Boolean).join(" ")}
-            copyKey="mb.sys"
-            copiedKey={copiedKey}
-            onCopy={onCopy}
-          />
-        )}
-        <FieldRow
-          label={t("sys.serial")}
-          value={maskSerial(mb.serial, revealSerials)}
-          copyKey="mb.serial"
-          copiedKey={copiedKey}
-          onCopy={(k) => onCopy(k, revealSerials ? mb.serial : "")}
-          disableCopy={!revealSerials || !mb.serial}
-        />
-      </Card>
-
-      <Card title={t("sys.mb.bios")}>
-        <FieldRow label={t("sys.mb.biosVendor")} value={mb.bios_vendor || "—"} copyKey="bios.mfg" copiedKey={copiedKey} onCopy={onCopy} />
-        <FieldRow label={t("sys.mb.biosVersion")} value={mb.bios_version || "—"} copyKey="bios.ver" copiedKey={copiedKey} onCopy={onCopy} />
-        <FieldRow label={t("sys.mb.biosDate")} value={mb.bios_date || "—"} copyKey="bios.date" copiedKey={copiedKey} onCopy={onCopy} />
-        <FieldRow label={t("sys.mb.bootMode")} value={mb.boot_mode || "—"} copyKey="bios.boot" copiedKey={copiedKey} onCopy={onCopy} />
-        <FieldRow
-          label="Secure Boot"
-          value={
-            mb.secure_boot === null
-              ? t("common.unknown")
-              : mb.secure_boot
-                ? t("sys.enabled")
-                : t("sys.disabled")
-          }
-          copyKey="bios.sb"
-          copiedKey={copiedKey}
-          onCopy={onCopy}
-        />
-        <FieldRow
-          label={t("sys.serial")}
-          value={maskSerial(mb.bios_serial, revealSerials)}
-          copyKey="bios.serial"
-          copiedKey={copiedKey}
-          onCopy={(k) => onCopy(k, revealSerials ? mb.bios_serial : "")}
-          disableCopy={!revealSerials || !mb.bios_serial}
-        />
-      </Card>
-    </>
-  );
-}
-
-// ───────────────────────────── Section 4 : Memory ────────────────────────────
-
-function MemorySection({
-  report,
-  live,
-  revealSerials,
-  copiedKey,
-  onCopy,
-}: {
-  report: SystemHardwareReport;
-  live: SystemLiveMetrics | null;
-  revealSerials: boolean;
-  copiedKey: string | null;
-  onCopy: (k: string, v: string) => void;
-}) {
-  const theme = useTheme();
-  const { t } = useI18n();
-  const { memory } = report;
-  const ramPct = live?.ram_percent ?? 0;
-  const swapPct =
-    live && live.swap_total_gb > 0 ? (live.swap_used_gb / live.swap_total_gb) * 100 : 0;
-
-  return (
-    <>
-      <Card
-        title={t("sys.mem.overview")}
-        right={
-          <span style={{ fontFamily: theme.fontMono, fontSize: 11, color: theme.accent, fontWeight: 600 }}>
-            {formatRamHeadline(report)}
-          </span>
-        }
-      >
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 12 }}>
-          <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11.5, fontFamily: theme.fontMono }}>
-              <span style={{ color: C.t2 }}>RAM</span>
-              <span style={{ color: loadColor(ramPct, theme.accent), fontWeight: 600 }}>
-                {live
-                  ? `${live.ram_used_gb.toFixed(1)} / ${live.ram_total_gb.toFixed(1)} GB (${Math.round(ramPct)}%)`
-                  : `${memory.total_gb.toFixed(1)} GB`}
-              </span>
-            </div>
-            <ProgressBar pct={ramPct} color={loadColor(ramPct, theme.accent)} height={7} />
-          </div>
-
-          <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11.5, fontFamily: theme.fontMono }}>
-              <span style={{ color: C.t2 }}>{t("sys.mem.swap")}</span>
-              <span style={{ color: C.t2 }}>
-                {live
-                  ? `${live.swap_used_gb.toFixed(1)} / ${live.swap_total_gb.toFixed(1)} GB`
-                  : `${memory.swap_total_gb.toFixed(1)} GB`}
-              </span>
-            </div>
-            <ProgressBar pct={swapPct} color={theme.accent} height={7} />
-          </div>
-        </div>
-      </Card>
-
-      <Card
-        title={`${t("sys.mem.modules")} (${memory.slots_used}/${memory.slots_total})`}
-      >
-        {memory.modules.length === 0 ? (
-          <div style={{ fontSize: 12, color: C.t3 }}>—</div>
         ) : (
-          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            {memory.modules.map((m, idx) => (
-              <div
-                key={`${m.slot}-${idx}`}
-                style={{
-                  padding: "9px 11px",
-                  borderRadius: 8,
-                  background: C.surface1,
-                  border: `1px solid ${C.borderDim}`,
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 6,
-                }}
-              >
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                    <Pill text={m.slot || m.bank || `DIMM #${idx + 1}`} accent />
-                    <span style={{ fontSize: 12.5, fontWeight: 600, color: C.t1 }}>
-                      {Math.round(m.capacity_gb)} GB {m.memory_type}
-                    </span>
-                  </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                    {(m.configured_mts || m.speed_mts) > 0 && (
-                      <Pill text={`${m.configured_mts || m.speed_mts} MT/s`} />
-                    )}
-                    {m.voltage_mv && <Pill text={`${m.voltage_mv} mV`} />}
-                  </div>
-                </div>
-
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 4 }}>
-                  <MiniKv label={t("sys.mb.manufacturer")} value={m.manufacturer || "—"} />
-                  <MiniKv
-                    label={t("sys.mem.partNumber")}
-                    value={m.part_number || "—"}
-                    onCopy={m.part_number ? () => onCopy(`ram-pn-${idx}`, m.part_number) : undefined}
-                    copied={copiedKey === `ram-pn-${idx}`}
-                  />
-                  <MiniKv
-                    label={t("sys.serial")}
-                    value={maskSerial(m.serial, revealSerials)}
-                    onCopy={revealSerials && m.serial ? () => onCopy(`ram-sn-${idx}`, m.serial) : undefined}
-                    copied={copiedKey === `ram-sn-${idx}`}
-                  />
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </Card>
-    </>
-  );
-}
-
-// ─────────────────────────────── Section 5 : GPU ─────────────────────────────
-
-function GpuSection({
-  report,
-  live,
-  copiedKey,
-  onCopy,
-}: {
-  report: SystemHardwareReport;
-  live: SystemLiveMetrics | null;
-  copiedKey: string | null;
-  onCopy: (k: string, v: string) => void;
-}) {
-  const theme = useTheme();
-  const { t } = useI18n();
-
-  const matchSensor = (gpuName: string): GpuLiveSensor | undefined => {
-    if (!live || live.gpu_sensors.length === 0) return undefined;
-    const norm = gpuName.toLowerCase();
-    return (
-      live.gpu_sensors.find((s) => {
-        const sn = s.name.toLowerCase();
-        return sn === norm || norm.includes(sn) || sn.includes(norm);
-      }) ?? (report.gpus.length === 1 ? live.gpu_sensors[0] : undefined)
-    );
-  };
-
-  return (
-    <>
-      {report.gpus.length === 0 ? (
-        <Card title={t("sys.nav.gpu")}>
-          <div style={{ fontSize: 12, color: C.t3 }}>—</div>
-        </Card>
-      ) : (
-        report.gpus.map((gpu, idx) => {
-          const sensor = matchSensor(gpu.name);
-          const vramPct =
-            sensor?.vram_used_mb != null && sensor?.vram_total_mb
-              ? (sensor.vram_used_mb / sensor.vram_total_mb) * 100
-              : null;
-
-          return (
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(290px, 1fr))",
+              gap: 10,
+              alignItems: "start",
+            }}
+          >
+            {/* 1. PROCESSEUR */}
             <Card
-              key={`${gpu.name}-${idx}`}
-              title={gpu.name}
-              right={gpu.vendor ? <Pill text={gpu.vendor} accent /> : undefined}
-            >
-              <FieldRow
-                label={t("sys.gpu.vram")}
-                value={
-                  gpu.vram_dedicated_mb > 0
-                    ? `${formatVram(gpu.vram_dedicated_mb)} ${t("sys.gpu.dedicated")}${gpu.vram_shared_mb > 0 ? ` • ${formatVram(gpu.vram_shared_mb)} ${t("sys.gpu.shared")}` : ""}`
-                    : "—"
-                }
-                copyKey={`gpu-vram-${idx}`}
-                copiedKey={copiedKey}
-                onCopy={onCopy}
-              />
-              <FieldRow
-                label={t("sys.gpu.driver")}
-                value={
-                  gpu.driver_version
-                    ? `${gpu.driver_version}${gpu.driver_date ? ` (${gpu.driver_date})` : ""}`
-                    : "—"
-                }
-                copyKey={`gpu-drv-${idx}`}
-                copiedKey={copiedKey}
-                onCopy={onCopy}
-              />
-              {gpu.video_processor && (
-                <FieldRow
-                  label={t("sys.gpu.processor")}
-                  value={gpu.video_processor}
-                  copyKey={`gpu-proc-${idx}`}
-                  copiedKey={copiedKey}
-                  onCopy={onCopy}
-                />
-              )}
-              {gpu.resolution && (
-                <FieldRow
-                  label={t("sys.gpu.mode")}
-                  value={`${gpu.resolution}${gpu.refresh_hz ? ` @ ${gpu.refresh_hz} Hz` : ""}`}
-                  copyKey={`gpu-res-${idx}`}
-                  copiedKey={copiedKey}
-                  onCopy={onCopy}
-                />
-              )}
-
-              {/* Sondes NVML live sans UAC */}
-              {sensor && (
-                <div
+              icon={<Ic.Cpu width={14} height={14} />}
+              title={t("sys.nav.cpu")}
+              right={
+                <span
                   style={{
-                    marginTop: 10,
-                    padding: "9px 11px",
-                    borderRadius: 8,
-                    background: C.surface1,
-                    border: `1px solid ${hexToRgba(theme.accent, 0.28)}`,
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: 8,
+                    fontFamily: theme.fontMono,
+                    fontSize: 12.5,
+                    fontWeight: 700,
+                    color: loadColor(cpuPct, theme.accent),
                   }}
                 >
-                  <div
-                    style={{
-                      fontSize: 10,
-                      fontFamily: theme.fontMono,
-                      fontWeight: 700,
-                      letterSpacing: "0.06em",
-                      textTransform: "uppercase",
-                      color: theme.accent,
-                    }}
-                  >
-                    {t("sys.gpu.liveSensors")} (NVML)
-                  </div>
-                  <div
-                    style={{
-                      display: "grid",
-                      gridTemplateColumns: "repeat(auto-fit, minmax(100px, 1fr))",
-                      gap: 8,
-                    }}
-                  >
-                    {sensor.temperature_c != null && (
-                      <SensorTile
-                        label={t("sys.gpu.temp")}
-                        value={`${sensor.temperature_c} °C`}
-                        color={tempColor(sensor.temperature_c, theme.accent)}
-                      />
-                    )}
-                    {sensor.util_gpu_pct != null && (
-                      <SensorTile
-                        label={t("sys.gpu.load")}
-                        value={`${sensor.util_gpu_pct}%`}
-                        color={loadColor(sensor.util_gpu_pct, theme.accent)}
-                      />
-                    )}
-                    {sensor.clock_core_mhz != null && (
-                      <SensorTile
-                        label={t("sys.gpu.clockCore")}
-                        value={`${sensor.clock_core_mhz} MHz`}
-                      />
-                    )}
-                    {sensor.clock_mem_mhz != null && (
-                      <SensorTile
-                        label={t("sys.gpu.clockMem")}
-                        value={`${sensor.clock_mem_mhz} MHz`}
-                      />
-                    )}
-                    {sensor.fan_pct != null && (
-                      <SensorTile label={t("sys.gpu.fan")} value={`${sensor.fan_pct}%`} />
-                    )}
-                    {sensor.power_watts != null && (
-                      <SensorTile
-                        label={t("sys.gpu.power")}
-                        value={`${sensor.power_watts.toFixed(1)} W`}
-                      />
-                    )}
-                  </div>
+                  {live ? `${Math.round(cpuPct)}%` : "…"}
+                </span>
+              }
+            >
+              <CopyHeadline
+                text={report.cpu.name}
+                copyKey="cpu.name"
+                copiedKey={copiedKey}
+                onCopy={handleCopyField}
+              />
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 5, marginBottom: 8 }}>
+                <Pill
+                  text={`${report.cpu.physical_cores} ${t("sys.cpu.cores")} / ${report.cpu.logical_threads} ${t("sys.cpu.threads")}`}
+                  accent
+                />
+                {report.cpu.socket && <Pill text={report.cpu.socket} />}
+                {report.cpu.base_clock_mhz > 0 && (
+                  <Pill text={`${t("sys.cpu.base")} ${formatFreq(report.cpu.base_clock_mhz)}`} />
+                )}
+              </div>
+              <Sparkline samples={cpuHistory} color={loadColor(cpuPct, theme.accent)} height={38} />
+            </Card>
 
-                  {vramPct != null && sensor.vram_used_mb != null && sensor.vram_total_mb != null && (
-                    <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                      <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10.5, fontFamily: theme.fontMono }}>
-                        <span style={{ color: C.t3 }}>VRAM</span>
-                        <span style={{ color: C.t1 }}>
-                          {formatVram(sensor.vram_used_mb)} / {formatVram(sensor.vram_total_mb)} ({Math.round(vramPct)}%)
-                        </span>
+            {/* 2. CARTE(S) GRAPHIQUE(S) & ÉCRANS */}
+            <Card
+              icon={<Ic.Monitor width={14} height={14} />}
+              title={t("sys.nav.gpu")}
+              right={
+                primarySensor && (
+                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    {primarySensor.util_gpu_pct != null && (
+                      <span
+                        style={{
+                          fontFamily: theme.fontMono,
+                          fontSize: 11.5,
+                          fontWeight: 600,
+                          color: loadColor(primarySensor.util_gpu_pct, theme.accent),
+                        }}
+                      >
+                        {primarySensor.util_gpu_pct}%
+                      </span>
+                    )}
+                    {primarySensor.temperature_c != null && (
+                      <span
+                        style={{
+                          fontFamily: theme.fontMono,
+                          fontSize: 12,
+                          fontWeight: 700,
+                          color: tempColor(primarySensor.temperature_c, theme.accent),
+                        }}
+                      >
+                        {primarySensor.temperature_c}°C
+                      </span>
+                    )}
+                  </div>
+                )
+              }
+            >
+              {report.gpus.length === 0 ? (
+                <div style={{ fontSize: 12, color: C.t3 }}>—</div>
+              ) : (
+                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                  {report.gpus.map((gpu, idx) => {
+                    const sensor = matchSensor(gpu.name);
+                    const vramPct =
+                      sensor?.vram_used_mb != null && sensor?.vram_total_mb
+                        ? (sensor.vram_used_mb / sensor.vram_total_mb) * 100
+                        : null;
+                    return (
+                      <div key={`${gpu.name}-${idx}`} style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+                        <CopyHeadline
+                          text={gpu.name}
+                          copyKey={`gpu-${idx}`}
+                          copiedKey={copiedKey}
+                          onCopy={handleCopyField}
+                        />
+                        <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
+                          {gpu.vram_dedicated_mb > 0 && (
+                            <Pill text={`VRAM ${formatVram(gpu.vram_dedicated_mb)}`} accent />
+                          )}
+                          {gpu.driver_version && (
+                            <Pill
+                              text={`v${gpu.driver_version}${gpu.driver_date ? ` (${gpu.driver_date})` : ""}`}
+                            />
+                          )}
+                          {sensor?.clock_core_mhz != null && (
+                            <Pill text={`${sensor.clock_core_mhz} MHz`} />
+                          )}
+                          {sensor?.power_watts != null && (
+                            <Pill text={`${Math.round(sensor.power_watts)} W`} />
+                          )}
+                          {sensor?.fan_pct != null && (
+                            <Pill text={`${t("sys.gpu.fan")} ${sensor.fan_pct}%`} />
+                          )}
+                        </div>
+                        {vramPct != null &&
+                          sensor?.vram_used_mb != null &&
+                          sensor?.vram_total_mb != null && (
+                            <div style={{ display: "flex", flexDirection: "column", gap: 3, marginTop: 2 }}>
+                              <div
+                                style={{
+                                  display: "flex",
+                                  justifyContent: "space-between",
+                                  fontFamily: theme.fontMono,
+                                  fontSize: 10,
+                                  color: C.t3,
+                                }}
+                              >
+                                <span>VRAM</span>
+                                <span>
+                                  {(sensor.vram_used_mb / 1024).toFixed(1)} /{" "}
+                                  {(sensor.vram_total_mb / 1024).toFixed(1)} GB ({Math.round(vramPct)}%)
+                                </span>
+                              </div>
+                              <ProgressBar pct={vramPct} color={loadColor(vramPct, theme.accent)} height={5} />
+                            </div>
+                          )}
                       </div>
-                      <ProgressBar pct={vramPct} color={loadColor(vramPct, theme.accent)} height={5} />
+                    );
+                  })}
+
+                  {report.monitors.length > 0 && (
+                    <div
+                      style={{
+                        borderTop: `1px solid ${C.borderDim}`,
+                        paddingTop: 6,
+                        display: "flex",
+                        flexWrap: "wrap",
+                        gap: 5,
+                      }}
+                    >
+                      {report.monitors.map((m) => (
+                        <Pill
+                          key={m.index}
+                          text={`#${m.index} ${m.width}×${m.height}${m.refresh_hz > 0 ? ` @ ${Math.round(m.refresh_hz)} Hz` : ""}`}
+                        />
+                      ))}
                     </div>
                   )}
                 </div>
               )}
             </Card>
-          );
-        })
-      )}
 
-      {/* Écrans connectés */}
-      {report.monitors.length > 0 && (
-        <Card title={t("sys.gpu.displays")}>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: 8 }}>
-            {report.monitors.map((m) => (
-              <div
-                key={m.index}
-                style={{
-                  padding: "8px 10px",
-                  borderRadius: 8,
-                  background: C.surface1,
-                  border: `1px solid ${m.is_primary ? hexToRgba(theme.accent, 0.45) : C.borderDim}`,
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 3,
-                }}
-              >
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                  <span style={{ fontSize: 11, fontWeight: 600, color: C.t1 }}>
-                    #{m.index}
-                  </span>
-                  {m.is_primary && <Pill text={t("sys.gpu.primary")} accent />}
-                </div>
-                <span style={{ fontSize: 13, fontFamily: theme.fontMono, fontWeight: 700, color: C.t1 }}>
-                  {m.width} × {m.height}
-                </span>
-                <span style={{ fontSize: 10.5, fontFamily: theme.fontMono, color: C.t3 }}>
-                  {m.refresh_hz > 0 ? `${Math.round(m.refresh_hz)} Hz • ` : ""}
-                  DPI {Math.round(m.scale_factor * 100)}%
-                </span>
-              </div>
-            ))}
-          </div>
-        </Card>
-      )}
-    </>
-  );
-}
-
-// ───────────────────────────── Section 6 : Storage ───────────────────────────
-
-function StorageSection({
-  report,
-  revealSerials,
-  copiedKey,
-  onCopy,
-}: {
-  report: SystemHardwareReport;
-  revealSerials: boolean;
-  copiedKey: string | null;
-  onCopy: (k: string, v: string) => void;
-}) {
-  const theme = useTheme();
-  const { t } = useI18n();
-
-  return (
-    <>
-      <Card title={t("sys.storage.drives")}>
-        {report.storage.physical_disks.length === 0 ? (
-          <div style={{ fontSize: 12, color: C.t3 }}>—</div>
-        ) : (
-          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            {report.storage.physical_disks.map((d, idx) => {
-              const healthy = d.health.toLowerCase() === "healthy" || d.health.toLowerCase() === "ok";
-              return (
-                <div
-                  key={`${d.model}-${idx}`}
+            {/* 3. MÉMOIRE (RAM) */}
+            <Card
+              icon={<Ic.Memory width={14} height={14} />}
+              title={t("sys.nav.memory")}
+              right={
+                <span
                   style={{
-                    padding: "9px 11px",
-                    borderRadius: 8,
-                    background: C.surface1,
-                    border: `1px solid ${C.borderDim}`,
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: 6,
+                    fontFamily: theme.fontMono,
+                    fontSize: 12.5,
+                    fontWeight: 700,
+                    color: loadColor(ramPct, theme.accent),
                   }}
                 >
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
-                    <span style={{ fontSize: 12.5, fontWeight: 600, color: C.t1 }}>
-                      {d.model || `Drive #${idx + 1}`}
-                    </span>
-                    <div style={{ display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap" }}>
-                      {d.bus_type && <Pill text={d.bus_type} accent />}
-                      {d.media_type && d.media_type !== "Unspecified" && <Pill text={d.media_type} />}
-                      <Pill text={`${d.size_gb.toFixed(0)} GB`} />
-                      {d.health && (
-                        <Pill
-                          text={d.health}
-                          customColor={healthy ? "#10B981" : "#F59E0B"}
-                        />
-                      )}
-                    </div>
-                  </div>
-
-                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))", gap: 4 }}>
-                    <MiniKv label="Firmware" value={d.firmware || "—"} />
-                    <MiniKv
-                      label={t("sys.serial")}
-                      value={maskSerial(d.serial, revealSerials)}
-                      onCopy={revealSerials && d.serial ? () => onCopy(`disk-sn-${idx}`, d.serial) : undefined}
-                      copied={copiedKey === `disk-sn-${idx}`}
-                    />
-                    {d.temperature_c != null && (
-                      <MiniKv label={t("sys.gpu.temp")} value={`${d.temperature_c} °C`} />
-                    )}
-                    {d.wear_pct != null && (
-                      <MiniKv label={t("sys.storage.wear")} value={`${d.wear_pct}%`} />
-                    )}
-                    {d.power_on_hours != null && (
-                      <MiniKv label={t("sys.storage.hours")} value={`${d.power_on_hours.toLocaleString()} h`} />
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </Card>
-
-      <Card title={t("sys.storage.volumes")}>
-        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-          {report.storage.partitions.map((p, idx) => {
-            const pct = p.total_gb > 0 ? (p.used_gb / p.total_gb) * 100 : 0;
-            const col = pct >= 92 ? "#EF4444" : pct >= 80 ? "#F59E0B" : theme.accent;
-            return (
-              <div
-                key={`${p.mount}-${idx}`}
-                style={{
-                  padding: "8px 10px",
-                  borderRadius: 8,
-                  background: C.surface1,
-                  border: `1px solid ${C.borderDim}`,
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 5,
-                }}
-              >
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                    <span style={{ fontFamily: theme.fontMono, fontWeight: 700, fontSize: 12, color: C.t1 }}>
-                      {p.mount}
-                    </span>
-                    {p.volume_name && (
-                      <span style={{ fontSize: 11.5, color: C.t2 }}>{p.volume_name}</span>
-                    )}
-                    {p.file_system && <Pill text={p.file_system} />}
-                  </div>
-                  <span style={{ fontFamily: theme.fontMono, fontSize: 11, color: C.t2 }}>
-                    {p.free_gb.toFixed(1)} GB {t("sys.storage.free")} / {p.total_gb.toFixed(1)} GB
+                  {live ? `${Math.round(ramPct)}%` : "…"}
+                </span>
+              }
+            >
+              <CopyHeadline
+                text={formatRamHeadline(report)}
+                copyKey="ram.headline"
+                copiedKey={copiedKey}
+                onCopy={handleCopyField}
+              />
+              <div style={{ display: "flex", flexDirection: "column", gap: 4, marginBottom: 8 }}>
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    fontFamily: theme.fontMono,
+                    fontSize: 10.5,
+                    color: C.t2,
+                  }}
+                >
+                  <span>
+                    {live
+                      ? `${live.ram_used_gb.toFixed(1)} / ${live.ram_total_gb.toFixed(1)} GB`
+                      : `${report.memory.total_gb.toFixed(1)} GB`}
                   </span>
+                  {live && live.swap_total_gb > 0 && (
+                    <span style={{ color: C.t3 }}>
+                      Swap {live.swap_used_gb.toFixed(1)} / {live.swap_total_gb.toFixed(1)} GB
+                    </span>
+                  )}
                 </div>
-                <ProgressBar pct={pct} color={col} height={6} />
+                <ProgressBar pct={ramPct} color={loadColor(ramPct, theme.accent)} height={6} />
               </div>
-            );
-          })}
-        </div>
-      </Card>
-    </>
-  );
-}
 
-// ─────────────────────────── Section 7 : Network & OS ────────────────────────
-
-function NetworkSection({
-  report,
-  live,
-  publicIp,
-  copiedKey,
-  onCopy,
-  lang,
-}: {
-  report: SystemHardwareReport;
-  live: SystemLiveMetrics | null;
-  publicIp: { status: PublicIpStatus; value?: string };
-  copiedKey: string | null;
-  onCopy: (k: string, v: string) => void;
-  lang: "fr" | "en";
-}) {
-  const { t } = useI18n();
-  const net = report.network_os;
-
-  return (
-    <>
-      <Card title={t("sys.section.system")}>
-        <FieldRow label={t("sys.field.hostname")} value={net.hostname} copyKey="net.host" copiedKey={copiedKey} onCopy={onCopy} />
-        <FieldRow label={t("sys.field.os")} value={net.os_name} copyKey="net.os" copiedKey={copiedKey} onCopy={onCopy} />
-        {net.kernel_version && (
-          <FieldRow label={t("sys.os.kernel")} value={net.kernel_version} copyKey="net.kernel" copiedKey={copiedKey} onCopy={onCopy} />
-        )}
-        <FieldRow
-          label={t("sys.os.uptime")}
-          value={formatUptime(live?.uptime_secs ?? net.uptime_secs, lang)}
-          copyKey="net.uptime"
-          copiedKey={copiedKey}
-          onCopy={onCopy}
-        />
-        <FieldRow
-          label={t("sys.field.version")}
-          value={t("sys.field.app_version", { version: net.app_version })}
-          copyKey="net.app"
-          copiedKey={copiedKey}
-          onCopy={onCopy}
-        />
-      </Card>
-
-      <Card title={t("sys.section.network")}>
-        {net.local_ips.map((ip, i) => (
-          <FieldRow
-            key={`lip-${i}`}
-            label={i === 0 ? t("sys.field.local_ip") : ""}
-            value={ip}
-            copyKey={`lip-${i}`}
-            copiedKey={copiedKey}
-            onCopy={onCopy}
-          />
-        ))}
-        <FieldRow
-          label={t("sys.field.public_ip")}
-          value={
-            publicIp.status === "loading"
-              ? t("sys.public_ip.loading")
-              : publicIp.status === "error"
-                ? t("sys.public_ip.unavailable")
-                : publicIp.value ?? ""
-          }
-          copyKey="pubip"
-          copiedKey={copiedKey}
-          onCopy={onCopy}
-          disableCopy={publicIp.status !== "ok"}
-        />
-        {net.dns_servers.map((dns, i) => (
-          <FieldRow
-            key={`dns-${i}`}
-            label={i === 0 ? t("sys.field.dns") : ""}
-            value={dns}
-            copyKey={`dns-${i}`}
-            copiedKey={copiedKey}
-            onCopy={onCopy}
-          />
-        ))}
-        {net.adapters.length > 0 && (
-          <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 6 }}>
-            <div style={{ fontSize: 10, color: C.t3, textTransform: "uppercase", letterSpacing: "0.06em" }}>
-              {t("sys.net.adapters")}
-            </div>
-            {net.adapters.map((a, idx) => (
-              <div
-                key={`${a.name}-${idx}`}
-                style={{
-                  padding: "7px 9px",
-                  borderRadius: 7,
-                  background: C.surface1,
-                  border: `1px solid ${C.borderDim}`,
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 8,
-                  flexWrap: "wrap",
-                }}
-              >
-                <div style={{ display: "flex", flexDirection: "column", gap: 1, minWidth: 0 }}>
-                  <span style={{ fontSize: 12, fontWeight: 600, color: C.t1 }}>{a.name}</span>
-                  <span style={{ fontSize: 10.5, color: C.t3 }}>{a.description}</span>
+              {report.memory.modules.length > 0 && (
+                <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                  {report.memory.modules.map((m, idx) => (
+                    <div
+                      key={`${m.slot}-${idx}`}
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 6,
+                        padding: "4px 7px",
+                        borderRadius: 6,
+                        background: C.surface1,
+                        border: `1px solid ${C.borderDim}`,
+                        fontSize: 10.5,
+                        fontFamily: theme.fontMono,
+                      }}
+                    >
+                      <span
+                        title={[m.slot, m.manufacturer, m.part_number].filter(Boolean).join(" • ")}
+                        style={{
+                          color: C.t1,
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        <strong style={{ color: theme.accent }}>{m.slot || `DIMM #${idx + 1}`}</strong>{" "}
+                        {Math.round(m.capacity_gb)} GB {m.memory_type}
+                        {m.manufacturer ? ` • ${m.manufacturer}` : ""}
+                      </span>
+                      <span style={{ color: C.t3, flexShrink: 0 }}>
+                        {m.configured_mts || m.speed_mts ? `${m.configured_mts || m.speed_mts} MT/s` : ""}
+                      </span>
+                    </div>
+                  ))}
                 </div>
-                <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
-                  {a.link_speed && <Pill text={a.link_speed} accent />}
-                  {a.mac && <Pill text={a.mac} />}
-                </div>
+              )}
+            </Card>
+
+            {/* 4. CARTE MÈRE & BIOS */}
+            <Card
+              icon={<Ic.CircuitBoard width={14} height={14} />}
+              title={t("sys.nav.motherboard")}
+              right={
+                report.motherboard.boot_mode ? (
+                  <Pill text={report.motherboard.boot_mode} accent />
+                ) : undefined
+              }
+            >
+              <CopyHeadline
+                text={
+                  [report.motherboard.manufacturer, report.motherboard.product]
+                    .filter(Boolean)
+                    .join(" ") || "—"
+                }
+                copyKey="mb.name"
+                copiedKey={copiedKey}
+                onCopy={handleCopyField}
+              />
+              <FieldRow
+                label="BIOS"
+                value={
+                  [report.motherboard.bios_version, report.motherboard.bios_date]
+                    .filter(Boolean)
+                    .join(" • ") || "—"
+                }
+                copyKey="mb.bios"
+                copiedKey={copiedKey}
+                onCopy={handleCopyField}
+              />
+              <FieldRow
+                label="Secure Boot"
+                value={
+                  report.motherboard.secure_boot === null
+                    ? t("common.unknown")
+                    : report.motherboard.secure_boot
+                      ? t("sys.enabled")
+                      : t("sys.disabled")
+                }
+                copyKey="mb.sb"
+                copiedKey={copiedKey}
+                onCopy={handleCopyField}
+              />
+              {report.motherboard.serial && (
+                <FieldRow
+                  label={t("sys.serial")}
+                  value={maskSerial(report.motherboard.serial, revealSerials)}
+                  copyKey="mb.serial"
+                  copiedKey={copiedKey}
+                  onCopy={(k) => handleCopyField(k, revealSerials ? report.motherboard.serial : "")}
+                  disableCopy={!revealSerials}
+                />
+              )}
+            </Card>
+
+            {/* 5. STOCKAGE */}
+            <Card
+              icon={<Ic.HardDrive width={14} height={14} />}
+              title={t("sys.nav.storage")}
+              right={
+                <span style={{ fontFamily: theme.fontMono, fontSize: 10.5, color: C.t3 }}>
+                  {report.storage.physical_disks.length} {t("sys.storage.drives").toLowerCase()}
+                </span>
+              }
+            >
+              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                {report.storage.physical_disks.map((d, idx) => {
+                  const healthy =
+                    d.health.toLowerCase() === "healthy" || d.health.toLowerCase() === "ok";
+                  return (
+                    <div
+                      key={`${d.model}-${idx}`}
+                      style={{
+                        padding: "5px 8px",
+                        borderRadius: 6,
+                        background: C.surface1,
+                        border: `1px solid ${C.borderDim}`,
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 4,
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 6,
+                        }}
+                      >
+                        <span
+                          title={d.model}
+                          style={{
+                            fontSize: 11.5,
+                            fontWeight: 600,
+                            color: C.t1,
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          {d.model}
+                        </span>
+                        <span style={{ fontFamily: theme.fontMono, fontSize: 10.5, color: C.t2, flexShrink: 0 }}>
+                          {d.size_gb.toFixed(0)} GB
+                        </span>
+                      </div>
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+                        {d.bus_type && <Pill text={d.bus_type} accent />}
+                        {d.media_type && d.media_type !== "Unspecified" && <Pill text={d.media_type} />}
+                        {d.health && (
+                          <Pill text={d.health} customColor={healthy ? "#10B981" : "#F59E0B"} />
+                        )}
+                        {d.temperature_c != null && <Pill text={`${d.temperature_c}°C`} />}
+                        {d.wear_pct != null && <Pill text={`${t("sys.storage.wear")} ${d.wear_pct}%`} />}
+                      </div>
+                    </div>
+                  );
+                })}
+
+                {report.storage.partitions.map((p, idx) => {
+                  const pct = p.total_gb > 0 ? (p.used_gb / p.total_gb) * 100 : 0;
+                  const col = pct >= 92 ? "#EF4444" : pct >= 80 ? "#F59E0B" : theme.accent;
+                  return (
+                    <div key={`${p.mount}-${idx}`} style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+                      <div
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          fontFamily: theme.fontMono,
+                          fontSize: 10.5,
+                        }}
+                      >
+                        <span style={{ color: C.t1, fontWeight: 600 }}>
+                          {p.mount} {p.file_system ? `(${p.file_system})` : ""}
+                        </span>
+                        <span style={{ color: C.t3 }}>
+                          {p.free_gb.toFixed(0)} GB {t("sys.storage.free")} / {p.total_gb.toFixed(0)} GB
+                        </span>
+                      </div>
+                      <ProgressBar pct={pct} color={col} height={5} />
+                    </div>
+                  );
+                })}
               </div>
-            ))}
+            </Card>
+
+            {/* 6. RÉSEAU, SYSTÈME & RUNTIMES */}
+            <Card
+              icon={<Ic.Wifi width={14} height={14} />}
+              title={t("sys.nav.network")}
+              right={
+                <span style={{ fontFamily: theme.fontMono, fontSize: 10.5, color: C.t2 }}>
+                  {formatUptime(live?.uptime_secs ?? report.network_os.uptime_secs, lang)}
+                </span>
+              }
+            >
+              <FieldRow
+                label={t("sys.field.os")}
+                value={report.network_os.os_name}
+                copyKey="net.os"
+                copiedKey={copiedKey}
+                onCopy={handleCopyField}
+              />
+              {report.network_os.local_ips.slice(0, 2).map((ip, i) => (
+                <FieldRow
+                  key={`lip-${i}`}
+                  label={i === 0 ? t("sys.field.local_ip") : ""}
+                  value={ip}
+                  copyKey={`lip-${i}`}
+                  copiedKey={copiedKey}
+                  onCopy={handleCopyField}
+                />
+              ))}
+              <FieldRow
+                label={t("sys.field.public_ip")}
+                value={
+                  publicIp.status === "loading"
+                    ? t("sys.public_ip.loading")
+                    : publicIp.status === "error"
+                      ? t("sys.public_ip.unavailable")
+                      : publicIp.value ?? ""
+                }
+                copyKey="net.pubip"
+                copiedKey={copiedKey}
+                onCopy={handleCopyField}
+                disableCopy={publicIp.status !== "ok"}
+              />
+              {report.network_os.adapters[0] && (
+                <FieldRow
+                  label={report.network_os.adapters[0].name}
+                  value={[
+                    report.network_os.adapters[0].link_speed,
+                    report.network_os.adapters[0].mac,
+                  ]
+                    .filter(Boolean)
+                    .join(" • ")}
+                  copyKey="net.adapter0"
+                  copiedKey={copiedKey}
+                  onCopy={handleCopyField}
+                />
+              )}
+              {report.network_os.dns_servers.length > 0 && (
+                <FieldRow
+                  label="DNS"
+                  value={report.network_os.dns_servers.slice(0, 2).join(", ")}
+                  copyKey="net.dns"
+                  copiedKey={copiedKey}
+                  onCopy={handleCopyField}
+                />
+              )}
+              {report.network_os.javas.length > 0 && (
+                <FieldRow
+                  label="Java"
+                  value={report.network_os.javas.map((j) => j.version).join(", ")}
+                  copyKey="net.java"
+                  copiedKey={copiedKey}
+                  onCopy={handleCopyField}
+                />
+              )}
+            </Card>
           </div>
         )}
-      </Card>
-
-      <Card title={t("sys.section.runtimes")}>
-        {net.javas.length === 0 ? (
-          <div style={{ fontSize: 11.5, color: C.t3 }}>—</div>
-        ) : (
-          net.javas.map((j, i) => (
-            <FieldRow
-              key={`java-${i}`}
-              label={i === 0 ? t("sys.field.java") : ""}
-              value={`${j.version} — ${j.path}`}
-              copyKey={`java-${i}`}
-              copiedKey={copiedKey}
-              onCopy={onCopy}
-            />
-          ))
-        )}
-      </Card>
-    </>
+      </div>
+    </div>
   );
 }
 
 // ─────────────────────────── Composants UI atomiques ─────────────────────────
 
 function Card({
+  icon,
   title,
   right,
   children,
 }: {
+  icon: ReactNode;
   title: string;
   right?: ReactNode;
   children: ReactNode;
@@ -1654,7 +926,7 @@ function Card({
         background: C.surface2,
         border: `1px solid ${C.border}`,
         borderRadius: 10,
-        padding: "10px 13px 12px",
+        padding: "10px 12px 11px",
         minWidth: 0,
       }}
     >
@@ -1664,71 +936,9 @@ function Card({
           alignItems: "center",
           justifyContent: "space-between",
           gap: 8,
-          marginBottom: 8,
+          marginBottom: 7,
         }}
       >
-        <span
-          style={{
-            fontSize: 10.5,
-            fontFamily: theme.fontMono,
-            fontWeight: 700,
-            letterSpacing: "0.07em",
-            textTransform: "uppercase",
-            color: C.t3,
-          }}
-        >
-          {title}
-        </span>
-        {right}
-      </div>
-      {children}
-    </div>
-  );
-}
-
-function SummaryCard({
-  icon,
-  title,
-  headline,
-  sub,
-  metric,
-  metricColor,
-  onClick,
-  children,
-}: {
-  icon: ReactNode;
-  title: string;
-  headline: string;
-  sub: string;
-  metric?: string;
-  metricColor?: string;
-  onClick: () => void;
-  children?: ReactNode;
-}) {
-  const [hov, setHov] = useState(false);
-  const theme = useTheme();
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      onMouseEnter={() => setHov(true)}
-      onMouseLeave={() => setHov(false)}
-      style={{
-        background: C.surface2,
-        border: `1px solid ${hov ? hexToRgba(theme.accent, 0.55) : C.border}`,
-        borderRadius: 10,
-        padding: "11px 13px",
-        display: "flex",
-        flexDirection: "column",
-        gap: 6,
-        textAlign: "left",
-        cursor: "pointer",
-        minWidth: 0,
-        transition: "border-color 0.14s ease, transform 0.14s ease",
-        transform: hov ? "translateY(-1px)" : "none",
-      }}
-    >
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 6, color: theme.accent }}>
           {icon}
           <span
@@ -1736,7 +946,7 @@ function SummaryCard({
               fontSize: 10,
               fontFamily: theme.fontMono,
               fontWeight: 700,
-              letterSpacing: "0.06em",
+              letterSpacing: "0.07em",
               textTransform: "uppercase",
               color: C.t3,
             }}
@@ -1744,50 +954,73 @@ function SummaryCard({
             {title}
           </span>
         </div>
-        {metric && (
-          <span
-            style={{
-              fontFamily: theme.fontMono,
-              fontSize: 12,
-              fontWeight: 700,
-              color: metricColor ?? theme.accent,
-            }}
-          >
-            {metric}
-          </span>
-        )}
+        {right}
       </div>
+      {children}
+    </div>
+  );
+}
 
-      <div
-        title={headline}
+function CopyHeadline({
+  text,
+  copyKey,
+  copiedKey,
+  onCopy,
+}: {
+  text: string;
+  copyKey: string;
+  copiedKey: string | null;
+  onCopy: (k: string, v: string) => void;
+}) {
+  const theme = useTheme();
+  const { t } = useI18n();
+  const copied = copiedKey === copyKey;
+  return (
+    <div
+      style={{
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: 6,
+        marginBottom: 6,
+      }}
+    >
+      <span
+        title={text}
         style={{
           fontSize: 12.5,
           fontWeight: 600,
           color: C.t1,
-          whiteSpace: "nowrap",
           overflow: "hidden",
           textOverflow: "ellipsis",
+          whiteSpace: "nowrap",
         }}
       >
-        {headline}
-      </div>
-
-      <div
-        title={sub}
+        {text}
+      </span>
+      <button
+        type="button"
+        onClick={() => onCopy(copyKey, text)}
+        title={t("common.copy")}
         style={{
-          fontSize: 11,
-          fontFamily: theme.fontMono,
-          color: C.t3,
-          whiteSpace: "nowrap",
-          overflow: "hidden",
-          textOverflow: "ellipsis",
+          background: copied ? hexToRgba(theme.accent, 0.18) : "transparent",
+          border: "none",
+          padding: 3,
+          borderRadius: 4,
+          color: copied ? theme.accent : C.t3,
+          cursor: "pointer",
+          display: "flex",
+          alignItems: "center",
+          flexShrink: 0,
         }}
       >
-        {sub}
-      </div>
-
-      {children && <div style={{ marginTop: 2 }}>{children}</div>}
-    </button>
+        {copied ? (
+          <Ic.Check width={12} height={12} strokeWidth={2.4} />
+        ) : (
+          <Ic.Copy width={12} height={12} strokeWidth={2} />
+        )}
+      </button>
+    </div>
   );
 }
 
@@ -1813,16 +1046,16 @@ function FieldRow({
     <div
       style={{
         display: "grid",
-        gridTemplateColumns: "minmax(92px, 128px) 1fr auto",
+        gridTemplateColumns: "minmax(76px, 98px) 1fr auto",
         alignItems: "center",
-        gap: 8,
-        padding: "5px 0",
+        gap: 6,
+        padding: "4px 0",
         borderBottom: `1px solid ${C.borderDim}`,
       }}
     >
       <span
         style={{
-          fontSize: 10,
+          fontSize: 9.5,
           color: C.t3,
           fontFamily: theme.fontMono,
           textTransform: "uppercase",
@@ -1837,7 +1070,7 @@ function FieldRow({
       <span
         title={value}
         style={{
-          fontSize: 11.5,
+          fontSize: 11,
           color: disableCopy ? C.t3 : C.t1,
           fontFamily: theme.fontMono,
           overflow: "hidden",
@@ -1855,7 +1088,7 @@ function FieldRow({
         style={{
           background: copied ? hexToRgba(theme.accent, 0.18) : "transparent",
           border: "none",
-          padding: 4,
+          padding: 3,
           borderRadius: 4,
           color: copied ? theme.accent : C.t3,
           opacity: disableCopy ? 0.25 : 1,
@@ -1865,97 +1098,11 @@ function FieldRow({
         }}
       >
         {copied ? (
-          <Ic.Check width={12} height={12} strokeWidth={2.4} />
+          <Ic.Check width={11} height={11} strokeWidth={2.4} />
         ) : (
-          <Ic.Copy width={12} height={12} strokeWidth={2} />
+          <Ic.Copy width={11} height={11} strokeWidth={2} />
         )}
       </button>
-    </div>
-  );
-}
-
-function MiniKv({
-  label,
-  value,
-  onCopy,
-  copied,
-}: {
-  label: string;
-  value: string;
-  onCopy?: () => void;
-  copied?: boolean;
-}) {
-  const theme = useTheme();
-  return (
-    <div style={{ display: "flex", alignItems: "center", gap: 5, minWidth: 0 }}>
-      <span style={{ fontSize: 10, color: C.t3, flexShrink: 0 }}>{label}:</span>
-      <span
-        title={value}
-        style={{
-          fontSize: 10.5,
-          fontFamily: theme.fontMono,
-          color: C.t2,
-          overflow: "hidden",
-          textOverflow: "ellipsis",
-          whiteSpace: "nowrap",
-        }}
-      >
-        {value}
-      </span>
-      {onCopy && (
-        <button
-          type="button"
-          onClick={onCopy}
-          style={{
-            background: "transparent",
-            border: "none",
-            padding: 2,
-            color: copied ? theme.accent : C.t3,
-            cursor: "pointer",
-            display: "flex",
-            flexShrink: 0,
-          }}
-        >
-          {copied ? <Ic.Check width={10} height={10} /> : <Ic.Copy width={10} height={10} />}
-        </button>
-      )}
-    </div>
-  );
-}
-
-function SensorTile({
-  label,
-  value,
-  color,
-}: {
-  label: string;
-  value: string;
-  color?: string;
-}) {
-  const theme = useTheme();
-  return (
-    <div
-      style={{
-        padding: "6px 8px",
-        borderRadius: 6,
-        background: C.surface2,
-        border: `1px solid ${C.borderDim}`,
-        display: "flex",
-        flexDirection: "column",
-        gap: 2,
-      }}
-    >
-      <span style={{ fontSize: 9.5, color: C.t3, textTransform: "uppercase" }}>{label}</span>
-      <span
-        style={{
-          fontSize: 13,
-          fontFamily: theme.fontMono,
-          fontWeight: 700,
-          color: color ?? C.t1,
-        }}
-      >
-        {value}
-      </span>
     </div>
   );
 }
@@ -1975,7 +1122,7 @@ function Pill({
     <span
       style={{
         fontFamily: theme.fontMono,
-        fontSize: 10,
+        fontSize: 9.5,
         fontWeight: 600,
         color: col,
         padding: "2px 6px",
@@ -1984,7 +1131,7 @@ function Pill({
           ? `${customColor}20`
           : accent
             ? hexToRgba(theme.accent, 0.14)
-            : C.surface2,
+            : C.surface1,
         border: `1px solid ${
           customColor
             ? `${customColor}55`

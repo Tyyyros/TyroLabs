@@ -183,6 +183,9 @@ pub fn run() {
             }
 
             if let Some(window) = app.get_webview_window("main") {
+                if let Some(app_icon) = tray::load_app_icon() {
+                    let _ = window.set_icon(app_icon);
+                }
                 let _ = window.set_always_on_top(app_cfg.always_on_top);
 
                 let mut restored_bounds = false;

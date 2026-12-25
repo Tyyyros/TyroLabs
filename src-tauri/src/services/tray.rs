@@ -200,3 +200,13 @@ fn load_tray_icon() -> Option<tauri::image::Image<'static>> {
     let (w, h) = (img.width(), img.height());
     Some(tauri::image::Image::new_owned(img.into_raw(), w, h))
 }
+
+/// Charge l'icône principale 128×128 embarquée à la compilation pour forcer
+/// `WM_SETICON` sur les fenêtres (barre des tâches & Alt+Tab toujours à jour,
+/// même si le cache d'icônes Windows Explorer retient une ancienne version).
+pub fn load_app_icon() -> Option<tauri::image::Image<'static>> {
+    const APP_PNG: &[u8] = include_bytes!("../../icons/128x128.png");
+    let img = image::load_from_memory(APP_PNG).ok()?.to_rgba8();
+    let (w, h) = (img.width(), img.height());
+    Some(tauri::image::Image::new_owned(img.into_raw(), w, h))
+}
