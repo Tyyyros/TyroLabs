@@ -27,7 +27,7 @@ use crate::services::store::{
 use crate::services::{app_settings, tray};
 use crate::tools::clipboard::storage::{
     is_valid_hash, load_collections, load_history, load_settings, migrate_unified_collections,
-    CollectionSilo,
+    spawn_thumbnail_backfill, CollectionSilo,
 };
 use crate::tools::clipboard::ClipboardState;
 use crate::tools::notes::media::sanitize_ext;
@@ -521,6 +521,7 @@ pub async fn import_backup_zip(
     migrate_unified_collections(&app);
     let clips = load_history(&app);
     let clips_count = clips.len();
+    let restored_hashes: Vec<String> = clips.iter().filter_map(|c| c.hash.clone()).collect();
     let clip_settings = load_settings(&app);
     let text_cols = load_collections(&app, CollectionSilo::Text);
     let img_cols = load_collections(&app, CollectionSilo::Image);
@@ -561,6 +562,8 @@ pub async fn import_backup_zip(
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.set_always_on_top(cfg.always_on_top);
     }
+
+    spawn_thumbnail_backfill(app.clone(), restored_hashes);
 
     let _ = app.emit("app://backup-restored", ());
 

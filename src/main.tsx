@@ -81,8 +81,12 @@ if (window.location.pathname === "/capture") {
     shortcutToggle: string;
     shortcutCapture: string;
     shortcutOcr: string;
+    shortcutEmoji: string;
     instantPaste: boolean;
     sidebarOrder: string[] | null;
+    emojiFavorites: string[];
+    emojiRecents: string[];
+    emojiSkinTone: string;
   }
 
   function Root() {
@@ -102,8 +106,12 @@ if (window.location.pathname === "/capture") {
             shortcutToggle: s.shortcut_toggle ?? "Alt+V",
             shortcutCapture: s.shortcut_capture ?? "Alt+C",
             shortcutOcr: s.shortcut_ocr ?? "Alt+Shift+C",
+            shortcutEmoji: s.shortcut_emoji ?? "Alt+.",
             instantPaste: s.instant_paste ?? true,
             sidebarOrder: s.sidebar_order ?? null,
+            emojiFavorites: s.emoji_favorites ?? [],
+            emojiRecents: s.emoji_recents ?? [],
+            emojiSkinTone: s.emoji_skin_tone ?? "",
           });
         })
         .catch(() => {
@@ -115,8 +123,12 @@ if (window.location.pathname === "/capture") {
             shortcutToggle: "Alt+V",
             shortcutCapture: "Alt+C",
             shortcutOcr: "Alt+Shift+C",
+            shortcutEmoji: "Alt+.",
             instantPaste: true,
             sidebarOrder: null,
+            emojiFavorites: [],
+            emojiRecents: [],
+            emojiSkinTone: "",
           });
         });
     }, []);
@@ -133,8 +145,12 @@ if (window.location.pathname === "/capture") {
             initialShortcutToggle={config.shortcutToggle}
             initialShortcutCapture={config.shortcutCapture}
             initialShortcutOcr={config.shortcutOcr}
+            initialShortcutEmoji={config.shortcutEmoji}
             initialInstantPaste={config.instantPaste}
             initialSidebarOrder={config.sidebarOrder}
+            initialEmojiFavorites={config.emojiFavorites}
+            initialEmojiRecents={config.emojiRecents}
+            initialEmojiSkinTone={config.emojiSkinTone}
           />
         </Suspense>
       </I18nProvider>

@@ -13,7 +13,8 @@ use crate::services::system::{self, LastExternalWindow};
 use crate::services::tray;
 use crate::tools::capture::{self, CaptureState};
 use crate::tools::clipboard::storage::{
-    load_collections, load_history, load_settings, migrate_unified_collections, CollectionSilo,
+    load_collections, load_history, load_settings, migrate_unified_collections,
+    spawn_thumbnail_backfill, CollectionSilo,
 };
 use crate::tools::clipboard::{self, ClipboardState, SuppressNext, SuppressState};
 use crate::tools::notes::storage::{load_note_collections, load_notes};
@@ -74,6 +75,7 @@ pub fn run() {
             clipboard::add_manual_clip,
             clipboard::get_image_path,
             clipboard::get_images_dir,
+            clipboard::get_thumbs_dir,
             clipboard::copy_image_to_clipboard,
             clipboard::copy_images_to_clipboard,
             clipboard::copy_png_bytes_to_clipboard,
@@ -126,6 +128,8 @@ pub fn run() {
             migrate_unified_collections(app.handle());
 
             let history = load_history(app.handle());
+            let initial_image_hashes: Vec<String> =
+                history.iter().filter_map(|c| c.hash.clone()).collect();
             let settings = load_settings(app.handle());
             let text_collections = load_collections(app.handle(), CollectionSilo::Text);
             let image_collections = load_collections(app.handle(), CollectionSilo::Image);
@@ -150,6 +154,7 @@ pub fn run() {
             let last = Arc::clone(&last_text);
             let sup = Arc::clone(&suppress);
             clipboard::start_clipboard_watcher(app_handle, last, sup);
+            spawn_thumbnail_backfill(app.handle().clone(), initial_image_hashes);
             tray::setup_tray(app)?;
 
             let app_cfg = app_settings::load_app_settings(app.handle());

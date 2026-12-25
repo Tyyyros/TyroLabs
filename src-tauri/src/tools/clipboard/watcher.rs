@@ -10,7 +10,7 @@ use crate::models::{next_monotonic_id, now_date_time, Clip, ClipboardSettings};
 use crate::tools::clipboard::state::{ClipboardState, SuppressNext};
 use crate::tools::clipboard::storage::{
     decode_image_limited, delete_unreferenced_image_files, hash_image_bytes, save_history,
-    save_rgba_fast_png, truncate_history, MAX_IMAGE_INPUT_BYTES,
+    save_rgba_fast_png, save_thumbnail_from_rgba, truncate_history, MAX_IMAGE_INPUT_BYTES,
 };
 #[cfg(windows)]
 use crate::tools::clipboard::win_files::{
@@ -75,6 +75,10 @@ fn process_image_clip(
         let file_path = img_dir.join(format!("{}.png", img_hash));
         if !file_path.exists() {
             let _ = save_rgba_fast_png(&file_path, width, height, rgba_bytes);
+        }
+        let thumb_path = img_dir.join("thumbs").join(format!("{}.jpg", img_hash));
+        if !thumb_path.exists() {
+            let _ = save_thumbnail_from_rgba(&app_data, &img_hash, width, height, rgba_bytes);
         }
     }
 

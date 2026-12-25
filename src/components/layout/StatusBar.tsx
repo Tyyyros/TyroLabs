@@ -20,6 +20,7 @@ const LABEL_KEYS: Record<TabId, StringKey> = {
   notes: "status.label.notes",
   password: "status.label.fallback",
   translation: "status.label.fallback",
+  emoji: "status.label.fallback",
 };
 
 export function StatusBar({ tab, visibleCount, selectedCount, collectionName }: Props) {
@@ -46,6 +47,7 @@ export function StatusBar({ tab, visibleCount, selectedCount, collectionName }: 
   const statusText = useMemo(() => {
     if (tab === "password") return t("status.password");
     if (tab === "translation") return t("status.translation");
+    if (tab === "emoji") return t("status.emoji");
     const labelKey = LABEL_KEYS[tab] ?? ("status.label.fallback" as StringKey);
     const label = t(labelKey);
     const suffix = visibleCount > 1 ? "s" : "";

@@ -31,6 +31,9 @@ const SysDrawer = lazy(() =>
 const TranslationTab = lazy(() =>
   import("./components/tabs/TranslationTab").then((m) => ({ default: m.TranslationTab })),
 );
+const EmojiTab = lazy(() =>
+  import("./components/tabs/EmojiTab").then((m) => ({ default: m.EmojiTab })),
+);
 const NotesPanel = lazy(() =>
   import("./components/tools/notes/NotesPanel").then((m) => ({ default: m.NotesPanel })),
 );
@@ -92,8 +95,12 @@ interface AppProps {
   initialShortcutToggle?: string;
   initialShortcutCapture?: string;
   initialShortcutOcr?: string;
+  initialShortcutEmoji?: string;
   initialInstantPaste?: boolean;
   initialSidebarOrder?: string[] | null;
+  initialEmojiFavorites?: string[];
+  initialEmojiRecents?: string[];
+  initialEmojiSkinTone?: string;
 }
 
 export default function App(props: AppProps) {
@@ -131,8 +138,12 @@ function AppShell({
   initialShortcutToggle = "Alt+V",
   initialShortcutCapture = "Alt+C",
   initialShortcutOcr = "Alt+Shift+C",
+  initialShortcutEmoji = "Alt+.",
   initialInstantPaste = true,
   initialSidebarOrder = null,
+  initialEmojiFavorites = [],
+  initialEmojiRecents = [],
+  initialEmojiSkinTone = "",
   themeName,
   onThemeChange,
 }: AppProps & {
@@ -140,8 +151,11 @@ function AppShell({
   onThemeChange: (next: ThemeId) => void;
 }) {
   const [activeTab, setActiveTab] = useState<TabId>("text");
+  const activeTabRef = useRef<TabId>(activeTab);
+  activeTabRef.current = activeTab;
   const [visitedPassword, setVisitedPassword] = useState(false);
   const [visitedTranslation, setVisitedTranslation] = useState(false);
+  const [visitedEmoji, setVisitedEmoji] = useState(false);
   const [search, setSearch] = useState("");
   const deferredSearch = useDeferredValue(search);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -151,8 +165,12 @@ function AppShell({
   const [shortcutToggle, setShortcutToggle] = useState<string>(initialShortcutToggle);
   const [shortcutCapture, setShortcutCapture] = useState<string>(initialShortcutCapture);
   const [shortcutOcr, setShortcutOcr] = useState<string>(initialShortcutOcr);
+  const [shortcutEmoji, setShortcutEmoji] = useState<string>(initialShortcutEmoji);
   const [instantPaste, setInstantPaste] = useState<boolean>(initialInstantPaste);
   const [sidebarOrder, setSidebarOrder] = useState<string[] | null>(initialSidebarOrder);
+  const [emojiFavorites, setEmojiFavorites] = useState<string[]>(initialEmojiFavorites);
+  const [emojiRecents, setEmojiRecents] = useState<string[]>(initialEmojiRecents);
+  const [emojiSkinTone, setEmojiSkinTone] = useState<string>(initialEmojiSkinTone);
   const quickPasteSessionRef = useRef<boolean>(false);
   const nativeDragFiredRef = useRef<boolean>(false);
   const { triggerCopyToFlask } = useFlaskActions();
@@ -160,6 +178,7 @@ function AppShell({
   useEffect(() => {
     if (activeTab === "password") setVisitedPassword(true);
     else if (activeTab === "translation") setVisitedTranslation(true);
+    else if (activeTab === "emoji") setVisitedEmoji(true);
   }, [activeTab]);
 
   useEffect(() => setAmbientEffects(initialAmbientEffects), [initialAmbientEffects]);
@@ -190,11 +209,13 @@ function AppShell({
       shortcut_toggle?: string;
       shortcut_capture?: string;
       shortcut_ocr?: string;
+      shortcut_emoji?: string;
       instant_paste?: boolean;
     }) => {
       if (patch.shortcut_toggle !== undefined) setShortcutToggle(patch.shortcut_toggle);
       if (patch.shortcut_capture !== undefined) setShortcutCapture(patch.shortcut_capture);
       if (patch.shortcut_ocr !== undefined) setShortcutOcr(patch.shortcut_ocr);
+      if (patch.shortcut_emoji !== undefined) setShortcutEmoji(patch.shortcut_emoji);
       if (patch.instant_paste !== undefined) setInstantPaste(patch.instant_paste);
       invoke("set_app_settings", { settings: patch }).catch((error) => {
         console.error("[set_app_settings] shortcuts failed:", error);
@@ -375,8 +396,12 @@ function AppShell({
           if (s.shortcut_toggle !== undefined) setShortcutToggle(s.shortcut_toggle);
           if (s.shortcut_capture !== undefined) setShortcutCapture(s.shortcut_capture);
           if (s.shortcut_ocr !== undefined) setShortcutOcr(s.shortcut_ocr);
+          if (s.shortcut_emoji !== undefined) setShortcutEmoji(s.shortcut_emoji);
           if (s.instant_paste !== undefined) setInstantPaste(s.instant_paste);
           if (s.sidebar_order !== undefined) setSidebarOrder(s.sidebar_order ?? null);
+          if (s.emoji_favorites !== undefined) setEmojiFavorites(s.emoji_favorites);
+          if (s.emoji_recents !== undefined) setEmojiRecents(s.emoji_recents);
+          if (s.emoji_skin_tone !== undefined) setEmojiSkinTone(s.emoji_skin_tone);
         })
         .catch(() => {});
     }, [notesStore, onThemeChange, reloadClipboardAll]),
@@ -398,13 +423,40 @@ function AppShell({
       .catch((error) => console.error("[toggle_main_window] failed:", error));
   }, []);
 
+  const handleEmojiShortcut = useCallback(() => {
+    if (document.hasFocus() && activeTabRef.current !== "emoji") {
+      setActiveTab("emoji");
+      window.setTimeout(() => {
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+      }, 30);
+      return;
+    }
+    invoke<string>("toggle_main_window")
+      .then((state) => {
+        if (state === "shown") {
+          quickPasteSessionRef.current = true;
+          setActiveTab("emoji");
+          window.setTimeout(() => {
+            searchInputRef.current?.focus();
+            searchInputRef.current?.select();
+          }, 30);
+        } else {
+          quickPasteSessionRef.current = false;
+        }
+      })
+      .catch((error) => console.error("[toggle_main_window] emoji failed:", error));
+  }, []);
+
   const capturePulse = useGlobalShortcuts({
     toggleShortcut: shortcutToggle,
     captureShortcut: shortcutCapture,
     ocrShortcut: shortcutOcr,
+    emojiShortcut: shortcutEmoji,
     onToggleWindow: handleToggleWindow,
     onCapture: handleCapture,
     onOcrCapture: handleOcrCapture,
+    onEmojiShortcut: handleEmojiShortcut,
   });
 
   useEffect(() => {
@@ -915,6 +967,64 @@ function AppShell({
       });
   }, [clipboardSettings, fire, t, updateClipboardSettings]);
 
+  const handleSelectEmoji = useCallback(
+    (char: string, origin?: CopyOrigin | null) => {
+      const shouldInstantPaste = quickPasteSessionRef.current && instantPaste;
+      copyTextSilently(char)
+        .then(() => {
+          triggerCopyToFlask(origin ?? null, "text");
+          setEmojiRecents((prev) => {
+            const next = [char, ...prev.filter((c) => c !== char)].slice(0, 24);
+            invoke("set_app_settings", { settings: { emoji_recents: next } }).catch((err) => {
+              console.error("[set_app_settings] emoji_recents failed:", err);
+            });
+            return next;
+          });
+          if (shouldInstantPaste) {
+            quickPasteSessionRef.current = false;
+            invoke("paste_to_previous_window").catch(console.error);
+          } else {
+            fire(t("emoji.copied", { char }));
+          }
+        })
+        .catch((error) => {
+          console.error("[copy_emoji] failed:", error);
+          fire(t("toast.copy.failed"));
+        });
+    },
+    [fire, instantPaste, t, triggerCopyToFlask],
+  );
+
+  const handleToggleEmojiFavorite = useCallback((char: string) => {
+    setEmojiFavorites((prev) => {
+      const exists = prev.includes(char);
+      const next = exists ? prev.filter((c) => c !== char) : [char, ...prev].slice(0, 64);
+      invoke("set_app_settings", { settings: { emoji_favorites: next } }).catch((err) => {
+        console.error("[set_app_settings] emoji_favorites failed:", err);
+      });
+      return next;
+    });
+  }, []);
+
+  const handleEmojiSkinToneChange = useCallback((tone: string) => {
+    setEmojiSkinTone(tone);
+    invoke("set_app_settings", { settings: { emoji_skin_tone: tone } }).catch((err) => {
+      console.error("[set_app_settings] emoji_skin_tone failed:", err);
+    });
+  }, []);
+
+  const handleEmojiAddToNote = useCallback((char: string) => {
+    const syntheticClip: TextClip = {
+      id: Date.now(),
+      text: char,
+      date: "",
+      time: "",
+      type: "text",
+      pinned: false,
+    };
+    setNotePickerClip({ items: [syntheticClip], type: "text" });
+  }, []);
+
   const onNavigate = useCallback((noteId: string) => {
     setActiveTab("notes");
     setPendingOpenNoteId(noteId);
@@ -1104,6 +1214,31 @@ function AppShell({
                       </Suspense>
                     </div>
                   )}
+                  {visitedEmoji && (
+                    <div
+                      style={{
+                        flex: 1,
+                        minHeight: 0,
+                        minWidth: 0,
+                        display: activeTab === "emoji" ? "flex" : "none",
+                        flexDirection: "column",
+                      }}
+                    >
+                      <Suspense fallback={null}>
+                        <EmojiTab
+                          search={deferredSearch}
+                          favorites={emojiFavorites}
+                          recents={emojiRecents}
+                          skinTone={emojiSkinTone}
+                          onSelectChar={handleSelectEmoji}
+                          onToggleFavorite={handleToggleEmojiFavorite}
+                          onSkinToneChange={handleEmojiSkinToneChange}
+                          onAddToNote={handleEmojiAddToNote}
+                          fire={fire}
+                        />
+                      </Suspense>
+                    </div>
+                  )}
 
                   <DragOverlay dropAnimation={null} adjustScale={false} modifiers={[snapOverlayToCursor]}>
                     {activeDragItem && (
@@ -1195,6 +1330,7 @@ function AppShell({
               shortcutToggle={shortcutToggle}
               shortcutCapture={shortcutCapture}
               shortcutOcr={shortcutOcr}
+              shortcutEmoji={shortcutEmoji}
               instantPaste={instantPaste}
               onShortcutsChange={handleShortcutsChange}
               fire={fire}

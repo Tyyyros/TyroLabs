@@ -45,6 +45,7 @@ type SidebarItemId =
   | "notes"
   | "password"
   | "translation"
+  | "emoji"
   | "capture"
   | "ocr"
   | "system";
@@ -56,6 +57,7 @@ const CANONICAL_ORDER: SidebarItemId[] = [
   "notes",
   "password",
   "translation",
+  "emoji",
   "capture",
   "ocr",
   "system",
@@ -68,6 +70,7 @@ const NAV_META: Record<SidebarItemId, { Icon: IcComponent; labelKey: StringKey }
   notes: { Icon: Ic.Note, labelKey: "nav.notes" },
   password: { Icon: Ic.Lock, labelKey: "nav.password" },
   translation: { Icon: Ic.Translate, labelKey: "nav.translation" },
+  emoji: { Icon: Ic.Smile, labelKey: "nav.emoji" },
   capture: { Icon: Ic.Camera, labelKey: "nav.capture" },
   ocr: { Icon: Ic.ScanText, labelKey: "nav.capture.ocr" },
   system: { Icon: Ic.Cpu, labelKey: "nav.system" },

@@ -14,7 +14,7 @@ use crate::tools::clipboard::state::{ClipboardState, SuppressState};
 use crate::tools::clipboard::storage::{
     decode_image_limited, delete_image_file, delete_unreferenced_image_files, hash_image_bytes,
     is_valid_hash, save_collections, save_history, save_rgba_fast_png, save_settings,
-    truncate_history, CollectionSilo, MAX_IMAGE_INPUT_BYTES,
+    save_thumbnail_from_rgba, truncate_history, CollectionSilo, MAX_IMAGE_INPUT_BYTES,
 };
 use crate::tools::clipboard::watcher::rgb_to_hue;
 
@@ -360,6 +360,16 @@ pub fn get_images_dir(app: AppHandle) -> ToolResult<String> {
     Ok(dir.to_string_lossy().into_owned())
 }
 
+/// Retourne le dossier des miniatures (`images/thumbs`) une seule fois pour
+/// résolution O(1) côté grille d'images.
+#[tauri::command]
+pub fn get_thumbs_dir(app: AppHandle) -> ToolResult<String> {
+    let app_data = app.path().app_data_dir()?;
+    let dir = app_data.join("images").join("thumbs");
+    let _ = std::fs::create_dir_all(&dir);
+    Ok(dir.to_string_lossy().into_owned())
+}
+
 #[tauri::command]
 pub async fn copy_image_to_clipboard(
     app: AppHandle,
@@ -577,6 +587,10 @@ fn insert_imported_image(
     if !file_path.exists() {
         save_rgba_fast_png(&file_path, w, h, rgba_bytes)
             .map_err(|e| ToolError::Message(format!("sauvegarde image: {e}")))?;
+    }
+    let thumb_path = img_dir.join("thumbs").join(format!("{img_hash}.jpg"));
+    if !thumb_path.exists() {
+        let _ = save_thumbnail_from_rgba(&app_data, &img_hash, w, h, rgba_bytes);
     }
 
     let valid_collection = collection_id.filter(|cid| {
@@ -1001,6 +1015,7 @@ pub async fn save_edited_image(
         let file_path = img_dir.join(format!("{new_hash}.png"));
         save_rgba_fast_png(&file_path, w, h, rgba_bytes)
             .map_err(|e| ToolError::Message(format!("sauvegarde image: {e}")))?;
+        let _ = save_thumbnail_from_rgba(&app_data, &new_hash, w, h, rgba_bytes);
 
         let state = app.state::<ClipboardState>();
 
@@ -1121,8 +1136,18 @@ pub fn start_native_image_drag(
         .map_err(|e| ToolError::Message(format!("native drag failed: {e}")))
 }
 
-fn build_drag_preview_icon(path: &PathBuf) -> Option<drag::Image> {
-    let bytes = std::fs::read(path).ok()?;
+fn build_drag_preview_icon(path: &std::path::Path) -> Option<drag::Image> {
+    // Préfère la miniature JPEG déjà générée (15 Ko vs 5-15 Mo PNG) pour un drag-out instantané.
+    let source_path = path
+        .parent()
+        .and_then(|dir| {
+            path.file_stem()
+                .and_then(|stem| stem.to_str())
+                .map(|stem| dir.join("thumbs").join(format!("{stem}.jpg")))
+        })
+        .filter(|thumb| thumb.exists())
+        .unwrap_or_else(|| path.to_path_buf());
+    let bytes = std::fs::read(&source_path).ok()?;
     let img = decode_image_limited(&bytes).ok()?;
     let thumb = img.thumbnail(96, 96);
     let mut png_out = Vec::new();

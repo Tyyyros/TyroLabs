@@ -38,6 +38,10 @@ fn default_shortcut_ocr() -> String {
     "Alt+Shift+C".into()
 }
 
+fn default_shortcut_emoji() -> String {
+    "Alt+.".into()
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct WindowBounds {
     pub x: i32,
@@ -74,9 +78,21 @@ pub struct AppSettings {
     /// Raccourci global de capture OCR.
     #[serde(default = "default_shortcut_ocr")]
     pub shortcut_ocr: String,
+    /// Raccourci global pour ouvrir directement l'onglet Emoji & Unicode.
+    #[serde(default = "default_shortcut_emoji")]
+    pub shortcut_emoji: String,
     /// Collage automatique dans la fenêtre précédente lors d'une ouverture rapide.
     #[serde(default = "default_true")]
     pub instant_paste: bool,
+    /// Caractères Emoji / Unicode épinglés en favoris.
+    #[serde(default)]
+    pub emoji_favorites: Vec<String>,
+    /// Historique des derniers Emoji / Unicode copiés.
+    #[serde(default)]
+    pub emoji_recents: Vec<String>,
+    /// Modificateur de teinte de peau sélectionné ("" ou U+1F3FB..U+1F3FF).
+    #[serde(default)]
+    pub emoji_skin_tone: String,
 }
 
 impl Default for AppSettings {
@@ -92,7 +108,11 @@ impl Default for AppSettings {
             shortcut_toggle: default_shortcut_toggle(),
             shortcut_capture: default_shortcut_capture(),
             shortcut_ocr: default_shortcut_ocr(),
+            shortcut_emoji: default_shortcut_emoji(),
             instant_paste: true,
+            emoji_favorites: Vec::new(),
+            emoji_recents: Vec::new(),
+            emoji_skin_tone: String::new(),
         }
     }
 }
@@ -118,7 +138,15 @@ pub struct AppSettingsPatch {
     #[serde(default)]
     pub shortcut_ocr: Option<String>,
     #[serde(default)]
+    pub shortcut_emoji: Option<String>,
+    #[serde(default)]
     pub instant_paste: Option<bool>,
+    #[serde(default)]
+    pub emoji_favorites: Option<Vec<String>>,
+    #[serde(default)]
+    pub emoji_recents: Option<Vec<String>>,
+    #[serde(default)]
+    pub emoji_skin_tone: Option<String>,
 }
 
 pub fn load_app_settings(app: &AppHandle) -> AppSettings {
@@ -252,8 +280,39 @@ pub fn set_app_settings(
     if let Some(shortcut_ocr) = settings.shortcut_ocr {
         current.shortcut_ocr = validate_shortcut(&shortcut_ocr)?;
     }
+    if let Some(shortcut_emoji) = settings.shortcut_emoji {
+        current.shortcut_emoji = validate_shortcut(&shortcut_emoji)?;
+    }
     if let Some(instant_paste) = settings.instant_paste {
         current.instant_paste = instant_paste;
+    }
+    if let Some(emoji_favorites) = settings.emoji_favorites {
+        current.emoji_favorites = emoji_favorites
+            .into_iter()
+            .filter(|s| !s.is_empty() && s.len() <= 64 && !s.chars().any(|c| c.is_control()))
+            .take(64)
+            .collect();
+    }
+    if let Some(emoji_recents) = settings.emoji_recents {
+        current.emoji_recents = emoji_recents
+            .into_iter()
+            .filter(|s| !s.is_empty() && s.len() <= 64 && !s.chars().any(|c| c.is_control()))
+            .take(32)
+            .collect();
+    }
+    if let Some(skin) = settings.emoji_skin_tone {
+        const VALID_SKINS: &[&str] = &[
+            "",
+            "\u{1F3FB}",
+            "\u{1F3FC}",
+            "\u{1F3FD}",
+            "\u{1F3FE}",
+            "\u{1F3FF}",
+        ];
+        if !VALID_SKINS.contains(&skin.as_str()) {
+            return Err(ToolError::InvalidInput("teinte de peau invalide".into()));
+        }
+        current.emoji_skin_tone = skin;
     }
 
     let store = app
@@ -269,4 +328,21 @@ pub fn set_app_settings(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn app_settings_defaults_and_legacy_deserialization() {
+        let legacy_json = r#"{"language":"en","theme":"neon"}"#;
+        let parsed: AppSettings = serde_json::from_str(legacy_json).expect("legacy JSON");
+        assert_eq!(parsed.language, "en");
+        assert_eq!(parsed.theme, "neon");
+        assert_eq!(parsed.shortcut_emoji, "Alt+.");
+        assert!(parsed.emoji_favorites.is_empty());
+        assert!(parsed.emoji_recents.is_empty());
+        assert_eq!(parsed.emoji_skin_tone, "");
+    }
 }

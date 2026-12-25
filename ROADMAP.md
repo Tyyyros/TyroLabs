@@ -27,23 +27,20 @@ TyroLabs évolue vers une **boîte à outils power-user modulaire** centrée sur
 
 ---
 
-## Phase 1 — `v0.6.0` · Refonte Performances de l'onglet Images
+## Phase 1 — `v0.6.0` · Refonte Performances de l'onglet Images *(livrée dans v0.7.0)*
 
 **Problème constaté** : L'onglet Images lag/freeze au scroll dès que l'historique contient plusieurs dizaines de captures 2K/4K, car chaque vignette décode le PNG pleine résolution (jusqu'à 33 Mo de VRAM par carte), chaque badge `source_app` applique `backdropFilter: blur(4px)`, et toutes les cartes restent montées dans le DOM.
 
-### Architecture cible
+### Architecture livrée
 
-1. **Cache de miniatures disque (`$APPDATA/images/thumbs/<hash>.webp` ou `.jpg`)**
-   - **Génération à l'écriture** : à chaque nouvelle image (watcher, capture, import drag & drop, sauvegarde éditeur), générer en arrière-plan une miniature redimensionnée à `max 360×240 px` (aspect ratio préservé, ~10–25 Ko au lieu de 3–10 Mo).
-   - **Backfill paresseux** : au démarrage ou à l'ouverture de l'onglet Images, un worker basse priorité génère les miniatures manquantes pour les images existantes sans bloquer l'UI (fallback transparent sur l'image originale tant que la miniature n'est pas prête).
-   - **Scope & GC** : ajouter `$APPDATA/images/thumbs/**` dans `assetProtocol.scope` (`tauri.conf.json`) et supprimer systématiquement la miniature associée dans `delete_image_file` / `truncate_history` / `import_backup_zip` (les miniatures n'ont pas besoin d'alourdir le `.zip` de backup : elles sont régénérées à la volée après restauration).
-2. **Grille virtualisée (`@tanstack/react-virtual`)**
-   - Virtualiser par **lignes de grille** (calcul dynamique du nombre de colonnes via `ResizeObserver` selon la largeur de la fenêtre, en conservant le responsive `auto-fill` jusqu'à `480 px`).
-   - Ne monter que les lignes visibles + un overscan léger (2–3 lignes) : mémoire DOM et nombre d'instances `useDraggable()` bornés à ~25–40 cartes même avec 10 000 images.
-3. **Optimisations GPU & React sur `ImagesTab.tsx`**
-   - Supprimer `backdropFilter: "blur(4px)"` sur le badge `source_app` des cartes (remplacé par un fond semi-opaque propre `rgba(0,0,0,0.72)` sans readback GPU).
-   - Stabiliser les props de `ImgRow` (remplacer `sortedImages={sorted}` par une `useRef` dans `ImagesTab` afin de préserver `React.memo`).
-   - Éviter le `setSrc(null)` / flash lors d'un re-render sur le même `hash`.
+1. **Cache de miniatures disque (`$APPDATA/images/thumbs/<hash>.jpg`)** — **[Fait]**
+   - **Génération à l'écriture** : à chaque nouvelle image (watcher, capture, import drag & drop, sauvegarde éditeur), génération directe depuis le buffer RGBA d'une miniature JPEG `max 360×240 px` (qualité 82, ~10–20 Ko au lieu de 3–10 Mo, damier neutre sous transparence).
+   - **Backfill paresseux** : `spawn_thumbnail_backfill()` génère en arrière-plan à basse priorité les miniatures manquantes au démarrage et après restauration backup (fallback transparent sur `<hash>.png` tant que la miniature n'est pas prête).
+   - **Scope, Drag & GC** : `$APPDATA/images/thumbs/**` ajouté à `assetProtocol.scope`, `delete_image_file` nettoie à la fois le PNG et sa miniature, `build_drag_preview_icon` réutilise la miniature pour un drag-out instantané, et les `.zip` de backup restent allégés (miniatures régénérées à la volée à l'import).
+2. **Grille virtualisée (`@tanstack/react-virtual`)** — **[Fait]**
+   - Virtualisation par **lignes de grille** avec calcul dynamique du nombre de colonnes via `ResizeObserver` (`overscan: 3`), bornant le DOM et `useDraggable()` aux seules cartes visibles.
+3. **Optimisations GPU & React sur `ImagesTab.tsx`** — **[Fait]**
+   - Suppression de `backdropFilter: "blur(4px)"` sur le badge `source_app`, stabilisation de `onSelect` via `imagesRef` pour préserver `React.memo`, et `resolveImageThumb()` O(1) via `get_thumbs_dir()`.
 
 ### Critères de validation
 - Scroll fluide à 60 FPS sur un historique de 500+ captures 1440p/4K sans pique CPU/VRAM.
@@ -52,34 +49,22 @@ TyroLabs évolue vers une **boîte à outils power-user modulaire** centrée sur
 
 ---
 
-## Phase 2 — `v0.7.0` · Nouvel onglet Emoji & Caractères Unicode
+## Phase 2 — `v0.7.0` · Nouvel onglet Emoji & Caractères Unicode *(livrée dans v0.7.0)*
 
 **Objectif** : Remplacer avantageusement le sélecteur `Win+.` de Windows par un outil rapide, bilingue FR/EN, 100 % hors-ligne et intégré au flux de collage instantané de TyroLabs.
 
-### Périmètre fonctionnel
+### Périmètre livré
 
-1. **Catalogue 100 % hors-ligne (JSON compact chargé en lazy chunk)**
-   - **Emojis standards complets** répartis par catégories (Smileys & émotions, Personnes & gestes, Animaux & nature, Nourriture, Voyages & lieux, Activités, Objets, Symboles, Drapeaux) avec **sélecteur global de teinte de peau** (skin tone modifier persistant).
-   - **Blocs Unicode du quotidien** :
-     - Flèches (`→ ← ↑ ↓ ⇄ ➔ ↵ ⌘ ⌥ ⇧ …`)
-     - Mathématiques & logique (`± × ÷ ≠ ≈ ≤ ≥ ∞ √ ∑ ∫ ∀ ∃ ∈ …`)
-     - Devises (`€ $ £ ¥ ¢ ₹ ₿ …`)
-     - Typographie & ponctuation (`— – … « » • · © ® ™ § ¶ ° …`)
-     - Lettres grecques (`α β γ δ ε λ μ π σ Ω Δ …`)
-     - Exposants & indices (`⁰ ¹ ² ³ ⁴ ⁿ ₀ ₁ ₂ …`)
-     - Symboles techniques, coche/statuts & cadres box-drawing (`✓ ✗ ⚠ ★ ● ◆ ┌ ─ ┐ │ └ ┘ …`)
-2. **Recherche bilingue FR / EN instantanée**
-   - Indexation par mots-clés français **et** anglais (ex. taper `flèche` ou `arrow`, `coeur` ou `heart`, `degré` ou `degree`, `euro`, `check`, `alpha`) + filtrage sans accents (normalisation NFD).
-   - Barre de recherche unifiée (réutilise la barre de recherche de la TitleBar quand l'onglet est actif).
-3. **Ergonomie & interactions**
-   - **Clic simple** : copie silencieuse (`copyTextSilently` — ne pollue pas l'historique Texte) + particule vers le logo 3D + **collage instantané automatique** si TyroLabs a été ouvert via raccourci global.
-   - **Barre Récents & Favoris** en haut de l'onglet, persistée dans `app_settings.json` (et incluse dans les backups `.zip`).
-   - **Clic droit** sur un caractère : *Épingler aux favoris*, *Copier le codepoint (`U+2192`)*, *Copier l'entité HTML (`&rarr;`)*, *Insérer dans une note*.
-   - **Raccourci global optionnel dédié** (ex. `Alt+.` configurable dans Réglages) qui ouvre TyroLabs directement sur l'onglet Emoji/Unicode en mode collage instantané.
-
-### Architecture
-- **Frontend** : `src/components/tabs/EmojiTab.tsx` (chargé en `React.lazy` pour 0 impact sur le cold boot), dataset JSON dédié (`src/data/unicode-catalog.json`, virtualisé pour zéro lag), intégration sidebar (`SidebarItemId` + `TabId = "... | emoji"`).
-- **Backend** : ajout des champs optionnels `emoji_favorites`, `emoji_recents`, `emoji_skin_tone` et `shortcut_emoji` dans `AppSettings` / `AppSettingsPatch`.
+1. **Catalogue 100 % hors-ligne (`src/data/unicode-catalog.ts`, lazy chunk dédié)** — **[Fait]**
+   - **9 catégories d'emojis standards** (Smileys, Gestes, Nature, Cuisine, Voyages, Loisirs, Objets, Symboles, Drapeaux) avec **sélecteur global de teinte de peau** (skin tone modifier persistant).
+   - **7 blocs Unicode du quotidien** : Flèches, Mathématiques & logique, Devises, Typographie & ponctuation, Lettres grecques, Exposants/indices/fractions, et Symboles techniques/box-drawing.
+2. **Recherche bilingue FR / EN instantanée** — **[Fait]**
+   - Indexation NFD sans accents par mots-clés français **et** anglais + codepoints (`U+XXXX`), branchée sur la barre de recherche unifiée de la `TitleBar`.
+3. **Ergonomie & interactions (`src/components/tabs/EmojiTab.tsx`)** — **[Fait]**
+   - **Clic simple** : copie silencieuse (`copyTextSilently` — ne pollue pas l'historique Texte) + particule vers le logo 3D + mise à jour des **Récents** + **collage instantané automatique** si TyroLabs a été ouvert via raccourci global.
+   - **Barre Récents & Favoris** en haut de l'onglet + bandeau inspecteur au survol (nom FR/EN, `U+XXXX`, entité HTML), persistés dans `app_settings.json` (et inclus dans les backups `.zip`).
+   - **Clic droit** : *Copier*, *Épingler / Retirer des favoris*, *Copier le codepoint (`U+XXXX`)*, *Copier l'entité HTML (`&rarr;` / `&#x...;`)*, *Insérer dans une note* (`NotePickerModal`).
+   - **Raccourci global dédié** (`shortcut_emoji`, défaut `Alt+.`, configurable dans Réglages) qui ouvre TyroLabs directement sur l'onglet Emoji/Unicode en mode collage instantané et focus la recherche.
 
 ---
 
@@ -107,22 +92,34 @@ Onglet dédié `system` dans la sidebar avec sous-navigation latérale ou onglet
 
 ---
 
-## Phase 4 — `v0.9.0` → `v1.0.0` · Modularité, Chiffrement & Auto-Updater
+## Phase 4 — `v0.9.0` → `v1.0.0` · Modularité, Confidentialité, Chiffrement & Auto-Updater
 
-**Objectif** : Consolider TyroLabs en produit durable, maîtrisé en espace disque, chiffré au repos et capable de se mettre à jour proprement.
+**Objectif** : Consolider TyroLabs en produit durable, maîtrisé en espace disque, discret en partage d'écran, chiffré au repos et capable de se mettre à jour proprement.
 
 ### 4.1 Modularité de la barre latérale
 - Nouvelle section **Modules** dans `Settings.tsx` permettant d'activer/masquer chaque onglet facultatif (Notes, Mots de passe, Traduction, Emoji/Unicode, Infos Système, Capture/OCR).
 - Persisté via `app_settings.disabled_tabs: Vec<String>` ; les onglets désactivés sont retirés de la sidebar et ne sont jamais montés en mémoire.
 
-### 4.2 Stockage disque & Purge médias
+### 4.2 Mode Confidentialité (Hide / Blur) façon wallet crypto
+- **Bouton dédié (`Ic.Eye` / `Ic.EyeOff`)** placé directement dans la `TitleBar` **à côté du bouton Pause** (idéal pour les partages d'écran, streams ou travail en open space).
+- **Masquage / floutage instantané** :
+  - **Texte & Liens** : lignes floutées (`filter: blur(6px)`) ou remplacées par des pastilles masquées (`••••••••`), tout en gardant les métadonnées discrètes (date/heure, badge type) et la copie/double-clic fonctionnels.
+  - **Images** : miniatures et aperçus drag-and-drop floutés (`filter: blur(14px)` + léger voile sombre) et légendes masquées.
+  - **Option « Aperçu au survol »** (peek on hover, désactivable) pour jeter un œil rapide sur un seul élément sans désactiver le mode complet.
+  - **Optionnel** : raccourci clavier rapide et persistance de l'état `privacy_blur` dans `app_settings.json`.
+
+### 4.3 Stockage disque & Purge médias
 - Commande Rust `get_storage_stats()` calculant la taille exacte sur disque de `clipboard_history.json`, `notes_store.json`, `images/`, `images/thumbs/`, `notes_assets/`.
 - Indicateur visuel dans Réglages + actions de maintenance sécurisées : *Purger les images non épinglées / hors collections de plus de 30 / 90 jours*, *Nettoyer les fichiers orphelins*.
 
-### 4.3 Chiffrement au repos (Windows DPAPI) & Backups `.zip` chiffrés
+### 4.4 Chiffrement au repos (Windows DPAPI) & Backups `.zip` chiffrés
 - **Stockage local** : option activable dans Réglages protégeant les stores JSON sensibles (`clipboard_history.json`, `notes_store.json`) via Windows DPAPI (`CryptProtectData` / `CryptUnprotectData` avec `CRYPTPROTECT_UI_FORBIDDEN`) — **zéro mot de passe à taper**, déchiffrement transparent lié à la session Windows de l'utilisateur.
 - **Backups `.zip` chiffrés** : option lors de l'export permettant de protéger l'archive par un mot de passe (AES-256-GCM + Argon2id/PBKDF2), demandé à l'import si l'archive est chiffrée (rétrocompatible avec les `.zip` non chiffrés existants).
 
-### 4.4 Auto-Updater GitHub Releases (`tauri-plugin-updater`)
+### 4.5 Auto-Updater GitHub Releases (`tauri-plugin-updater`)
 - Génération d'une paire de clés de signature Minisign pour les manifestes `latest.json` publiés sur GitHub Releases.
 - Vérification silencieuse au démarrage (et manuelle dans Réglages → À propos) avec bannière discrète + bouton **« Mettre à jour »** (téléchargement vérifié par signature cryptographique + installation en 1 clic).
+
+### 4.6 Polish visuel — Étoile 3D TyroLabs (`AnimatedLogo`)
+- **Rendu mat sans reflets** : adoucir l'éclairage du modèle 3D de l'étoile (suppression des reflets spéculaires / brillants pour un aspect mat uniforme et soigné).
+- **Boost de rotation à l'impact** : lorsque la particule d'animation de copie atteint l'étoile dans la `TitleBar`, accélérer temporairement la vitesse de spin 3D pendant quelques secondes puis décélérer progressivement vers la rotation lente normale.

@@ -1,11 +1,17 @@
-import { memo, useState, useEffect } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import { useDraggable } from "@dnd-kit/core";
 import type { ImageClip, ItemType, Theme } from "../../types";
 import { useTheme } from "../../lib/theme";
 import { useI18n } from "../../lib/i18n";
 import { C, hexToRgba } from "../../lib/colors";
 import { Ic } from "../icons";
-import { useDraggable } from "@dnd-kit/core";
-import { resolveImageAsset } from "../../lib/image-assets";
+import { resolveImageAsset, resolveImageThumb } from "../../lib/image-assets";
+
+const GRID_PAD = 12;
+const GRID_GAP = 10;
+const MIN_COL_WIDTH = 150;
+const CAPTION_HEIGHT = 36;
 
 interface CtxArgs {
   e: React.MouseEvent;
@@ -30,9 +36,53 @@ export const ImagesTab = memo(function ImagesTab({
 }: Props) {
   const theme = useTheme();
   const { t } = useI18n();
-  const sorted = images;
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [containerWidth, setContainerWidth] = useState(640);
 
-  if (!sorted.length) {
+  // Ref synchrone pour stabiliser `onSelect` et préserver `React.memo` sur chaque carte.
+  const imagesRef = useRef(images);
+  imagesRef.current = images;
+
+  const handleCardSelect = useCallback(
+    (id: number, e: React.MouseEvent) => onSelect(id, e, imagesRef.current),
+    [onSelect],
+  );
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const updateWidth = (w: number) => {
+      if (w > 0) setContainerWidth((prev) => (Math.abs(prev - w) >= 2 ? w : prev));
+    };
+    updateWidth(el.clientWidth);
+    const ro = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width;
+      if (w) updateWidth(w);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [images.length > 0]);
+
+  const innerWidth = Math.max(MIN_COL_WIDTH, containerWidth - GRID_PAD * 2);
+  const cols = Math.max(1, Math.floor((innerWidth + GRID_GAP) / (MIN_COL_WIDTH + GRID_GAP)));
+  const cardWidth = (innerWidth - (cols - 1) * GRID_GAP) / cols;
+  const thumbHeight = Math.round((cardWidth * 10) / 16);
+  const rowHeight = thumbHeight + CAPTION_HEIGHT + GRID_GAP;
+  const rowCount = Math.ceil(images.length / cols);
+
+  const virtualizer = useVirtualizer({
+    count: rowCount,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => rowHeight,
+    overscan: 3,
+  });
+
+  // Recalcule les offsets lorsque le redimensionnement change le nombre de colonnes ou la hauteur.
+  useEffect(() => {
+    virtualizer.measure();
+  }, [rowHeight, cols, virtualizer]);
+
+  if (!images.length) {
     return (
       <div
         style={{
@@ -56,28 +106,58 @@ export const ImagesTab = memo(function ImagesTab({
     );
   }
 
+  const virtualRows = virtualizer.getVirtualItems();
+
   return (
-    <div style={{ flex: 1, overflowY: "auto", padding: 12 }}>
+    <div
+      ref={scrollRef}
+      style={{
+        flex: 1,
+        overflowY: "auto",
+        padding: `${GRID_PAD}px ${GRID_PAD}px 0`,
+        contain: "strict",
+      }}
+    >
       <div
         style={{
-          display: "grid",
-          gridTemplateColumns: "repeat(auto-fill, minmax(150px, 1fr))",
-          gap: 10,
+          height: virtualizer.getTotalSize() + GRID_PAD,
+          width: "100%",
+          position: "relative",
         }}
       >
-        {sorted.map((img, i) => (
-          <ImgRow
-            key={img.id}
-            img={img}
-            index={i}
-            sortedImages={sorted}
-            onCtx={onCtx}
-            onDoubleClick={onDoubleClick}
-            selected={selection.has(img.id)}
-            onSelect={onSelect}
-            theme={theme}
-          />
-        ))}
+        {virtualRows.map((vRow) => {
+          const startIdx = vRow.index * cols;
+          const rowItems = images.slice(startIdx, startIdx + cols);
+          return (
+            <div
+              key={vRow.key}
+              style={{
+                position: "absolute",
+                top: 0,
+                left: 0,
+                width: "100%",
+                transform: `translateY(${vRow.start}px)`,
+                display: "grid",
+                gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
+                gap: GRID_GAP,
+                paddingBottom: GRID_GAP,
+              }}
+            >
+              {rowItems.map((img, colIdx) => (
+                <ImgRow
+                  key={img.id}
+                  img={img}
+                  index={startIdx + colIdx}
+                  onCtx={onCtx}
+                  onDoubleClick={onDoubleClick}
+                  selected={selection.has(img.id)}
+                  onSelect={handleCardSelect}
+                  theme={theme}
+                />
+              ))}
+            </div>
+          );
+        })}
       </div>
     </div>
   );
@@ -86,7 +166,6 @@ export const ImagesTab = memo(function ImagesTab({
 const ImgRow = memo(function ImgRow({
   img,
   index,
-  sortedImages,
   onCtx,
   onDoubleClick,
   selected,
@@ -95,11 +174,10 @@ const ImgRow = memo(function ImgRow({
 }: {
   img: ImageClip;
   index: number;
-  sortedImages: ImageClip[];
   onCtx: (a: CtxArgs) => void;
   onDoubleClick: (id: number, type: ItemType, origin?: { x: number; y: number }) => void;
   selected: boolean;
-  onSelect: (id: number, e: React.MouseEvent, list: ImageClip[]) => void;
+  onSelect: (id: number, e: React.MouseEvent) => void;
   theme: Theme;
 }) {
   const [hov, setHov] = useState(false);
@@ -110,19 +188,17 @@ const ImgRow = memo(function ImgRow({
 
   const displayName = img.text?.trim() || img.hash;
 
-  const style = {
+  const style: React.CSSProperties = {
     cursor: isDragging ? "grabbing" : "pointer",
-    userSelect: "none" as const,
+    userSelect: "none",
     outline: img.pinned ? `2px solid ${theme.accent}` : "none",
     outlineOffset: 1,
     borderRadius: 8,
     transition: "opacity 0.14s ease, transform 0.14s ease",
     opacity: isDragging ? 0.3 : 1,
     transform: isDragging ? "scale(0.96)" : undefined,
-    position: "relative" as const,
+    position: "relative",
     minWidth: 0,
-    contentVisibility: "auto" as const,
-    containIntrinsicSize: "150px 140px",
   };
 
   return (
@@ -136,7 +212,7 @@ const ImgRow = memo(function ImgRow({
         e.preventDefault();
         onCtx({ e, item: img, itemType: "image" });
       }}
-      onClick={(e) => onSelect(img.id, e, sortedImages)}
+      onClick={(e) => onSelect(img.id, e)}
       onDoubleClick={(e) => onDoubleClick(img.id, "image", { x: e.clientX, y: e.clientY })}
       style={style}
       {...attributes}
@@ -157,7 +233,9 @@ const ImgRow = memo(function ImgRow({
           overflow: "hidden",
           transition: "border-color 0.12s, box-shadow 0.12s",
           background: `linear-gradient(135deg, hsl(${img.hue},18%,${theme.light ? "92%" : "8%"}) 0%, hsl(${img.hue},12%,${theme.light ? "86%" : "12%"}) 100%)`,
-          boxShadow: selected ? `0 0 0 2px ${hexToRgba(theme.accent, img.pinned ? 0.28 : 0.22)}` : "none",
+          boxShadow: selected
+            ? `0 0 0 2px ${hexToRgba(theme.accent, img.pinned ? 0.28 : 0.22)}`
+            : "none",
         }}
       >
         <ImgView hash={img.hash} />
@@ -186,7 +264,7 @@ const ImgRow = memo(function ImgRow({
             color: "#fff",
             textShadow: "0 1px 3px rgba(0,0,0,0.8)",
             fontFamily: theme.fontMono,
-            opacity: 0.75,
+            opacity: 0.78,
             userSelect: "none",
             zIndex: 1,
           }}
@@ -202,8 +280,7 @@ const ImgRow = memo(function ImgRow({
               fontSize: 8.5,
               fontFamily: theme.fontMono,
               color: "#fff",
-              background: "rgba(0,0,0,0.58)",
-              backdropFilter: "blur(4px)",
+              background: "rgba(10, 12, 18, 0.78)",
               padding: "1px 5px",
               borderRadius: 4,
               maxWidth: 82,
@@ -218,7 +295,7 @@ const ImgRow = memo(function ImgRow({
           </div>
         )}
       </div>
-      <div style={{ marginTop: 5, padding: "0 2px" }}>
+      <div style={{ marginTop: 5, padding: "0 2px", height: CAPTION_HEIGHT - 5 }}>
         <div
           title={displayName}
           style={{
@@ -255,28 +332,45 @@ const ImgRow = memo(function ImgRow({
 
 type ImageLoadState = "loading" | "ready" | "error";
 
-function ImgView({ hash }: { hash: string }) {
+const ImgView = memo(function ImgView({ hash }: { hash: string }) {
   const { t } = useI18n();
   const [src, setSrc] = useState<string | null>(null);
   const [status, setStatus] = useState<ImageLoadState>("loading");
+  const usedFallbackRef = useRef(false);
 
   useEffect(() => {
     let active = true;
+    usedFallbackRef.current = false;
     setStatus("loading");
-    setSrc(null);
-    resolveImageAsset(hash)
-      .then((assetUrl) => {
-        if (!active) return;
-        setSrc(assetUrl);
+    resolveImageThumb(hash)
+      .then((thumbUrl) => {
+        if (active) setSrc(thumbUrl);
       })
-      .catch((e) => {
-        if (!active) return;
-        console.error("Failed to resolve image path:", e);
-        setStatus("error");
+      .catch(() => {
+        usedFallbackRef.current = true;
+        resolveImageAsset(hash)
+          .then((fullUrl) => {
+            if (active) setSrc(fullUrl);
+          })
+          .catch(() => {
+            if (active) setStatus("error");
+          });
       });
     return () => {
       active = false;
     };
+  }, [hash]);
+
+  const handleImgError = useCallback(() => {
+    // Si la miniature n'est pas encore générée (backfill en cours), bascule sur le PNG original.
+    if (!usedFallbackRef.current) {
+      usedFallbackRef.current = true;
+      resolveImageAsset(hash)
+        .then((fullUrl) => setSrc(fullUrl))
+        .catch(() => setStatus("error"));
+      return;
+    }
+    setStatus("error");
   }, [hash]);
 
   if (status === "error") {
@@ -305,7 +399,6 @@ function ImgView({ hash }: { hash: string }) {
       {src && (
         <img
           src={src}
-          loading="lazy"
           decoding="async"
           style={{
             position: "absolute",
@@ -314,15 +407,12 @@ function ImgView({ hash }: { hash: string }) {
             height: "100%",
             objectFit: "cover",
             opacity: status === "ready" ? 1 : 0,
-            transition: "opacity 120ms ease",
+            transition: "opacity 100ms ease",
           }}
           alt=""
           draggable={false}
           onLoad={() => setStatus("ready")}
-          onError={(event) => {
-            console.error("Failed to load thumbnail asset:", event.currentTarget.src);
-            setStatus("error");
-          }}
+          onError={handleImgError}
         />
       )}
       {status === "loading" && (
@@ -331,10 +421,11 @@ function ImgView({ hash }: { hash: string }) {
           style={{
             position: "absolute",
             inset: 0,
-            background: "linear-gradient(135deg, rgba(128,128,128,0.08), rgba(128,128,128,0.02))",
+            background:
+              "linear-gradient(135deg, rgba(128,128,128,0.08), rgba(128,128,128,0.02))",
           }}
         />
       )}
     </>
   );
-}
+});

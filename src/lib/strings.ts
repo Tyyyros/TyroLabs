@@ -16,6 +16,7 @@ export const STRINGS = {
     "nav.notes": "Notes",
     "nav.password": "Générateur de mot de passe",
     "nav.translation": "Traduction",
+    "nav.emoji": "Emoji & Unicode",
     "nav.system": "Système",
     "nav.capture": "Capture d'écran (Alt+C)",
     "nav.capture.normal": "Capture normale",
@@ -115,6 +116,7 @@ export const STRINGS = {
     "status.selected": "{n} sélectionné{s}",
     "status.password": "Générateur • Protection presse-papiers active",
     "status.translation": "Traduction • Ctrl+Entrée pour traduire",
+    "status.emoji": "Emoji & Unicode • Copie silencieuse hors historique",
 
     // Context menu
     "ctx.copy": "Copier",
@@ -324,6 +326,7 @@ export const STRINGS = {
     "settings.shortcut.toggle": "Afficher / masquer TyroLabs",
     "settings.shortcut.capture": "Capture d'écran (image)",
     "settings.shortcut.ocr": "Capture texte (OCR)",
+    "settings.shortcut.emoji": "Ouvrir Emoji & Unicode",
     "settings.shortcut.recording": "Appuyez sur une combinaison…",
     "settings.shortcut.reset": "Réinitialiser",
 
@@ -397,7 +400,24 @@ export const STRINGS = {
     // Drag & Drop OUT hint
     "drag.out.hint": "Glisser hors fenêtre pour partager",
 
-    // Fiole interactive (TitleBar)
+    // Emoji & Unicode
+    "emoji.section.favorites": "Favoris",
+    "emoji.section.recents": "Récents",
+    "emoji.filter.all": "Tout",
+    "emoji.filter.emoji": "Emojis",
+    "emoji.filter.unicode": "Unicode",
+    "emoji.skinTone": "Teinte de peau",
+    "emoji.copied": "{char} copié ✓",
+    "emoji.ctx.copy": "Copier",
+    "emoji.ctx.favorite.add": "Épingler en favori",
+    "emoji.ctx.favorite.remove": "Retirer des favoris",
+    "emoji.ctx.copyCodepoint": "Copier le codepoint",
+    "emoji.ctx.copyHtml": "Copier l'entité HTML",
+    "emoji.ctx.addToNote": "Insérer dans une note",
+    "emoji.codepointCopied": "{code} copié ✓",
+    "emoji.htmlCopied": "{entity} copié ✓",
+    "emoji.empty": "Aucun emoji ou caractère trouvé",
+    "emoji.hint": "Clic pour copier • Clic droit pour codepoint, HTML ou insérer dans une note",
   },
 
   en: {
@@ -408,6 +428,7 @@ export const STRINGS = {
     "nav.notes": "Notes",
     "nav.password": "Password generator",
     "nav.translation": "Translation",
+    "nav.emoji": "Emoji & Unicode",
     "nav.system": "System",
     "nav.capture": "Screen capture (Alt+C)",
     "nav.capture.normal": "Normal capture",
@@ -507,6 +528,7 @@ export const STRINGS = {
     "status.selected": "{n} selected",
     "status.password": "Generator • Clipboard history protection on",
     "status.translation": "Translation • Ctrl+Enter to translate",
+    "status.emoji": "Emoji & Unicode • Silent copy (not logged)",
 
     // Context menu
     "ctx.copy": "Copy",
@@ -716,6 +738,7 @@ export const STRINGS = {
     "settings.shortcut.toggle": "Show / hide TyroLabs",
     "settings.shortcut.capture": "Screen capture (image)",
     "settings.shortcut.ocr": "Text capture (OCR)",
+    "settings.shortcut.emoji": "Open Emoji & Unicode",
     "settings.shortcut.recording": "Press a shortcut combo…",
     "settings.shortcut.reset": "Reset",
 
@@ -789,7 +812,24 @@ export const STRINGS = {
     // Drag & Drop OUT hint
     "drag.out.hint": "Drag outside to share",
 
-    // Interactive flask (TitleBar)
+    // Emoji & Unicode
+    "emoji.section.favorites": "Favorites",
+    "emoji.section.recents": "Recents",
+    "emoji.filter.all": "All",
+    "emoji.filter.emoji": "Emojis",
+    "emoji.filter.unicode": "Unicode",
+    "emoji.skinTone": "Skin tone",
+    "emoji.copied": "{char} copied ✓",
+    "emoji.ctx.copy": "Copy",
+    "emoji.ctx.favorite.add": "Pin to favorites",
+    "emoji.ctx.favorite.remove": "Remove from favorites",
+    "emoji.ctx.copyCodepoint": "Copy codepoint",
+    "emoji.ctx.copyHtml": "Copy HTML entity",
+    "emoji.ctx.addToNote": "Insert into a note",
+    "emoji.codepointCopied": "{code} copied ✓",
+    "emoji.htmlCopied": "{entity} copied ✓",
+    "emoji.empty": "No emoji or character found",
+    "emoji.hint": "Click to copy • Right-click for codepoint, HTML entity, or insert into note",
   },
 } as const;
 

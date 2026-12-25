@@ -105,23 +105,27 @@ export function useGlobalShortcuts({
   toggleShortcut,
   captureShortcut,
   ocrShortcut,
+  emojiShortcut,
   onToggleWindow,
   onCapture,
   onOcrCapture,
+  onEmojiShortcut,
 }: {
   toggleShortcut: string;
   captureShortcut: string;
   ocrShortcut: string;
+  emojiShortcut: string;
   onToggleWindow: () => void;
   onCapture: () => void;
   onOcrCapture: () => void;
+  onEmojiShortcut: () => void;
 }) {
   const [capturePulse, setCapturePulse] = useState(0);
 
   // Stocke les handlers dans une ref afin que changer de langue ne désenregistre
   // ni ne ré-enregistre les raccourcis globaux.
-  const callbacksRef = useRef({ onToggleWindow, onCapture, onOcrCapture });
-  callbacksRef.current = { onToggleWindow, onCapture, onOcrCapture };
+  const callbacksRef = useRef({ onToggleWindow, onCapture, onOcrCapture, onEmojiShortcut });
+  callbacksRef.current = { onToggleWindow, onCapture, onOcrCapture, onEmojiShortcut };
 
   useEffect(() => {
     const registeredShortcuts: string[] = [];
@@ -144,6 +148,7 @@ export function useGlobalShortcuts({
       setCapturePulse((n) => n + 1);
     });
     addEntry(ocrShortcut, () => callbacksRef.current.onOcrCapture());
+    addEntry(emojiShortcut, () => callbacksRef.current.onEmojiShortcut());
 
     // Sérialise unregister → register dans une queue globale pour éliminer les races.
     shortcutOpQueue = shortcutOpQueue.then(async () => {
@@ -177,7 +182,7 @@ export function useGlobalShortcuts({
         }
       });
     };
-  }, [toggleShortcut, captureShortcut, ocrShortcut]);
+  }, [toggleShortcut, captureShortcut, ocrShortcut, emojiShortcut]);
 
   return capturePulse;
 }

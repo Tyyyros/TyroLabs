@@ -12,7 +12,7 @@ use crate::tools::capture::windows::get_open_windows;
 use crate::tools::clipboard::state::{ClipboardState, SuppressState};
 use crate::tools::clipboard::storage::{
     delete_unreferenced_image_files, hash_image_bytes, save_history, save_rgba_fast_png,
-    truncate_history,
+    save_thumbnail_from_rgba, truncate_history,
 };
 use serde::Serialize;
 
@@ -286,6 +286,7 @@ pub async fn save_capture_area(
             let file_path = img_dir.join(format!("{}.png", hash));
             save_rgba_fast_png(&file_path, cw, ch, cropped.as_raw())
                 .map_err(|e| ToolError::Message(format!("capture png: {e}")))?;
+            let _ = save_thumbnail_from_rgba(&app_data, &hash, cw, ch, cropped.as_raw());
 
             // Copie coordonnée dans le presse-papiers OS via `clipboard_io_lock()`.
             let raw_bytes = cropped.into_raw();

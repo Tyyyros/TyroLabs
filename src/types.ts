@@ -1,7 +1,7 @@
 export type ItemType = "text" | "image" | "link";
 export type TextClipType = "text" | "code" | "link";
 
-export type TabId = "text" | "images" | "links" | "notes" | "password" | "translation";
+export type TabId = "text" | "images" | "links" | "notes" | "password" | "translation" | "emoji";
 
 export type NoteFormat = "richtext" | "markdown";
 
@@ -166,7 +166,11 @@ export interface AppSettings {
   shortcut_toggle?: string;
   shortcut_capture?: string;
   shortcut_ocr?: string;
+  shortcut_emoji?: string;
   instant_paste?: boolean;
+  emoji_favorites?: string[];
+  emoji_recents?: string[];
+  emoji_skin_tone?: string;
 }
 
 export interface AppSettingsPatch {
@@ -180,7 +184,11 @@ export interface AppSettingsPatch {
   shortcut_toggle?: string;
   shortcut_capture?: string;
   shortcut_ocr?: string;
+  shortcut_emoji?: string;
   instant_paste?: boolean;
+  emoji_favorites?: string[];
+  emoji_recents?: string[];
+  emoji_skin_tone?: string;
 }
 
 export interface BackupSummary {

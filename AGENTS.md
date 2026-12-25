@@ -13,7 +13,7 @@ tray.
 - React 19 + TypeScript frontend.
 - Inline multi-tier theme tokens (`--bg`, `--surface-1/2/3`, `--hover`, `--shadow-elevated`), CSS variables, and optional theme-matched `AmbientBackground`.
 - Self-hosted WOFF2 Latin/Latin-Ext fonts via `@fontsource/*` (`Space Grotesk`, `JetBrains Mono`, `Outfit`, `Syne`, `IBM Plex Mono`, legacy `.woff` stripped in Vite) — strict CSP compliant (`base-uri/form-action/object-src 'none'`) with zero external font fetches.
-- Route- and module-level code splitting via `React.lazy` (`/capture`, `/editor`, `NotesPanel`, `Settings`, `SysDrawer`, `EditorPanel`, `PasswordPanel`, `TranslationTab`).
+- Route- and module-level code splitting via `React.lazy` (`/capture`, `/editor`, `NotesPanel`, `Settings`, `SysDrawer`, `EditorPanel`, `PasswordPanel`, `TranslationTab`, `EmojiTab`).
 - In-house FR/EN i18n via `src/lib/i18n.tsx` + `src/lib/strings.ts`. Language is
   persisted server-side under `app.settings` in `app_settings.json` (see `services/app_settings.rs`).
 - Vite 7 build.
@@ -44,8 +44,11 @@ TyroLabs/
 |   |   +-- overlays/
 |   |   +-- settings/
 |   |   +-- tabs/
-|   |   |   +-- TranslationTab.tsx      (new — translator UI)
+|   |   |   +-- EmojiTab.tsx            (offline Emoji & Unicode picker)
+|   |   |   +-- TranslationTab.tsx      (translator UI)
 |   |   +-- ui/
+|   +-- data/
+|   |   +-- unicode-catalog.ts          (lazy FR/EN Emoji & Unicode catalog)
 |   +-- components/tools/notes/
 |   |   +-- NotesPanel.tsx
 |   |   +-- NotesSidebar.tsx
@@ -159,7 +162,10 @@ TyroLabs/
   derivations.
 - `src/hooks/useNotesViews.ts` owns notes filtering by collection / tags / search and tag aggregation.
 - `src/hooks/useClipboardSelection.ts` owns single, multi and range selection.
-- `src/lib/image-assets.ts` caches image hash to `asset://` URL resolution.
+- `src/lib/image-assets.ts` caches image hash to `asset://` URL resolution
+  for both full-res PNGs (`images/<hash>.png`) and lightweight JPEG thumbnails
+  (`images/thumbs/<hash>.jpg`, max 360×240, generated at save time + lazy boot
+  backfill, consumed by the `@tanstack/react-virtual` virtualized `ImagesTab`).
 - `src/lib/note-assets.ts` mirrors that cache for note assets and exposes
   `saveNoteAsset` and the `note-asset://<hash>.<ext>` reference scheme used
   for backend GC.
@@ -192,8 +198,17 @@ TyroLabs/
 - A Translation tool utilizing the free Google Translate API (async POST for
   long texts, detected language badge, language swap, `Ctrl+Enter`, right-click
   "Translate" from clipboard items) allows translating text directly in the app
-  without requiring an API key. Password and Translation tabs stay mounted across
-  tab switches so in-progress state is preserved.
+  without requiring an API key. Password, Translation, and Emoji tabs stay
+  mounted across tab switches so in-progress state is preserved.
+- An **Emoji & Unicode picker tab** (`EmojiTab.tsx` + `src/data/unicode-catalog.ts`,
+  lazy-loaded so 0 bytes hit cold boot) ships a 100% offline bilingual FR/EN
+  catalog (9 emoji categories with persistent global skin-tone selector + 7
+  Unicode blocks: arrows, math, currency, typography, Greek, scripts/fractions,
+  tech/box-drawing), accent-insensitive FR/EN/codepoint search via the unified
+  TitleBar search bar, persisted Favorites & Recents (`app_settings.json`),
+  silent copy + instant paste, right-click menu (Copy, Favorite, Copy `U+XXXX`,
+  Copy HTML entity, Insert into Note), and a configurable global shortcut
+  (`shortcut_emoji`, default `Alt+.`).
 - Screen capture exposes two **distinct sidebar buttons**: a Camera button
   (with a chevron menu for normal / cancelable 5s-delayed image captures, default
   shortcut `Alt+C`) and a dedicated OCR button. Capture targets the monitor
@@ -269,7 +284,7 @@ TyroLabs/
   (`import_image_from_bytes`) straight into the
   Images tab or active image collection. Drops inside `.tyrolabs-rte-content`
   are ignored to preserve TipTap `ImagePaste`.
-- **Global shortcuts, instant paste & privacy**: `AppSettings` persists configurable `shortcut_toggle` (`Alt+V`), `shortcut_capture` (`Alt+C`), `shortcut_ocr` (`Alt+Shift+C`), and `instant_paste` (`true`). `services/system.rs` (`toggle_main_window` / `paste_to_previous_window`) tracks `LastExternalWindow` HWND and sends `Ctrl+V` via Win32 `SendInput`. The TitleBar exposes a **Pause** button immediately to the left of the Pin button (toggling `capture_enabled`), while `watcher.rs` + `win_files.rs` always filter Windows privacy clipboard formats (`ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory`) and known password managers (`KeePass`, `Bitwarden`, `1Password`, `Dashlane`, `LastPass`, `NordPass`, `Proton Pass`, etc.) and optionally record `source_app` on clips (`ClipboardSettings.track_source_app`, toggleable in Settings).
+- **Global shortcuts, instant paste & privacy**: `AppSettings` persists configurable `shortcut_toggle` (`Alt+V`), `shortcut_capture` (`Alt+C`), `shortcut_ocr` (`Alt+Shift+C`), `shortcut_emoji` (`Alt+.`), and `instant_paste` (`true`). `services/system.rs` (`toggle_main_window` / `paste_to_previous_window`) tracks `LastExternalWindow` HWND and sends `Ctrl+V` via Win32 `SendInput`. The TitleBar exposes a **Pause** button immediately to the left of the Pin button (toggling `capture_enabled`), while `watcher.rs` + `win_files.rs` always filter Windows privacy clipboard formats (`ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory`) and known password managers (`KeePass`, `Bitwarden`, `1Password`, `Dashlane`, `LastPass`, `NordPass`, `Proton Pass`, etc.) and optionally record `source_app` on clips (`ClipboardSettings.track_source_app`, toggleable in Settings).
 - **Upgraded `EditorPanel` & multi-select**: multi-selection context menu copy works across text, links (`Copy N items`), and images (`Copy N images`). `EditorPanel` includes a transformation chip bar (clean, trim, dedupe, case/camel/snake, JSON pretty/minify, Base64, URL encode/decode), undo stack, and copy-only mode.
 - **Dedicated Image Editor & Collage Window** (`src/components/overlays/ImageEditorWindow.tsx`, route `/editor`, window label `image-editor`): opened via `open_image_editor(clip_id)` from right-click *"Open / Edit"* or `Space` on an image clip into an independent, freely resizable frameless Tauri window so TyroLabs stays usable alongside it. Supports zoom/fit, crop, arrow, rectangle, highlighter, destructive pixelate/blur, inline text, **photo collage layers** (`Ctrl+V` via `read_clipboard_image_png` or drag-and-drop image files, movable/resizable corner handles, `+→` side-by-side / `+↓` stacked paste, canvas expand/fit, canvas background switcher), undo/redo, Windows OCR (`ocr_image_clip`), direct clipboard copy (`copy_png_bytes_to_clipboard`), and replace/copy persistence (`save_edited_image`, emitting `clipboard://clip-updated` for live main-window sync).
 - **Full `.zip` Backup & Migration** (`src-tauri/src/services/backup.rs`): `export_backup_zip` / `import_backup_zip` package and restore `clipboard_history.json`, `images/`, and `notes_assets/`, reloading Tauri store and all in-memory Rust + React states live via `app://backup-restored`.

@@ -296,7 +296,8 @@ pub fn hash_image_bytes(bytes: &[u8]) -> String {
     out
 }
 
-/// Supprime `<app_data>/images/<hash>.png` après validation stricte du hash.
+/// Supprime `<app_data>/images/<hash>.png` et sa miniature `<app_data>/images/thumbs/<hash>.jpg`
+/// après validation stricte du hash.
 pub fn delete_image_file(app: &AppHandle, hash: &str) {
     if !is_valid_hash(hash) {
         return;
@@ -306,6 +307,11 @@ pub fn delete_image_file(app: &AppHandle, hash: &str) {
         let file_path = images_dir.join(format!("{hash}.png"));
         if file_path.parent() == Some(images_dir.as_path()) {
             let _ = std::fs::remove_file(file_path);
+        }
+        let thumbs_dir = images_dir.join("thumbs");
+        let thumb_path = thumbs_dir.join(format!("{hash}.jpg"));
+        if thumb_path.parent() == Some(thumbs_dir.as_path()) {
+            let _ = std::fs::remove_file(thumb_path);
         }
     }
 }
@@ -342,6 +348,116 @@ pub fn save_rgba_fast_png(
     PngEncoder::new_with_quality(file, CompressionType::Fast, FilterType::NoFilter)
         .write_image(rgba, width, height, ExtendedColorType::Rgba8)
         .map_err(|e| e.to_string())
+}
+
+const THUMB_MAX_W: u32 = 360;
+const THUMB_MAX_H: u32 = 240;
+const THUMB_JPEG_QUALITY: u8 = 82;
+
+/// Génère une miniature JPEG légère (~10–20 Ko, max 360×240) sous
+/// `<app_data>/images/thumbs/<hash>.jpg` directement depuis un buffer RGBA en mémoire.
+/// Les pixels transparents sont composites sur un discret damier neutre pour
+/// rester lisibles dans la grille d'images.
+pub fn save_thumbnail_from_rgba(
+    app_data: &std::path::Path,
+    hash: &str,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> Result<(), String> {
+    if !is_valid_hash(hash) || width == 0 || height == 0 {
+        return Err("invalid thumbnail parameters".into());
+    }
+    let thumbs_dir = app_data.join("images").join("thumbs");
+    std::fs::create_dir_all(&thumbs_dir).map_err(|e| e.to_string())?;
+    let thumb_path = thumbs_dir.join(format!("{hash}.jpg"));
+
+    let src = image::RgbaImage::from_raw(width, height, rgba.to_vec())
+        .ok_or_else(|| "invalid rgba dimensions".to_string())?;
+
+    let resized = if width > THUMB_MAX_W || height > THUMB_MAX_H {
+        let scale = (THUMB_MAX_W as f64 / width as f64).min(THUMB_MAX_H as f64 / height as f64);
+        let tw = ((width as f64 * scale).round() as u32).max(1);
+        let th = ((height as f64 * scale).round() as u32).max(1);
+        image::imageops::thumbnail(&src, tw, th)
+    } else {
+        src
+    };
+
+    let (tw, th) = (resized.width(), resized.height());
+    let mut rgb = Vec::with_capacity((tw as usize) * (th as usize) * 3);
+    for (idx, px) in resized.as_raw().chunks_exact(4).enumerate() {
+        let a = px[3] as u16;
+        if a == 255 {
+            rgb.push(px[0]);
+            rgb.push(px[1]);
+            rgb.push(px[2]);
+        } else {
+            let x = (idx as u32) % tw;
+            let y = (idx as u32) / tw;
+            let bg: u16 = if ((x / 8) + (y / 8)).is_multiple_of(2) {
+                36
+            } else {
+                48
+            };
+            let inv = 255 - a;
+            rgb.push(((px[0] as u16 * a + bg * inv) / 255) as u8);
+            rgb.push(((px[1] as u16 * a + bg * inv) / 255) as u8);
+            rgb.push(((px[2] as u16 * a + bg * inv) / 255) as u8);
+        }
+    }
+
+    let file =
+        std::io::BufWriter::new(std::fs::File::create(&thumb_path).map_err(|e| e.to_string())?);
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(file, THUMB_JPEG_QUALITY);
+    encoder
+        .encode(&rgb, tw, th, image::ExtendedColorType::Rgb8)
+        .map_err(|e| e.to_string())
+}
+
+/// Génère en arrière-plan (basse priorité, non bloquant) les miniatures
+/// manquantes pour les images déjà présentes dans l'historique (migration /
+/// restauration de backup).
+pub fn spawn_thumbnail_backfill(app: AppHandle, hashes: Vec<String>) {
+    if hashes.is_empty() {
+        return;
+    }
+    std::thread::spawn(move || {
+        let Ok(app_data) = app.path().app_data_dir() else {
+            return;
+        };
+        let images_dir = app_data.join("images");
+        let thumbs_dir = images_dir.join("thumbs");
+        if std::fs::create_dir_all(&thumbs_dir).is_err() {
+            return;
+        }
+        for hash in hashes {
+            if !is_valid_hash(&hash) {
+                continue;
+            }
+            let thumb_path = thumbs_dir.join(format!("{hash}.jpg"));
+            if thumb_path.exists() {
+                continue;
+            }
+            let src_path = images_dir.join(format!("{hash}.png"));
+            if !src_path.exists() {
+                continue;
+            }
+            if let Ok(bytes) = std::fs::read(&src_path) {
+                if let Ok(img) = decode_image_limited(&bytes) {
+                    let rgba = img.to_rgba8();
+                    let _ = save_thumbnail_from_rgba(
+                        &app_data,
+                        &hash,
+                        rgba.width(),
+                        rgba.height(),
+                        rgba.as_raw(),
+                    );
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(4));
+        }
+    });
 }
 
 // ── Collections (silo-bound) ─────────────────────────────────────────
@@ -441,7 +557,7 @@ pub fn save_collections(app: &AppHandle, silo: CollectionSilo, collections: &[Co
 
 #[cfg(test)]
 mod tests {
-    use super::{hash_image_bytes, is_valid_hash, sha256_digest};
+    use super::{hash_image_bytes, is_valid_hash, save_thumbnail_from_rgba, sha256_digest};
 
     #[test]
     fn sha256_matches_nist_abc_vector() {
@@ -463,5 +579,20 @@ mod tests {
         assert!(!is_valid_hash("../evil"));
         assert!(!is_valid_hash(r"C:\Windows\foo"));
         assert!(!is_valid_hash(""));
+    }
+
+    #[test]
+    fn thumbnail_generator_resizes_and_writes_valid_jpeg() {
+        let tmp = std::env::temp_dir().join("tyrolabs_thumb_test");
+        let _ = std::fs::remove_dir_all(&tmp);
+        let rgba = vec![120u8; 800 * 600 * 4];
+        save_thumbnail_from_rgba(&tmp, "img_test_thumb", 800, 600, &rgba)
+            .expect("thumbnail should generate");
+        let thumb_path = tmp.join("images").join("thumbs").join("img_test_thumb.jpg");
+        let bytes = std::fs::read(&thumb_path).expect("thumb file exists");
+        assert!(bytes.starts_with(&[0xFF, 0xD8, 0xFF]), "valid JPEG SOI");
+        let decoded = image::load_from_memory(&bytes).expect("decodes cleanly");
+        assert!(decoded.width() <= 360 && decoded.height() <= 240);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

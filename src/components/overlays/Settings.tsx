@@ -23,11 +23,13 @@ interface Props {
   shortcutToggle: string;
   shortcutCapture: string;
   shortcutOcr: string;
+  shortcutEmoji: string;
   instantPaste: boolean;
   onShortcutsChange: (patch: {
     shortcut_toggle?: string;
     shortcut_capture?: string;
     shortcut_ocr?: string;
+    shortcut_emoji?: string;
     instant_paste?: boolean;
   }) => void;
   fire: (msg: string) => void;
@@ -55,6 +57,7 @@ export function Settings({
   shortcutToggle,
   shortcutCapture,
   shortcutOcr,
+  shortcutEmoji,
   instantPaste,
   onShortcutsChange,
   fire,
@@ -362,6 +365,12 @@ export function Settings({
               value={shortcutOcr}
               defaultValue="Alt+Shift+C"
               onChange={(v) => onShortcutsChange({ shortcut_ocr: v })}
+            />
+            <ShortcutRow
+              label={t("settings.shortcut.emoji")}
+              value={shortcutEmoji}
+              defaultValue="Alt+."
+              onChange={(v) => onShortcutsChange({ shortcut_emoji: v })}
             />
           </div>
 
