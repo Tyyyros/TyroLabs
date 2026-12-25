@@ -198,6 +198,8 @@ export function AnimatedLogo() {
   const pulseTimerRef = useRef<number | null>(null);
   const hoverRef = useRef(false);
   const boostVelRef = useRef(0);
+  const boostHoldRef = useRef(0);
+  const comboRef = useRef(0);
   const themeRef = useRef({
     accent: parseHex(theme.accent),
     secondary: parseHex(theme.accentSecondary ?? theme.accent),
@@ -218,8 +220,13 @@ export function AnimatedLogo() {
 
   useEffect(() => {
     if (mixPulse === 0) return;
-    // Impulsion angulaire fluide à l'impact de la particule (~3.5 s de décélération)
-    boostVelRef.current = Math.min(11.5, boostVelRef.current + 6.8);
+    // Combo cumulatif : plus l'utilisateur spam les copies, plus l'étoile accélère
+    // vite et maintient sa vitesse longtemps avant de décélérer en douceur.
+    comboRef.current = Math.min(30, comboRef.current + 1);
+    const combo = comboRef.current;
+    const impulse = 5.4 + combo * 0.85;
+    boostVelRef.current = Math.min(42, boostVelRef.current + impulse);
+    boostHoldRef.current = Math.min(15, boostHoldRef.current + 0.55 + combo * 0.14);
     setPulsing(true);
     if (pulseTimerRef.current) window.clearTimeout(pulseTimerRef.current);
     pulseTimerRef.current = window.setTimeout(() => {
@@ -417,10 +424,14 @@ export function AnimatedLogo() {
         const baseSpeed = hoverRef.current ? 1.35 : 0.78;
         const speed = baseSpeed + boostVelRef.current;
         angleY = (angleY + dt * speed) % (Math.PI * 2);
-        if (boostVelRef.current > 0.01) {
-          boostVelRef.current *= Math.exp(-dt * 1.05);
+        if (boostHoldRef.current > 0) {
+          boostHoldRef.current = Math.max(0, boostHoldRef.current - dt);
+        } else if (boostVelRef.current > 0.02) {
+          const decayRate = Math.max(0.28, 1.0 - comboRef.current * 0.045);
+          boostVelRef.current *= Math.exp(-dt * decayRate);
         } else {
           boostVelRef.current = 0;
+          comboRef.current = 0;
         }
         drawFrame(angleY);
       }
