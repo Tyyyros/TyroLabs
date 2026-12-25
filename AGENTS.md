@@ -13,7 +13,7 @@ tray.
 - React 19 + TypeScript frontend.
 - Inline multi-tier theme tokens (`--bg`, `--surface-1/2/3`, `--hover`, `--shadow-elevated`), CSS variables, and optional theme-matched `AmbientBackground`.
 - Self-hosted WOFF2 Latin/Latin-Ext fonts via `@fontsource/*` (`Space Grotesk`, `JetBrains Mono`, `Outfit`, `Syne`, `IBM Plex Mono`, legacy `.woff` stripped in Vite) — strict CSP compliant (`base-uri/form-action/object-src 'none'`) with zero external font fetches.
-- Route- and module-level code splitting via `React.lazy` (`/capture`, `/editor`, `NotesPanel`, `Settings`, `SysDrawer`, `EditorPanel`, `PasswordPanel`, `TranslationTab`, `EmojiTab`).
+- Route- and module-level code splitting via `React.lazy` (`/capture`, `/editor`, `NotesPanel`, `Settings`, `SystemTab`, `EditorPanel`, `PasswordPanel`, `TranslationTab`, `EmojiTab`).
 - In-house FR/EN i18n via `src/lib/i18n.tsx` + `src/lib/strings.ts`. Language is
   persisted server-side under `app.settings` in `app_settings.json` (see `services/app_settings.rs`).
 - Vite 7 build.
@@ -26,7 +26,7 @@ tray.
   with `windows-future::AsyncStatus` for the in-capture OCR command.
 - `zxcvbn` + `rand` for the Password generator strength meter (entropy-capped) and randomness;
   2,200+ word EFF-style wordlist embedded for passphrase mode and Win32 `Win+V` / Cloud Sync exclusion formats on copy.
-- `local-ip-address`, `ipconfig`, PowerShell CIM (Win11 24H2+ GPU detection with `CREATE_NO_WINDOW`), and `ureq` public IP lookup for the System info panel.
+- `local-ip-address`, `ipconfig`, batched PowerShell CIM (`CREATE_NO_WINDOW`), native Win32 DXGI 64-bit VRAM, `GetLogicalProcessorInformationEx` CPU caches, dynamic zero-UAC NVIDIA NVML (`nvml.dll`), `screenshots` monitor info, and `ureq` public IP lookup for the OCCT-style full-page System Info tab.
 - `ureq` (2.10, features `json` + `tls`) for the keyless Google Translate tool.
 
 ## Current Structure
@@ -45,6 +45,7 @@ TyroLabs/
 |   |   +-- settings/
 |   |   +-- tabs/
 |   |   |   +-- EmojiTab.tsx            (offline Emoji & Unicode picker)
+|   |   |   +-- SystemTab.tsx           (OCCT-style full-page System Info & live monitor)
 |   |   |   +-- TranslationTab.tsx      (translator UI)
 |   |   +-- ui/
 |   +-- data/
@@ -100,7 +101,11 @@ TyroLabs/
         +-- error.rs
         +-- models.rs
         +-- services/
-        |   +-- app_settings.rs         (new — language preference)
+        |   +-- app_settings.rs         (language/theme/shortcuts/emoji/modules/privacy/dpapi preferences)
+        |   +-- backup.rs               (.zip & AES-256-GCM encrypted .tyrobackup export/import)
+        |   +-- crypto.rs               (native Windows DPAPI & CNG PBKDF2-SHA256 + AES-256-GCM)
+        |   +-- hardware.rs             (OCCT hardware inventory, DXGI, caches, live NVML)
+        |   +-- maintenance.rs          (disk storage stats, image purge, orphan GC, GitHub update check)
         |   +-- store.rs
         |   +-- system.rs
         |   +-- tray.rs
@@ -216,8 +221,16 @@ TyroLabs/
   overlay, copies image captures straight to the OS clipboard (via `arboard` +
   `SuppressState`), and only restores the main window if it was visible before
   capture.
-- The System drawer shows full diagnostics (network / system / hardware /
-  runtimes) with per-line silent copy buttons and live Refresh.
+- The **OCCT-style System Information tab** (`SystemTab.tsx` + `services/hardware.rs`,
+  replacing the legacy `SysDrawer` overlay) provides a full-page 7-section
+  hardware inspector (Summary, CPU with L1/L2/L3 caches, instruction sets, live
+  sparkline & per-core load bars, Motherboard & BIOS/UEFI/Secure Boot, Memory
+  with per-DIMM specs & live RAM/Swap gauges, Graphics with true 64-bit DXGI
+  VRAM, connected displays & zero-UAC dynamic NVIDIA NVML live sensors, Storage
+  with physical drive health/temp/wear & logical partition bars, Network/OS &
+  Java runtimes). Serial numbers are masked by default with a 1-click reveal
+  toggle, reports export to Text / Markdown / Rust-dialog `.json`, and live
+  polling (`1.5s`) automatically pauses whenever the tab is hidden or unfocused.
 - UI is fully bilingual FR/EN via the i18n layer; language, theme,
   `sidebar_order`, `ambient_effects`, `always_on_top`, `autostart_enabled`
   (default `true`, reconciled against Windows Run registry at release boot so
@@ -232,8 +245,15 @@ TyroLabs/
   `NotesPanel`/`NotesDashboard` via `ResizeObserver`, `auto-fill` `ImagesTab`,
   wrapping `TranslationTab` & `EditorPanel`, compact `TitleBar` hiding the
   wordmark on narrow viewports). `AnimatedLogo` renders the theme-tinted
-  organic 8-ray TyroLabs starburst with a slow 3D horizontal spin (`rotateY`),
-  matching the borderless high-legibility Windows app & tray icon.
+  organic 8-ray TyroLabs starburst in a matte specular-free 3D finish with a
+  slow horizontal spin (`rotateY`) that temporarily boosts to 60 FPS on copy-
+  particle impact and smoothly decelerates back to idle.
+- **Modular Sidebar, Privacy Blur, Storage Maintenance, Local DPAPI & Encrypted Backups**:
+  - Optional sidebar modules (`notes`, `password`, `translation`, `emoji`, `system`, `capture`, `ocr`) can be toggled on/off in Settings (`disabled_tabs`).
+  - A **Privacy Hide/Blur button** (`Ic.Eye` / `Ic.EyeOff`) sits immediately to the left of the Pause button in `TitleBar`, instantly blurring Text, Links, Images, and drag previews (`privacy_blur`) with optional hover-peek (`privacy_peek_on_hover`).
+  - Settings includes a **Disk Storage & Maintenance** panel (`get_storage_stats`, `purge_old_images` 30d/90d preserving pins & collections, `cleanup_orphan_media`).
+  - **Transparent Windows DPAPI encryption at rest** (`encrypt_at_rest`, `CryptProtectData`/`CryptUnprotectData` with `CRYPTPROTECT_UI_FORBIDDEN`) protects `clipboard.history` and `notes.entries` on disk without requiring a master password; **password-protected backups** encrypt `.zip` archives using native Windows CNG PBKDF2-HMAC-SHA256 (200k iterations) + AES-256-GCM (`TYROENC1` / `.tyrobackup`, backward-compatible with plain `.zip`).
+  - **GitHub Releases Update Checker** (`check_for_updates`) runs silently on boot (displaying a discrete `vX.Y.Z ↗` pill in `TitleBar` when a newer release exists) and on demand in Settings.
 - **Sidebar** is a single drag-to-reorder list (no separators, no static
   bottom block). Every icon — tab buttons, Capture, OCR, System —
   is reorderable via `@dnd-kit/sortable` with a 6 px activation distance so

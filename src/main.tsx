@@ -87,6 +87,10 @@ if (window.location.pathname === "/capture") {
     emojiFavorites: string[];
     emojiRecents: string[];
     emojiSkinTone: string;
+    disabledTabs: string[];
+    privacyBlur: boolean;
+    privacyPeek: boolean;
+    encryptAtRest: boolean;
   }
 
   function Root() {
@@ -112,6 +116,10 @@ if (window.location.pathname === "/capture") {
             emojiFavorites: s.emoji_favorites ?? [],
             emojiRecents: s.emoji_recents ?? [],
             emojiSkinTone: s.emoji_skin_tone ?? "",
+            disabledTabs: s.disabled_tabs ?? [],
+            privacyBlur: s.privacy_blur ?? false,
+            privacyPeek: s.privacy_peek_on_hover ?? true,
+            encryptAtRest: s.encrypt_at_rest ?? false,
           });
         })
         .catch(() => {
@@ -129,6 +137,10 @@ if (window.location.pathname === "/capture") {
             emojiFavorites: [],
             emojiRecents: [],
             emojiSkinTone: "",
+            disabledTabs: [],
+            privacyBlur: false,
+            privacyPeek: true,
+            encryptAtRest: false,
           });
         });
     }, []);
@@ -151,6 +163,10 @@ if (window.location.pathname === "/capture") {
             initialEmojiFavorites={config.emojiFavorites}
             initialEmojiRecents={config.emojiRecents}
             initialEmojiSkinTone={config.emojiSkinTone}
+            initialDisabledTabs={config.disabledTabs}
+            initialPrivacyBlur={config.privacyBlur}
+            initialPrivacyPeek={config.privacyPeek}
+            initialEncryptAtRest={config.encryptAtRest}
           />
         </Suspense>
       </I18nProvider>

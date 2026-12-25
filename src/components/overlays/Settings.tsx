@@ -1,7 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
-import type { BackupSummary, ClipboardSettings, Theme, ThemeId } from "../../types";
+import type {
+  BackupSummary,
+  ClipboardSettings,
+  PurgeResult,
+  StorageStats,
+  Theme,
+  ThemeId,
+  UpdateCheckResult,
+} from "../../types";
 import { THEMES } from "../../themes";
 import { useTheme } from "../../lib/theme";
 import { useI18n } from "../../lib/i18n";
@@ -32,7 +40,31 @@ interface Props {
     shortcut_emoji?: string;
     instant_paste?: boolean;
   }) => void;
+  disabledTabs: string[];
+  onDisabledTabsChange: (next: string[]) => void;
+  privacyPeek: boolean;
+  onPrivacyPeekChange: (enabled: boolean) => void;
+  encryptAtRest: boolean;
+  onEncryptAtRestChange: (enabled: boolean) => void;
+  onUpdateFound?: (info: { version: string; url: string }) => void;
   fire: (msg: string) => void;
+}
+
+const OPTIONAL_MODULES: Array<{ id: string; labelKey: StringKey }> = [
+  { id: "notes", labelKey: "nav.notes" },
+  { id: "password", labelKey: "nav.password" },
+  { id: "translation", labelKey: "nav.translation" },
+  { id: "emoji", labelKey: "nav.emoji" },
+  { id: "system", labelKey: "nav.system" },
+  { id: "capture", labelKey: "nav.capture.normal" },
+  { id: "ocr", labelKey: "nav.capture.ocr" },
+];
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
 const HISTORY_PRESETS: Array<{ value: number; label?: string }> = [
@@ -60,6 +92,13 @@ export function Settings({
   shortcutEmoji,
   instantPaste,
   onShortcutsChange,
+  disabledTabs,
+  onDisabledTabsChange,
+  privacyPeek,
+  onPrivacyPeekChange,
+  encryptAtRest,
+  onEncryptAtRestChange,
+  onUpdateFound,
   fire,
 }: Props) {
   const theme = useTheme();
@@ -69,12 +108,24 @@ export function Settings({
   const [clipboardDraft, setClipboardDraft] = useState(clipboardSettings);
   const clipboardDraftRef = useRef(clipboardSettings);
   const [backupBusy, setBackupBusy] = useState<"export" | "import" | null>(null);
+  const [backupPassword, setBackupPassword] = useState("");
+  const [storageStats, setStorageStats] = useState<StorageStats | null>(null);
+  const [maintBusy, setMaintBusy] = useState(false);
+  const [updateBusy, setUpdateBusy] = useState(false);
+  const [updateState, setUpdateState] = useState<UpdateCheckResult | null>(null);
+
+  const loadStorageStats = () => {
+    invoke<StorageStats>("get_storage_stats")
+      .then(setStorageStats)
+      .catch((e) => console.error("[get_storage_stats] failed:", e));
+  };
 
   const handleExportZip = async () => {
     if (backupBusy) return;
     setBackupBusy("export");
     try {
-      const summary = await invoke<BackupSummary | null>("export_backup_zip");
+      const pw = backupPassword.trim() || null;
+      const summary = await invoke<BackupSummary | null>("export_backup_zip", { password: pw });
       if (!summary) return;
       fire(
         t("toast.backup.exported", {
@@ -84,8 +135,13 @@ export function Settings({
         }),
       );
     } catch (e) {
-      console.error("[export_backup_zip] failed:", e);
-      fire(t("toast.backup.failed", { error: String(e) }));
+      const msg = String(e);
+      if (msg.includes("BACKUP_PASSWORD_TOO_SHORT")) {
+        fire(t("toast.backup.passwordShort"));
+      } else {
+        console.error("[export_backup_zip] failed:", e);
+        fire(t("toast.backup.failed", { error: msg }));
+      }
     } finally {
       setBackupBusy(null);
     }
@@ -95,8 +151,10 @@ export function Settings({
     if (backupBusy) return;
     setBackupBusy("import");
     try {
-      const summary = await invoke<BackupSummary | null>("import_backup_zip");
+      const pw = backupPassword.trim() || null;
+      const summary = await invoke<BackupSummary | null>("import_backup_zip", { password: pw });
       if (!summary) return;
+      loadStorageStats();
       fire(
         t("toast.backup.imported", {
           clips: summary.clips_count,
@@ -105,16 +163,88 @@ export function Settings({
         }),
       );
     } catch (e) {
-      console.error("[import_backup_zip] failed:", e);
-      fire(t("toast.backup.failed", { error: String(e) }));
+      const msg = String(e);
+      if (msg.includes("BACKUP_PASSWORD_REQUIRED")) {
+        fire(t("toast.backup.passwordRequired"));
+      } else if (msg.includes("BACKUP_WRONG_PASSWORD")) {
+        fire(t("toast.backup.passwordWrong"));
+      } else {
+        console.error("[import_backup_zip] failed:", e);
+        fire(t("toast.backup.failed", { error: msg }));
+      }
     } finally {
       setBackupBusy(null);
     }
   };
 
+  const handlePurgeImages = async (days: number) => {
+    if (maintBusy) return;
+    setMaintBusy(true);
+    try {
+      const res = await invoke<PurgeResult>("purge_old_images", { olderThanDays: days });
+      loadStorageStats();
+      fire(
+        t("settings.storage.purged", {
+          clips: res.removed_clips,
+          freed: formatBytes(res.freed_bytes),
+        }),
+      );
+    } catch (e) {
+      console.error("[purge_old_images] failed:", e);
+      fire(t("toast.delete.failed"));
+    } finally {
+      setMaintBusy(false);
+    }
+  };
+
+  const handleCleanupOrphans = async () => {
+    if (maintBusy) return;
+    setMaintBusy(true);
+    try {
+      const res = await invoke<PurgeResult>("cleanup_orphan_media");
+      loadStorageStats();
+      fire(
+        t("settings.storage.orphansCleaned", {
+          files: res.removed_files,
+          freed: formatBytes(res.freed_bytes),
+        }),
+      );
+    } catch (e) {
+      console.error("[cleanup_orphan_media] failed:", e);
+      fire(t("toast.delete.failed"));
+    } finally {
+      setMaintBusy(false);
+    }
+  };
+
+  const handleCheckUpdates = async () => {
+    if (updateBusy) return;
+    setUpdateBusy(true);
+    try {
+      const res = await invoke<UpdateCheckResult>("check_for_updates");
+      setUpdateState(res);
+      if (res.update_available) {
+        onUpdateFound?.({ version: res.latest_version, url: res.release_url });
+      }
+    } catch {
+      fire(t("update.check.failed"));
+    } finally {
+      setUpdateBusy(false);
+    }
+  };
+
+  const toggleModule = (id: string) => {
+    const isDisabled = disabledTabs.includes(id);
+    const next = isDisabled
+      ? disabledTabs.filter((x) => x !== id)
+      : [...disabledTabs, id];
+    onDisabledTabsChange(next);
+  };
+
   useEffect(() => {
     requestAnimationFrame(() => setAnim(true));
     getVersion().then(setAppVersion).catch(() => setAppVersion(t("common.unknown")));
+    loadStorageStats();
   }, [t]);
 
   useEffect(() => {
@@ -268,7 +398,57 @@ export function Settings({
             />
           </Row>
 
+          {/* Privacy Peek on hover */}
+          <Row label={t("settings.privacyPeek.label")} description={t("settings.privacyPeek.desc")}>
+            <Toggle value={privacyPeek} onChange={onPrivacyPeekChange} />
+          </Row>
+
+          {/* Local DPAPI Encryption at rest */}
+          <Row label={t("settings.encryptAtRest.label")} description={t("settings.encryptAtRest.desc")}>
+            <Toggle value={encryptAtRest} onChange={onEncryptAtRestChange} />
+          </Row>
+
           <AutostartToggle />
+
+          {/* Modularité de la barre latérale (4.1) */}
+          <div style={{ padding: "14px 0", borderBottom: `1px solid ${C.borderDim}` }}>
+            <div style={sectionHeaderStyle}>
+              <Ic.Layers width={13} height={13} strokeWidth={theme.iconStroke} />
+              <span>{t("settings.section.modules")}</span>
+            </div>
+            <div style={{ fontSize: 11, color: C.t3, lineHeight: "15px", marginBottom: 10 }}>
+              {t("settings.modules.desc")}
+            </div>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+              {OPTIONAL_MODULES.map((mod) => {
+                const enabled = !disabledTabs.includes(mod.id);
+                return (
+                  <button
+                    key={mod.id}
+                    type="button"
+                    onClick={() => toggleModule(mod.id)}
+                    style={{
+                      padding: "5px 10px",
+                      fontSize: 11.5,
+                      fontWeight: enabled ? 600 : 400,
+                      borderRadius: 6,
+                      border: `1px solid ${enabled ? theme.accent : C.border}`,
+                      background: enabled ? hexToRgba(theme.accent, 0.14) : C.surface2,
+                      color: enabled ? theme.accent : C.t3,
+                      cursor: "pointer",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 5,
+                      transition: "all 0.12s ease",
+                    }}
+                  >
+                    {enabled && <Ic.Check width={11} height={11} strokeWidth={2.5} />}
+                    <span>{t(mod.labelKey)}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
           {/* Max history — expanded presets + unlimited */}
           <div
@@ -374,7 +554,77 @@ export function Settings({
             />
           </div>
 
-          {/* Full ZIP Backup & Migration */}
+          {/* Stockage disque & Purge médias (4.3) */}
+          <div style={{ padding: "14px 0", borderBottom: `1px solid ${C.borderDim}` }}>
+            <div style={sectionHeaderStyle}>
+              <Ic.HardDrive width={13} height={13} strokeWidth={theme.iconStroke} />
+              <span>{t("settings.section.storage")}</span>
+            </div>
+            {storageStats ? (
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))",
+                    gap: 6,
+                  }}
+                >
+                  <div style={statBoxStyle}>
+                    <span style={{ fontSize: 10, color: C.t3 }}>{t("settings.storage.total")}</span>
+                    <span style={{ fontSize: 13, fontFamily: theme.fontMono, fontWeight: 700, color: theme.accent }}>
+                      {formatBytes(storageStats.total_bytes)}
+                    </span>
+                  </div>
+                  <div style={statBoxStyle}>
+                    <span style={{ fontSize: 10, color: C.t3 }}>
+                      Images ({storageStats.images_count})
+                    </span>
+                    <span style={{ fontSize: 12, fontFamily: theme.fontMono, fontWeight: 600, color: C.t1 }}>
+                      {formatBytes(storageStats.images_bytes + storageStats.thumbs_bytes)}
+                    </span>
+                  </div>
+                  <div style={statBoxStyle}>
+                    <span style={{ fontSize: 10, color: C.t3 }}>
+                      Notes ({storageStats.notes_assets_count})
+                    </span>
+                    <span style={{ fontSize: 12, fontFamily: theme.fontMono, fontWeight: 600, color: C.t1 }}>
+                      {formatBytes(storageStats.notes_store_bytes + storageStats.notes_assets_bytes)}
+                    </span>
+                  </div>
+                </div>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                  <button
+                    type="button"
+                    disabled={maintBusy}
+                    onClick={() => handlePurgeImages(30)}
+                    style={maintBtnStyle}
+                  >
+                    {t("settings.storage.purge30")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={maintBusy}
+                    onClick={() => handlePurgeImages(90)}
+                    style={maintBtnStyle}
+                  >
+                    {t("settings.storage.purge90")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={maintBusy}
+                    onClick={handleCleanupOrphans}
+                    style={maintBtnStyle}
+                  >
+                    {t("settings.storage.cleanOrphans")}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div style={{ fontSize: 11, color: C.t3 }}>…</div>
+            )}
+          </div>
+
+          {/* Full ZIP Backup & Migration (with optional AES-256-GCM password) */}
           <div style={{ padding: "14px 0", borderBottom: `1px solid ${C.borderDim}` }}>
             <div style={sectionHeaderStyle}>
               <Ic.Download width={13} height={13} strokeWidth={theme.iconStroke} />
@@ -382,6 +632,27 @@ export function Settings({
             </div>
             <div style={{ fontSize: 11, color: C.t3, lineHeight: "16px", marginBottom: 10 }}>
               {t("settings.backup.desc")}
+            </div>
+            <div style={{ marginBottom: 10 }}>
+              <input
+                type="password"
+                value={backupPassword}
+                onChange={(e) => setBackupPassword(e.target.value)}
+                placeholder={t("settings.backup.passwordPlaceholder")}
+                style={{
+                  width: "100%",
+                  boxSizing: "border-box",
+                  height: 30,
+                  padding: "0 10px",
+                  borderRadius: 7,
+                  border: `1px solid ${C.border}`,
+                  background: C.surface2,
+                  color: C.t1,
+                  fontSize: 11.5,
+                  fontFamily: theme.fontUI,
+                  outline: "none",
+                }}
+              />
             </div>
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
               <button
@@ -439,12 +710,49 @@ export function Settings({
             </div>
           </div>
 
-          <div style={{ marginTop: 18 }}>
-            <div style={{ fontSize: 11, color: C.t2, fontFamily: theme.fontMono }}>
-              {t("settings.app.version", { version: appVersion })}
+          <div style={{ marginTop: 16, display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
+            <div>
+              <div style={{ fontSize: 11, color: C.t2, fontFamily: theme.fontMono }}>
+                {t("settings.app.version", { version: appVersion })}
+              </div>
+              <div style={{ fontSize: 10.5, color: C.t3, fontFamily: theme.fontMono, marginTop: 4 }}>
+                {t("settings.copyright")}
+              </div>
             </div>
-            <div style={{ fontSize: 10.5, color: C.t3, fontFamily: theme.fontMono, marginTop: 4 }}>
-              {t("settings.copyright")}
+
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              {updateState?.update_available ? (
+                <button
+                  type="button"
+                  onClick={() => invoke("open_file_or_url", { path: updateState.release_url }).catch(console.error)}
+                  style={{
+                    height: 28,
+                    padding: "0 10px",
+                    borderRadius: 7,
+                    border: `1px solid ${theme.accent}`,
+                    background: hexToRgba(theme.accent, 0.16),
+                    color: theme.accent,
+                    fontSize: 11.5,
+                    fontWeight: 600,
+                    cursor: "pointer",
+                  }}
+                >
+                  {t("update.download", { version: updateState.latest_version })}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={updateBusy}
+                  onClick={handleCheckUpdates}
+                  style={maintBtnStyle}
+                >
+                  {updateBusy
+                    ? t("update.checking")
+                    : updateState
+                      ? t("update.upToDate")
+                      : t("update.check")}
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -462,6 +770,28 @@ const sectionHeaderStyle: React.CSSProperties = {
   alignItems: "center",
   gap: 7,
   fontWeight: 600,
+};
+
+const statBoxStyle: React.CSSProperties = {
+  padding: "7px 9px",
+  borderRadius: 7,
+  background: C.surface2,
+  border: `1px solid ${C.borderDim}`,
+  display: "flex",
+  flexDirection: "column",
+  gap: 2,
+};
+
+const maintBtnStyle: React.CSSProperties = {
+  height: 28,
+  padding: "0 10px",
+  borderRadius: 7,
+  border: `1px solid ${C.border}`,
+  background: C.surface2,
+  color: C.t1,
+  fontSize: 11.5,
+  fontWeight: 500,
+  cursor: "pointer",
 };
 
 function Row({

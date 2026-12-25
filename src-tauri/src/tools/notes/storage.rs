@@ -27,12 +27,13 @@ pub fn load_notes(app: &AppHandle) -> Vec<Note> {
     };
     store
         .get(NOTES_KEY)
+        .and_then(crate::services::crypto::unprotect_json_value)
         .and_then(|v| serde_json::from_value(v).ok())
         .unwrap_or_default()
 }
 
 pub fn save_notes(app: &AppHandle, notes: &[Note]) {
-    NOTES_SAVER.enqueue(app, NOTES_STORE_FILE, NOTES_KEY, notes.to_vec());
+    NOTES_SAVER.enqueue_sensitive(app, NOTES_STORE_FILE, NOTES_KEY, notes.to_vec());
 }
 
 pub fn load_note_collections(app: &AppHandle) -> Vec<Collection> {

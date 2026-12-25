@@ -1,7 +1,7 @@
 export type ItemType = "text" | "image" | "link";
 export type TextClipType = "text" | "code" | "link";
 
-export type TabId = "text" | "images" | "links" | "notes" | "password" | "translation" | "emoji";
+export type TabId = "text" | "images" | "links" | "notes" | "password" | "translation" | "emoji" | "system";
 
 export type NoteFormat = "richtext" | "markdown";
 
@@ -171,6 +171,10 @@ export interface AppSettings {
   emoji_favorites?: string[];
   emoji_recents?: string[];
   emoji_skin_tone?: string;
+  disabled_tabs?: string[];
+  privacy_blur?: boolean;
+  privacy_peek_on_hover?: boolean;
+  encrypt_at_rest?: boolean;
 }
 
 export interface AppSettingsPatch {
@@ -189,6 +193,37 @@ export interface AppSettingsPatch {
   emoji_favorites?: string[];
   emoji_recents?: string[];
   emoji_skin_tone?: string;
+  disabled_tabs?: string[];
+  privacy_blur?: boolean;
+  privacy_peek_on_hover?: boolean;
+  encrypt_at_rest?: boolean;
+}
+
+export interface StorageStats {
+  clipboard_store_bytes: number;
+  notes_store_bytes: number;
+  settings_store_bytes: number;
+  images_bytes: number;
+  images_count: number;
+  thumbs_bytes: number;
+  thumbs_count: number;
+  notes_assets_bytes: number;
+  notes_assets_count: number;
+  total_bytes: number;
+}
+
+export interface PurgeResult {
+  removed_clips: number;
+  removed_files: number;
+  freed_bytes: number;
+}
+
+export interface UpdateCheckResult {
+  current_version: string;
+  latest_version: string;
+  update_available: boolean;
+  release_url: string;
+  published_at: string;
 }
 
 export interface BackupSummary {
@@ -201,4 +236,174 @@ export interface BackupSummary {
 export interface TranslationResult {
   translated_text: string;
   detected_lang: string | null;
+}
+
+export interface CpuCacheLevel {
+  label: string;
+  total_kb: number;
+  instances: number;
+  per_instance_kb: number;
+}
+
+export interface CpuReport {
+  name: string;
+  manufacturer: string;
+  socket: string;
+  architecture: string;
+  physical_cores: number;
+  logical_threads: number;
+  base_clock_mhz: number;
+  max_clock_mhz: number;
+  caches: CpuCacheLevel[];
+  instructions: string[];
+}
+
+export interface MotherboardReport {
+  manufacturer: string;
+  product: string;
+  version: string;
+  serial: string;
+  system_manufacturer: string;
+  system_model: string;
+  bios_vendor: string;
+  bios_version: string;
+  bios_date: string;
+  bios_serial: string;
+  boot_mode: string;
+  secure_boot: boolean | null;
+}
+
+export interface RamModuleInfo {
+  slot: string;
+  bank: string;
+  manufacturer: string;
+  part_number: string;
+  serial: string;
+  capacity_gb: number;
+  memory_type: string;
+  speed_mts: number;
+  configured_mts: number;
+  voltage_mv: number | null;
+}
+
+export interface MemoryReport {
+  total_gb: number;
+  swap_total_gb: number;
+  slots_used: number;
+  slots_total: number;
+  memory_type: string;
+  max_configured_mts: number;
+  modules: RamModuleInfo[];
+}
+
+export interface GpuReport {
+  name: string;
+  vendor: string;
+  vram_dedicated_mb: number;
+  vram_shared_mb: number;
+  driver_version: string;
+  driver_date: string;
+  video_processor: string;
+  resolution: string;
+  refresh_hz: number | null;
+}
+
+export interface MonitorInfo {
+  index: number;
+  width: number;
+  height: number;
+  scale_factor: number;
+  refresh_hz: number;
+  is_primary: boolean;
+}
+
+export interface PhysicalDiskReport {
+  model: string;
+  media_type: string;
+  bus_type: string;
+  size_gb: number;
+  firmware: string;
+  health: string;
+  serial: string;
+  temperature_c: number | null;
+  wear_pct: number | null;
+  power_on_hours: number | null;
+}
+
+export interface PartitionReport {
+  mount: string;
+  volume_name: string;
+  file_system: string;
+  total_gb: number;
+  free_gb: number;
+  used_gb: number;
+  removable: boolean;
+}
+
+export interface StorageReport {
+  physical_disks: PhysicalDiskReport[];
+  partitions: PartitionReport[];
+}
+
+export interface NetAdapterReport {
+  name: string;
+  description: string;
+  link_speed: string;
+  mac: string;
+}
+
+export interface JavaRuntimeInfo {
+  path: string;
+  version: string;
+}
+
+export interface NetworkOsReport {
+  hostname: string;
+  os_name: string;
+  os_version: string;
+  kernel_version: string;
+  uptime_secs: number;
+  app_version: string;
+  local_ips: string[];
+  mac_addresses: string[];
+  dns_servers: string[];
+  adapters: NetAdapterReport[];
+  javas: JavaRuntimeInfo[];
+}
+
+export interface SystemHardwareReport {
+  collected_at_epoch: number;
+  cpu: CpuReport;
+  motherboard: MotherboardReport;
+  memory: MemoryReport;
+  gpus: GpuReport[];
+  monitors: MonitorInfo[];
+  storage: StorageReport;
+  network_os: NetworkOsReport;
+}
+
+export interface GpuLiveSensor {
+  name: string;
+  temperature_c: number | null;
+  util_gpu_pct: number | null;
+  util_mem_pct: number | null;
+  vram_used_mb: number | null;
+  vram_total_mb: number | null;
+  clock_core_mhz: number | null;
+  clock_mem_mhz: number | null;
+  fan_pct: number | null;
+  power_watts: number | null;
+}
+
+export interface SystemLiveMetrics {
+  cpu_total_percent: number;
+  cpu_per_core_percent: number[];
+  cpu_freq_mhz: number;
+  ram_used_gb: number;
+  ram_total_gb: number;
+  ram_percent: number;
+  swap_used_gb: number;
+  swap_total_gb: number;
+  uptime_secs: number;
+  gpu_sensors: GpuLiveSensor[];
 }

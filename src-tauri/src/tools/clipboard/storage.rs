@@ -121,6 +121,7 @@ pub fn load_history(app: &AppHandle) -> Vec<Clip> {
     };
     let mut clips: Vec<Clip> = store
         .get(HISTORY_KEY)
+        .and_then(crate::services::crypto::unprotect_json_value)
         .and_then(|v| serde_json::from_value(v).ok())
         .unwrap_or_default();
     // Assainit tout hash invalide éventuellement issu d'un store corrompu/externe.
@@ -135,7 +136,7 @@ pub fn load_history(app: &AppHandle) -> Vec<Clip> {
 }
 
 pub fn save_history(app: &AppHandle, history: &[Clip]) {
-    HISTORY_SAVER.enqueue(app, STORE_FILE, HISTORY_KEY, history.to_vec());
+    HISTORY_SAVER.enqueue_sensitive(app, STORE_FILE, HISTORY_KEY, history.to_vec());
 }
 
 pub fn load_settings(app: &AppHandle) -> ClipboardSettings {

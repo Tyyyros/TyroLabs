@@ -9,7 +9,7 @@
 //! - Extraction atomique en dossier temporaire + assainissement des hashes avant commit.
 
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::{Cursor, Read, Seek, Write};
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -56,8 +56,8 @@ struct BackupManifest {
 }
 
 /// Stream chaque fichier normal (en ignorant les liens symboliques) dans le zip.
-fn add_directory_to_zip(
-    zip: &mut ZipWriter<File>,
+fn add_directory_to_zip<W: Write + Seek>(
+    zip: &mut ZipWriter<W>,
     dir: &Path,
     prefix: &str,
     options: SimpleFileOptions,
@@ -152,8 +152,8 @@ fn is_safe_asset_filename(filename: &str, png_only: bool) -> bool {
     }
 }
 
-fn read_zip_json_limited(
-    archive: &mut ZipArchive<File>,
+fn read_zip_json_limited<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
     name: &str,
 ) -> ToolResult<Option<serde_json::Map<String, serde_json::Value>>> {
     let mut entry = match archive.by_name(name) {
@@ -221,15 +221,26 @@ fn sanitize_store_object(obj: &mut serde_json::Map<String, serde_json::Value>) {
 }
 
 /// Exporte toutes les données de TyroLabs (stores, images, médias de notes)
-/// dans une archive `.zip` à l'emplacement choisi via le dialogue système natif.
+/// dans une archive `.zip` (ou `.tyrobackup` chiffrée AES-256-GCM si un mot de passe
+/// est fourni) à l'emplacement choisi via le dialogue système natif.
 /// Retourne `Ok(None)` si l'utilisateur annule la boîte de dialogue.
 #[tauri::command]
 pub async fn export_backup_zip(
     app: AppHandle,
     window: tauri::WebviewWindow,
+    password: Option<String>,
 ) -> ToolResult<Option<BackupSummary>> {
     if window.label() != "main" {
         return Err(ToolError::InvalidInput("fenêtre non autorisée".into()));
+    }
+
+    let password = password
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if let Some(ref pw) = password {
+        if pw.chars().count() < 6 {
+            return Err(ToolError::InvalidInput("BACKUP_PASSWORD_TOO_SHORT".into()));
+        }
     }
 
     flush_all_stores(&app);
@@ -247,34 +258,36 @@ pub async fn export_backup_zip(
         .unwrap_or_else(|e| e.into_inner())
         .len();
     let app_data = app.path().app_data_dir()?;
+    let encrypted = password.is_some();
     let default_name = format!(
-        "tyrolabs-backup-{}.zip",
-        chrono::Local::now().format("%Y-%m-%d")
+        "tyrolabs-backup-{}.{}",
+        chrono::Local::now().format("%Y-%m-%d"),
+        if encrypted { "tyrobackup" } else { "zip" }
     );
     let app_for_dialog = app.clone();
 
     tauri::async_runtime::spawn_blocking(move || -> ToolResult<Option<BackupSummary>> {
-        let Some(picked) = app_for_dialog
+        let mut dialog = app_for_dialog
             .dialog()
             .file()
-            .set_file_name(&default_name)
-            .add_filter("TyroLabs Backup", &["zip"])
-            .blocking_save_file()
-        else {
+            .set_file_name(&default_name);
+        dialog = if encrypted {
+            dialog.add_filter("TyroLabs Encrypted Backup", &["tyrobackup", "zip"])
+        } else {
+            dialog.add_filter("TyroLabs Backup", &["zip"])
+        };
+        let Some(picked) = dialog.blocking_save_file() else {
             return Ok(None);
         };
         let dest_path = picked
             .into_path()
             .map_err(|e| ToolError::Message(format!("chemin invalide: {e}")))?;
 
-        let out_file = File::create(&dest_path)
-            .map_err(|e| ToolError::Message(format!("création zip: {e}")))?;
-        let mut zip = ZipWriter::new(out_file);
         let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
         let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
 
-        // Fusionne les 3 stores dans `store.json` pour rester rétrocompatible avec
-        // les archives existantes tout en préservant les 3 domaines complets.
+        // Fusionne les 3 stores dans `store.json` (en déchiffrant toute enveloppe DPAPI
+        // afin que la sauvegarde reste portable vers un autre PC).
         let mut merged = serde_json::Map::new();
         for store_file in [STORE_FILE, NOTES_STORE_FILE, APP_SETTINGS_STORE_FILE] {
             let p = app_data.join(store_file);
@@ -282,40 +295,76 @@ pub async fn export_backup_zip(
                 if let Ok(bytes) = std::fs::read(&p) {
                     if let Ok(serde_json::Value::Object(map)) = serde_json::from_slice(&bytes) {
                         for (k, v) in map {
-                            merged.insert(k, v);
+                            let plain = crate::services::crypto::unprotect_json_value(v)
+                                .unwrap_or(serde_json::Value::Null);
+                            merged.insert(k, plain);
                         }
                     }
                 }
             }
         }
         let store_bytes = serde_json::to_vec(&serde_json::Value::Object(merged))?;
-        zip.start_file("store.json", deflated)
-            .map_err(|e| ToolError::Message(format!("zip store.json: {e}")))?;
-        zip.write_all(&store_bytes)?;
 
-        let images_count = add_directory_to_zip(&mut zip, &app_data.join("images"), "images", stored)?;
-        let note_assets_count =
-            add_directory_to_zip(&mut zip, &app_data.join("notes_assets"), "notes_assets", stored)?;
+        let build_zip = |writer: &mut ZipWriter<&mut dyn WriteSeek>| -> ToolResult<BackupSummary> {
+            writer
+                .start_file("store.json", deflated)
+                .map_err(|e| ToolError::Message(format!("zip store.json: {e}")))?;
+            writer.write_all(&store_bytes)?;
 
-        let summary = BackupSummary {
-            clips_count,
-            notes_count,
-            images_count,
-            note_assets_count,
+            let images_count =
+                add_directory_to_zip(writer, &app_data.join("images"), "images", stored)?;
+            let note_assets_count = add_directory_to_zip(
+                writer,
+                &app_data.join("notes_assets"),
+                "notes_assets",
+                stored,
+            )?;
+
+            let summary = BackupSummary {
+                clips_count,
+                notes_count,
+                images_count,
+                note_assets_count,
+            };
+            let manifest = BackupManifest {
+                app: "TyroLabs".into(),
+                version: env!("CARGO_PKG_VERSION").into(),
+                exported_at: chrono::Local::now().to_rfc3339(),
+                summary: summary.clone(),
+            };
+            let manifest_bytes = serde_json::to_vec_pretty(&manifest)?;
+            writer
+                .start_file("manifest.json", deflated)
+                .map_err(|e| ToolError::Message(format!("zip manifest.json: {e}")))?;
+            writer.write_all(&manifest_bytes)?;
+            Ok(summary)
         };
-        let manifest = BackupManifest {
-            app: "TyroLabs".into(),
-            version: env!("CARGO_PKG_VERSION").into(),
-            exported_at: chrono::Local::now().to_rfc3339(),
-            summary: summary.clone(),
-        };
-        let manifest_bytes = serde_json::to_vec_pretty(&manifest)?;
-        zip.start_file("manifest.json", deflated)
-            .map_err(|e| ToolError::Message(format!("zip manifest.json: {e}")))?;
-        zip.write_all(&manifest_bytes)?;
 
-        zip.finish()
-            .map_err(|e| ToolError::Message(format!("zip finish: {e}")))?;
+        let summary = if let Some(ref pw) = password {
+            let mut cursor = Cursor::new(Vec::<u8>::new());
+            let summary = {
+                let dyn_writer: &mut dyn WriteSeek = &mut cursor;
+                let mut zip = ZipWriter::new(dyn_writer);
+                let s = build_zip(&mut zip)?;
+                zip.finish()
+                    .map_err(|e| ToolError::Message(format!("zip finish: {e}")))?;
+                s
+            };
+            let encrypted_bytes =
+                crate::services::crypto::encrypt_backup_bytes(cursor.get_ref(), pw)?;
+            std::fs::write(&dest_path, &encrypted_bytes)
+                .map_err(|e| ToolError::Message(format!("écriture sauvegarde chiffrée: {e}")))?;
+            summary
+        } else {
+            let mut out_file = File::create(&dest_path)
+                .map_err(|e| ToolError::Message(format!("création zip: {e}")))?;
+            let dyn_writer: &mut dyn WriteSeek = &mut out_file;
+            let mut zip = ZipWriter::new(dyn_writer);
+            let s = build_zip(&mut zip)?;
+            zip.finish()
+                .map_err(|e| ToolError::Message(format!("zip finish: {e}")))?;
+            s
+        };
 
         Ok(Some(summary))
     })
@@ -323,17 +372,28 @@ pub async fn export_backup_zip(
     .map_err(|e| ToolError::Message(format!("export join: {e}")))?
 }
 
-/// Restaure une archive `.zip` sélectionnée via le dialogue système natif,
-/// avec validation stricte anti-Zip Bomb et permutation atomique.
-/// Retourne `Ok(None)` si l'utilisateur annule.
+trait WriteSeek: Write + Seek {}
+impl<T: Write + Seek> WriteSeek for T {}
+
+trait ReadSeek: Read + Seek {}
+impl<T: Read + Seek> ReadSeek for T {}
+
+/// Restaure une archive `.zip` ou `.tyrobackup` sélectionnée via le dialogue système
+/// natif, avec déchiffrement AES-256-GCM si nécessaire, validation stricte
+/// anti-Zip Bomb et permutation atomique. Retourne `Ok(None)` si l'utilisateur annule.
 #[tauri::command]
 pub async fn import_backup_zip(
     app: AppHandle,
     window: tauri::WebviewWindow,
+    password: Option<String>,
 ) -> ToolResult<Option<BackupSummary>> {
     if window.label() != "main" {
         return Err(ToolError::InvalidInput("fenêtre non autorisée".into()));
     }
+
+    let password = password
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
 
     flush_all_stores(&app);
     let app_data = app.path().app_data_dir()?;
@@ -344,7 +404,7 @@ pub async fn import_backup_zip(
             let Some(picked) = app_for_dialog
                 .dialog()
                 .file()
-                .add_filter("TyroLabs Backup", &["zip"])
+                .add_filter("TyroLabs Backup", &["zip", "tyrobackup"])
                 .blocking_pick_file()
             else {
                 return Ok(None);
@@ -353,10 +413,38 @@ pub async fn import_backup_zip(
                 .into_path()
                 .map_err(|e| ToolError::Message(format!("chemin invalide: {e}")))?;
 
-            let file = File::open(&src_path)
-                .map_err(|e| ToolError::Message(format!("ouverture zip: {e}")))?;
-            let mut archive = ZipArchive::new(file)
-                .map_err(|e| ToolError::Message(format!("archive zip invalide: {e}")))?;
+            let mut header = [0u8; 8];
+            {
+                let mut f = File::open(&src_path)
+                    .map_err(|e| ToolError::Message(format!("ouverture sauvegarde: {e}")))?;
+                let _ = f.read(&mut header);
+            }
+
+            let mut zip_bytes_opt: Option<Vec<u8>> = None;
+            if &header == crate::services::crypto::BACKUP_ENC_MAGIC {
+                let Some(ref pw) = password else {
+                    return Err(ToolError::InvalidInput("BACKUP_PASSWORD_REQUIRED".into()));
+                };
+                let raw = std::fs::read(&src_path)
+                    .map_err(|e| ToolError::Message(format!("lecture sauvegarde chiffrée: {e}")))?;
+                let decrypted = crate::services::crypto::decrypt_backup_bytes(&raw, pw)?;
+                zip_bytes_opt = Some(decrypted);
+            }
+
+            let mut file_holder;
+            let mut cursor_holder;
+            let mut archive: ZipArchive<&mut dyn ReadSeek> = if let Some(bytes) = zip_bytes_opt {
+                cursor_holder = Cursor::new(bytes);
+                let r: &mut dyn ReadSeek = &mut cursor_holder;
+                ZipArchive::new(r)
+                    .map_err(|e| ToolError::Message(format!("archive zip invalide: {e}")))?
+            } else {
+                file_holder = File::open(&src_path)
+                    .map_err(|e| ToolError::Message(format!("ouverture zip: {e}")))?;
+                let r: &mut dyn ReadSeek = &mut file_holder;
+                ZipArchive::new(r)
+                    .map_err(|e| ToolError::Message(format!("archive zip invalide: {e}")))?
+            };
 
             if archive.len() > MAX_ZIP_ENTRIES {
                 return Err(ToolError::InvalidInput(

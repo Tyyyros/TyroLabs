@@ -7,7 +7,7 @@
 use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 use tauri_plugin_store::StoreExt;
 
 use crate::error::{ToolError, ToolResult};
@@ -93,6 +93,18 @@ pub struct AppSettings {
     /// Modificateur de teinte de peau sélectionné ("" ou U+1F3FB..U+1F3FF).
     #[serde(default)]
     pub emoji_skin_tone: String,
+    /// Onglets/modules facultatifs masqués de la barre latérale.
+    #[serde(default)]
+    pub disabled_tabs: Vec<String>,
+    /// Mode confidentialité (floute texte, liens et images façon wallet crypto).
+    #[serde(default)]
+    pub privacy_blur: bool,
+    /// Révèle temporairement un élément au survol lorsque le mode confidentialité est actif.
+    #[serde(default = "default_true")]
+    pub privacy_peek_on_hover: bool,
+    /// Chiffrement transparent au repos via Windows DPAPI des stores sensibles.
+    #[serde(default)]
+    pub encrypt_at_rest: bool,
 }
 
 impl Default for AppSettings {
@@ -113,6 +125,10 @@ impl Default for AppSettings {
             emoji_favorites: Vec::new(),
             emoji_recents: Vec::new(),
             emoji_skin_tone: String::new(),
+            disabled_tabs: Vec::new(),
+            privacy_blur: false,
+            privacy_peek_on_hover: true,
+            encrypt_at_rest: false,
         }
     }
 }
@@ -147,6 +163,14 @@ pub struct AppSettingsPatch {
     pub emoji_recents: Option<Vec<String>>,
     #[serde(default)]
     pub emoji_skin_tone: Option<String>,
+    #[serde(default)]
+    pub disabled_tabs: Option<Vec<String>>,
+    #[serde(default)]
+    pub privacy_blur: Option<bool>,
+    #[serde(default)]
+    pub privacy_peek_on_hover: Option<bool>,
+    #[serde(default)]
+    pub encrypt_at_rest: Option<bool>,
 }
 
 pub fn load_app_settings(app: &AppHandle) -> AppSettings {
@@ -161,6 +185,7 @@ pub fn load_app_settings(app: &AppHandle) -> AppSettings {
 
     let mut cache = bounds_cache().lock().unwrap_or_else(|e| e.into_inner());
     *cache = settings.window_bounds.clone();
+    crate::services::crypto::set_encrypt_at_rest_flag(settings.encrypt_at_rest);
     settings
 }
 
@@ -227,6 +252,7 @@ pub fn set_app_settings(
 
     let mut current = load(&app)?;
     let mut lang_changed = false;
+    let mut encrypt_changed = false;
     if let Some(language) = settings.language {
         if language != "fr" && language != "en" {
             return Err(ToolError::InvalidInput("langue non supportée".into()));
@@ -314,6 +340,36 @@ pub fn set_app_settings(
         }
         current.emoji_skin_tone = skin;
     }
+    if let Some(disabled_tabs) = settings.disabled_tabs {
+        const OPTIONAL_TABS: &[&str] = &[
+            "notes",
+            "password",
+            "translation",
+            "emoji",
+            "system",
+            "capture",
+            "ocr",
+        ];
+        let mut cleaned: Vec<String> = disabled_tabs
+            .into_iter()
+            .filter(|id| OPTIONAL_TABS.contains(&id.as_str()))
+            .collect();
+        cleaned.sort();
+        cleaned.dedup();
+        current.disabled_tabs = cleaned;
+    }
+    if let Some(privacy_blur) = settings.privacy_blur {
+        current.privacy_blur = privacy_blur;
+    }
+    if let Some(peek) = settings.privacy_peek_on_hover {
+        current.privacy_peek_on_hover = peek;
+    }
+    if let Some(encrypt) = settings.encrypt_at_rest {
+        if current.encrypt_at_rest != encrypt {
+            encrypt_changed = true;
+        }
+        current.encrypt_at_rest = encrypt;
+    }
 
     let store = app
         .store(APP_SETTINGS_STORE_FILE)
@@ -325,6 +381,27 @@ pub fn set_app_settings(
 
     if lang_changed {
         tray::rebuild_tray_menu(&app, &current.language);
+    }
+
+    if encrypt_changed {
+        crate::services::crypto::set_encrypt_at_rest_flag(current.encrypt_at_rest);
+        // Ré-écrit immédiatement les stores sensibles sur disque dans le nouveau mode.
+        if let Some(clip_state) = app.try_state::<crate::tools::clipboard::ClipboardState>() {
+            let clips = clip_state
+                .clips
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            crate::tools::clipboard::storage::save_history(&app, &clips);
+        }
+        if let Some(notes_state) = app.try_state::<crate::tools::notes::NotesState>() {
+            let notes = notes_state
+                .notes
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            crate::tools::notes::storage::save_notes(&app, &notes);
+        }
     }
 
     Ok(())

@@ -33,7 +33,7 @@ impl Default for LastExternalWindow {
 
 /// Résout un binaire système Windows via `%SystemRoot%` pour empêcher tout
 /// détournement par le `PATH` ou le répertoire courant.
-fn windows_system_binary(relative: &str) -> PathBuf {
+pub(crate) fn windows_system_binary(relative: &str) -> PathBuf {
     let root = std::env::var_os("SystemRoot")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
@@ -221,7 +221,7 @@ const MAX_NETWORK_ITEMS: usize = 2;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Construit une `Command` sans fenêtre console sur Windows (`CREATE_NO_WINDOW`).
-fn hidden_command<S: AsRef<std::ffi::OsStr>>(program: S) -> Command {
+pub(crate) fn hidden_command<S: AsRef<std::ffi::OsStr>>(program: S) -> Command {
     let mut cmd = Command::new(program);
     #[cfg(windows)]
     {
@@ -340,7 +340,7 @@ pub struct GpuInfo {
     pub driver: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone, Debug)]
 pub struct JavaInfo {
     pub path: String,
     pub version: String,
@@ -443,7 +443,7 @@ fn collect_system_info() -> SysInfoResult {
     }
 }
 
-fn collect_local_ips() -> Vec<String> {
+pub(crate) fn collect_local_ips() -> Vec<String> {
     let mut ips: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
 
@@ -472,7 +472,7 @@ fn collect_local_ips() -> Vec<String> {
     ips
 }
 
-fn run_ipconfig() -> String {
+pub(crate) fn run_ipconfig() -> String {
     let output = hidden_command(windows_system_binary(r"System32\ipconfig.exe"))
         .arg("/all")
         .output()
@@ -483,7 +483,7 @@ fn run_ipconfig() -> String {
     }
 }
 
-fn parse_macs(ipconfig: &str) -> Vec<String> {
+pub(crate) fn parse_macs(ipconfig: &str) -> Vec<String> {
     let mut macs: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     for raw in ipconfig.lines() {
@@ -506,7 +506,7 @@ fn parse_macs(ipconfig: &str) -> Vec<String> {
     macs
 }
 
-fn parse_dns(ipconfig: &str) -> Vec<String> {
+pub(crate) fn parse_dns(ipconfig: &str) -> Vec<String> {
     let mut dns: Vec<String> = Vec::new();
     let mut in_dns = false;
     for raw in ipconfig.lines() {
@@ -648,7 +648,7 @@ fn read_java_release_version(jdk_root: &Path) -> Option<String> {
     None
 }
 
-fn collect_javas() -> Vec<JavaInfo> {
+pub(crate) fn collect_javas() -> Vec<JavaInfo> {
     let mut found: Vec<JavaInfo> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
 

@@ -68,58 +68,48 @@ TyroLabs évolue vers une **boîte à outils power-user modulaire** centrée sur
 
 ---
 
-## Phase 3 — `v0.8.0` · Revamp Informations Système façon OCCT
+## Phase 3 — `v0.8.0` · Revamp Informations Système façon OCCT *(livrée dans v1.0.0)*
 
 **Objectif** : Transformer l'actuel tiroir `SysDrawer` en un **vrai onglet pleine page** inspiré d'OCCT, offrant un inventaire matériel complet et un monitoring temps réel léger **100 % sans UAC ni pilote noyau** (aucun conflit Windows Defender / anti-cheat).
 
-### Navigation & sections (façon OCCT)
+### Périmètre livré (`src-tauri/src/services/hardware.rs` + `src/components/tabs/SystemTab.tsx`)
 
-Onglet dédié `system` dans la sidebar avec sous-navigation latérale ou onglets internes :
-
-1. **Vue d'ensemble (Summary)** : carte synthétique OS / CPU / Carte mère / RAM totale & config (ex. `32 Go DDR5 @ 6000 MT/s — 2/4 slots`) / GPU principal + VRAM / Stockage total / Réseau + bouton **Exporter le rapport** (Copier Texte, Copier Markdown, Enregistrer `.json` via dialogue Rust).
-2. **Processeur (CPU)** : nom exact, socket/architecture, cœurs physiques / threads logiques, fréquences base & actuelle, tailles de **caches L1 / L2 / L3** (`GetLogicalProcessorInformationEx`), jeux d'instructions (`AVX2`, `AVX-512`, `AES-NI`, `SSE4.2`, etc.), + **charge globale & par cœur en temps réel** (barres / mini-sparkline).
-3. **Carte mère & BIOS** : fabricant, modèle exact, révision, chipset, version & date BIOS/UEFI, mode UEFI / Secure Boot (`Win32_BaseBoard`, `Win32_BIOS`, `Win32_ComputerSystem`), numéros de série masqués par défaut avec bouton révéler (confidentialité captures d'écran).
-4. **Mémoire (RAM)** : capacité totale, canaux/slots occupés (`N / M`), **tableau détaillé par barrette DIMM** (`Win32_PhysicalMemory` : slot `DIMM_A2`, fabricant, référence part number, capacité, génération DDR4/DDR5, vitesse configurée MT/s / profil XMP-EXPO, tension mV) + jauge RAM / Swap en direct.
-5. **Carte(s) graphique(s) (GPU)** : nom exact, vendeur, **vraie VRAM dédiée via Win32 DXGI** (corrige la limite 4 Go de WMI), version & date driver, écrans connectés (résolution + Hz), + **sondes live sans admin via NVML (`nvml.dll` sur NVIDIA)** : température °C, charge GPU %, VRAM utilisée, horloges core/mémoire, vitesse ventilateur %, consommation Watts.
-6. **Stockage (SSD / NVMe / HDD)** : liste des disques physiques (`MSFT_PhysicalDisk` / `Win32_DiskDrive` : modèle, bus NVMe/SATA/USB, capacité, firmware, santé, température & usure SSD via `MSFT_StorageReliabilityCounter` si exposé par le contrôleur) + partitions logiques avec barres d'occupation.
-7. **Réseau, OS & Runtimes** : IP locales/publique, MAC, DNS, adaptateurs actifs & vitesse de lien (Gbps), version/build Windows, uptime, et runtimes détectés (Java via `<JDK>/release`, etc.).
-
-### Architecture & performances
-- **Split statique vs live** :
-  - `get_system_hardware_report()` (appelé 1 fois à l'ouverture de l'onglet + sur clic Refresh, mis en cache en mémoire) : collecte CPU/caches/CM/BIOS/DIMMs/DXGI/disques/réseau en parallèle sans bloquer le runtime async.
-  - `get_system_live_metrics()` (poll léger 1–2 s **strictement quand l'onglet Système est visible et la fenêtre focalisée**, 0 % CPU dès qu'on quitte l'onglet) : charge CPU globale + par cœur, RAM utilisée, sondes GPU NVML si disponibles.
-- Suppression de l'ancien overlay `SysDrawer.tsx` une fois l'onglet migré.
+1. **Vue d'ensemble (Summary)** — **[Fait]** : grille bento interactive (CPU + sparkline, RAM + DIMM + jauge, GPU + VRAM 64 bits + sonde NVML, Carte mère/BIOS + Secure Boot, Stockage, OS/Réseau + Uptime) + bouton **Exporter** (*Texte*, *Markdown*, *Enregistrer `.json`* via dialogue natif Rust) et masquage des numéros de série par défaut.
+2. **Processeur (CPU)** — **[Fait]** : modèle, socket, cœurs/threads, fréquences base/max/live, **caches L1 Data / L1 Inst / L2 / L3** (`GetLogicalProcessorInformationEx`), jeux d'instructions (`SSE4.2`, `AVX`, `AVX2`, `AVX-512`, `FMA`, `AES-NI`, `SHA`, `BMI2`, `F16C`, `POPCNT`, `RDRAND`), sparkline 30 points et barres de charge **par cœur en temps réel**.
+3. **Carte mère & BIOS** — **[Fait]** : fabricant, modèle, révision, constructeur système, BIOS/UEFI, mode d'amorçage (`UEFI`/`Legacy`), statut `Secure Boot`, numéros de série masqués par défaut avec bouton révéler.
+4. **Mémoire (RAM)** — **[Fait]** : jauges RAM & Swap en direct, synthèse (`DDR4/DDR5 @ MT/s — N/M slots`), fiches détaillées par barrette **DIMM** (`Win32_PhysicalMemory` : slot, capacité, génération SMBIOS, vitesse MT/s, tension mV, fabricant, référence).
+5. **Carte(s) graphique(s) (GPU) & Écrans** — **[Fait]** : **vraie VRAM dédiée/partagée 64 bits via Win32 DXGI** (fusionnée avec les métadonnées pilote CIM), écrans connectés (résolution, Hz, DPI, principal), + **sondes live NVIDIA sans UAC via `nvml.dll` dynamique** (température °C, charge GPU %, VRAM utilisée/totale, horloges GPU/VRAM, ventilateur %, puissance W).
+6. **Stockage (SSD / NVMe / HDD)** — **[Fait]** : disques physiques (`Get-PhysicalDisk` + `Get-StorageReliabilityCounter` best-effort : bus, média, capacité, santé, firmware, température, usure SSD, heures de marche) + partitions logiques avec barres d'occupation colorées.
+7. **Réseau, OS & Runtimes** — **[Fait]** : hostname, édition Windows, noyau, uptime live, IPs locales & publique, DNS, adaptateurs actifs (`LinkSpeed`, MAC) et runtimes Java détectés.
+8. **Performances & nettoyage** — **[Fait]** : inventaire statique parallélisé et mis en cache (`get_system_hardware_report`), polling live 1,5 s (`get_system_live_metrics`) actif **uniquement** quand l'onglet Système est affiché et la fenêtre focalisée (0 % CPU sinon), et suppression de l'ancien `SysDrawer.tsx`.
 
 ---
 
-## Phase 4 — `v0.9.0` → `v1.0.0` · Modularité, Confidentialité, Chiffrement & Auto-Updater
+## Phase 4 — `v0.9.0` → `v1.0.0` · Modularité, Confidentialité, Chiffrement, MAJ & Polish 3D *(livrée dans v1.0.0)*
 
-**Objectif** : Consolider TyroLabs en produit durable, maîtrisé en espace disque, discret en partage d'écran, chiffré au repos et capable de se mettre à jour proprement.
+**Objectif** : Consolider TyroLabs en produit durable, maîtrisé en espace disque, discret en partage d'écran, chiffré au repos et capable de notifier les nouvelles versions.
 
-### 4.1 Modularité de la barre latérale
-- Nouvelle section **Modules** dans `Settings.tsx` permettant d'activer/masquer chaque onglet facultatif (Notes, Mots de passe, Traduction, Emoji/Unicode, Infos Système, Capture/OCR).
-- Persisté via `app_settings.disabled_tabs: Vec<String>` ; les onglets désactivés sont retirés de la sidebar et ne sont jamais montés en mémoire.
+### 4.1 Modularité de la barre latérale — **[Fait]**
+- Section **Modules de la barre latérale** dans `Settings.tsx` permettant d'activer/masquer chaque onglet facultatif (`notes`, `password`, `translation`, `emoji`, `system`, `capture`, `ocr`).
+- Persisté via `app_settings.disabled_tabs: Vec<String>` ; les onglets désactivés sont retirés de la sidebar (bascule auto sur `text` si actif) et jamais montés en mémoire.
 
-### 4.2 Mode Confidentialité (Hide / Blur) façon wallet crypto
-- **Bouton dédié (`Ic.Eye` / `Ic.EyeOff`)** placé directement dans la `TitleBar` **à côté du bouton Pause** (idéal pour les partages d'écran, streams ou travail en open space).
-- **Masquage / floutage instantané** :
-  - **Texte & Liens** : lignes floutées (`filter: blur(6px)`) ou remplacées par des pastilles masquées (`••••••••`), tout en gardant les métadonnées discrètes (date/heure, badge type) et la copie/double-clic fonctionnels.
-  - **Images** : miniatures et aperçus drag-and-drop floutés (`filter: blur(14px)` + léger voile sombre) et légendes masquées.
-  - **Option « Aperçu au survol »** (peek on hover, désactivable) pour jeter un œil rapide sur un seul élément sans désactiver le mode complet.
-  - **Optionnel** : raccourci clavier rapide et persistance de l'état `privacy_blur` dans `app_settings.json`.
+### 4.2 Mode Confidentialité (Hide / Blur) façon wallet crypto — **[Fait]**
+- **Bouton dédié (`Ic.Eye` / `Ic.EyeOff`)** placé dans la `TitleBar` **juste à gauche du bouton Pause** (état `privacy_blur` persisté dans `app_settings.json`).
+- **Masquage / floutage instantané** : lignes Texte & Liens floutées (`blur(6px)`), miniatures Images floutées (`blur(16px)` + voile sombre) et légendes + aperçus drag-and-drop masqués sans fuite de tooltip.
+- **Option « Aperçu au survol »** (`privacy_peek_on_hover`, activée par défaut, désactivable dans Réglages) pour révéler temporairement un seul élément au survol.
 
-### 4.3 Stockage disque & Purge médias
-- Commande Rust `get_storage_stats()` calculant la taille exacte sur disque de `clipboard_history.json`, `notes_store.json`, `images/`, `images/thumbs/`, `notes_assets/`.
-- Indicateur visuel dans Réglages + actions de maintenance sécurisées : *Purger les images non épinglées / hors collections de plus de 30 / 90 jours*, *Nettoyer les fichiers orphelins*.
+### 4.3 Stockage disque & Purge médias — **[Fait]**
+- Commandes Rust `get_storage_stats()`, `purge_old_images(older_than_days)` (préserve les favoris & collections) et `cleanup_orphan_media()` (`images/`, `images/thumbs/`, `notes_assets/`).
+- Tableau de bord disque et boutons de maintenance en 1 clic dans `Settings.tsx` (*Purger > 30 j*, *Purger > 90 j*, *Nettoyer fichiers orphelins*).
 
-### 4.4 Chiffrement au repos (Windows DPAPI) & Backups `.zip` chiffrés
-- **Stockage local** : option activable dans Réglages protégeant les stores JSON sensibles (`clipboard_history.json`, `notes_store.json`) via Windows DPAPI (`CryptProtectData` / `CryptUnprotectData` avec `CRYPTPROTECT_UI_FORBIDDEN`) — **zéro mot de passe à taper**, déchiffrement transparent lié à la session Windows de l'utilisateur.
-- **Backups `.zip` chiffrés** : option lors de l'export permettant de protéger l'archive par un mot de passe (AES-256-GCM + Argon2id/PBKDF2), demandé à l'import si l'archive est chiffrée (rétrocompatible avec les `.zip` non chiffrés existants).
+### 4.4 Chiffrement au repos (Windows DPAPI) & Backups `.zip` chiffrés — **[Fait]**
+- **Stockage local DPAPI** (`services/crypto.rs`) : option activable dans Réglages chiffrant de manière transparente `clipboard.history` et `notes.entries` via `CryptProtectData` / `CryptUnprotectData` (`CRYPTPROTECT_UI_FORBIDDEN`) — zéro mot de passe, lié à la session Windows.
+- **Backups chiffrés AES-256-GCM** : mot de passe optionnel (min. 6 car.) dans Réglages chiffrant l'archive complète via Windows CNG (`BCryptDeriveKeyPBKDF2` SHA-256 200 000 itérations + `AES-256-GCM`, entête `TYROENC1`, `.tyrobackup`), rétrocompatible avec les `.zip` non chiffrés existants (déchiffrement DPAPI automatique à l'export pour rester portable sur un autre PC).
 
-### 4.5 Auto-Updater GitHub Releases (`tauri-plugin-updater`)
-- Génération d'une paire de clés de signature Minisign pour les manifestes `latest.json` publiés sur GitHub Releases.
-- Vérification silencieuse au démarrage (et manuelle dans Réglages → À propos) avec bannière discrète + bouton **« Mettre à jour »** (téléchargement vérifié par signature cryptographique + installation en 1 clic).
+### 4.5 Vérificateur de mises à jour GitHub Releases — **[Fait]**
+- Commande Rust `check_for_updates()` interrogeant `api.github.com/repos/Tyyyros/TyroLabs/releases/latest` (comparaison SemVer stricte, URL validée sur `github.com/Tyyyros/tyrolabs/releases/`).
+- Vérification silencieuse au démarrage (pilule discrète `vX.Y.Z ↗` dans la `TitleBar` si une version plus récente existe) + bouton manuel dans *Réglages → À propos*. *(Option future : signature Minisign `tauri-plugin-updater` pour téléchargement/installation in-app).*
 
-### 4.6 Polish visuel — Étoile 3D TyroLabs (`AnimatedLogo`)
-- **Rendu mat sans reflets** : adoucir l'éclairage du modèle 3D de l'étoile (suppression des reflets spéculaires / brillants pour un aspect mat uniforme et soigné).
-- **Boost de rotation à l'impact** : lorsque la particule d'animation de copie atteint l'étoile dans la `TitleBar`, accélérer temporairement la vitesse de spin 3D pendant quelques secondes puis décélérer progressivement vers la rotation lente normale.
+### 4.6 Polish visuel — Étoile 3D TyroLabs (`AnimatedLogo`) — **[Fait]**
+- **Rendu mat sans reflets** : éclairage Lambert diffus pur sans reflets spéculaires ni point brillant interne pour une finition mate uniforme.
+- **Boost de rotation à l'impact** : impulsion angulaire fluide à 60 FPS quand la particule de copie atteint l'étoile, puis décélération exponentielle douce sur ~3,5 s vers la rotation lente normale.

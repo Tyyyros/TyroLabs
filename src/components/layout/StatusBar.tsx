@@ -21,6 +21,7 @@ const LABEL_KEYS: Record<TabId, StringKey> = {
   password: "status.label.fallback",
   translation: "status.label.fallback",
   emoji: "status.label.fallback",
+  system: "status.label.fallback",
 };
 
 export function StatusBar({ tab, visibleCount, selectedCount, collectionName }: Props) {
@@ -48,6 +49,7 @@ export function StatusBar({ tab, visibleCount, selectedCount, collectionName }: 
     if (tab === "password") return t("status.password");
     if (tab === "translation") return t("status.translation");
     if (tab === "emoji") return t("status.emoji");
+    if (tab === "system") return t("status.system");
     const labelKey = LABEL_KEYS[tab] ?? ("status.label.fallback" as StringKey);
     const label = t(labelKey);
     const suffix = visibleCount > 1 ? "s" : "";

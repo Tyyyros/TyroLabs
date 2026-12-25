@@ -9,6 +9,8 @@ use tauri_plugin_autostart::ManagerExt;
 
 use crate::services::app_settings;
 use crate::services::backup;
+use crate::services::hardware::{self, SystemLiveState};
+use crate::services::maintenance;
 use crate::services::system::{self, LastExternalWindow};
 use crate::services::tray;
 use crate::tools::capture::{self, CaptureState};
@@ -45,6 +47,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(SuppressState(Arc::clone(&suppress)))
         .manage(LastExternalWindow::default())
+        .manage(SystemLiveState::default())
         .manage(clipboard::EditorClipState::default())
         .invoke_handler(tauri::generate_handler![
             // services/system : primitives OS partagées
@@ -56,6 +59,15 @@ pub fn run() {
             system::get_public_ip,
             system::toggle_main_window,
             system::paste_to_previous_window,
+            // services/hardware : inventaire OCCT & télémétrie live sans UAC
+            hardware::get_system_hardware_report,
+            hardware::get_system_live_metrics,
+            hardware::export_system_report_json,
+            // services/maintenance : stats disque, purge, orphelins & vérificateur MAJ
+            maintenance::get_storage_stats,
+            maintenance::purge_old_images,
+            maintenance::cleanup_orphan_media,
+            maintenance::check_for_updates,
             // services/backup : export/import complet .zip (dialogues pilotés côté Rust)
             backup::export_backup_zip,
             backup::import_backup_zip,
@@ -121,6 +133,9 @@ pub fn run() {
             translator::translate_text,
         ])
         .setup(move |app| {
+            // Charge les préférences en premier (initialise le flag DPAPI encrypt_at_rest).
+            let app_cfg = app_settings::load_app_settings(app.handle());
+
             // Nettoyage d'un éventuel screenshot temporaire laissé par un crash précédent.
             capture::commands::cleanup_stale_staging(app.handle());
 
@@ -156,8 +171,6 @@ pub fn run() {
             clipboard::start_clipboard_watcher(app_handle, last, sup);
             spawn_thumbnail_backfill(app.handle().clone(), initial_image_hashes);
             tray::setup_tray(app)?;
-
-            let app_cfg = app_settings::load_app_settings(app.handle());
 
             if !cfg!(debug_assertions) {
                 let autolaunch = app.autolaunch();

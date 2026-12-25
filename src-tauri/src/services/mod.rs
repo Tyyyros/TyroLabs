@@ -4,6 +4,9 @@
 
 pub mod app_settings;
 pub mod backup;
+pub mod crypto;
+pub mod hardware;
+pub mod maintenance;
 pub mod store;
 pub mod system;
 pub mod tray;

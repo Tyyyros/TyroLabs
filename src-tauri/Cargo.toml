@@ -1,6 +1,6 @@
 [package]
 name = "tyrolabs-toolbox"
-version = "0.7.0"
+version = "1.0.0"
 description = "TyroLabs — clipboard manager & toolbox"
 authors = ["Tyyyros"]
 edition = "2021"
@@ -23,7 +23,7 @@ serde_json = "1"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }
 url = "2"
 chrono = "0.4.44"
-windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_Input_KeyboardAndMouse", "Win32_Graphics_Dwm", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Threading", "Graphics_Imaging", "Media_Ocr", "Security_Cryptography", "Storage_Streams", "Foundation", "Foundation_Collections"] }
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_Input_KeyboardAndMouse", "Win32_Graphics_Dwm", "Win32_Graphics_Dxgi", "Win32_Security_Cryptography", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_SystemInformation", "Win32_System_Threading", "Graphics_Imaging", "Media_Ocr", "Security_Cryptography", "Storage_Streams", "Foundation", "Foundation_Collections"] }
 windows-future = "0.3"
 screenshots = "0.8.10"
 sysinfo = "0.38.4"

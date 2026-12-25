@@ -19,9 +19,19 @@ interface Props {
   onDoubleClick: (id: number, type: ItemType, origin?: { x: number; y: number }) => void;
   selection: Set<number>;
   onSelect: (id: number, e: React.MouseEvent, list: TextClip[]) => void;
+  privacyBlur?: boolean;
+  privacyPeek?: boolean;
 }
 
-export function LinksTab({ links, onCtx, onDoubleClick, selection, onSelect }: Props) {
+export function LinksTab({
+  links,
+  onCtx,
+  onDoubleClick,
+  selection,
+  onSelect,
+  privacyBlur = false,
+  privacyPeek = true,
+}: Props) {
   const theme = useTheme();
   const { t } = useI18n();
   const linksRef = useRef(links);
@@ -66,6 +76,8 @@ export function LinksTab({ links, onCtx, onDoubleClick, selection, onSelect }: P
           onSelect={handleRowSelect}
           theme={theme}
           index={i}
+          privacyBlur={privacyBlur}
+          privacyPeek={privacyPeek}
         />
       ))}
     </div>
@@ -80,6 +92,8 @@ const LinkRow = memo(function LinkRow({
   onSelect,
   theme,
   index,
+  privacyBlur,
+  privacyPeek,
 }: {
   clip: TextClip;
   onCtx: (a: CtxArgs) => void;
@@ -88,8 +102,11 @@ const LinkRow = memo(function LinkRow({
   onSelect: (id: number, e: React.MouseEvent) => void;
   theme: Theme;
   index: number;
+  privacyBlur: boolean;
+  privacyPeek: boolean;
 }) {
   const [hov, setHov] = useState(false);
+  const isBlurred = privacyBlur && !(privacyPeek && hov);
   const info = useMemo(() => getLinkInfo(clip.text), [clip.text]);
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
     id: clip.id.toString(),
@@ -136,7 +153,7 @@ const LinkRow = memo(function LinkRow({
       }}
       onClick={(e) => onSelect(clip.id, e)}
       onDoubleClick={(e) => onDoubleClick(clip.id, "link", { x: e.clientX, y: e.clientY })}
-      title={clip.text}
+      title={isBlurred ? undefined : clip.text}
       style={style}
       {...attributes}
       {...listeners}
@@ -145,7 +162,17 @@ const LinkRow = memo(function LinkRow({
         <KindBadge info={info} accent={theme.accent} />
       </div>
 
-      <div style={{ minWidth: 0, display: "flex", flexDirection: "column", justifyContent: "center" }}>
+      <div
+        style={{
+          minWidth: 0,
+          display: "flex",
+          flexDirection: "column",
+          justifyContent: "center",
+          filter: isBlurred ? "blur(6px)" : "none",
+          opacity: isBlurred ? 0.68 : 1,
+          transition: "filter 0.14s ease, opacity 0.14s ease",
+        }}
+      >
         <div
           style={{
             fontSize: 12.5,

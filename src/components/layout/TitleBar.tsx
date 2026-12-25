@@ -10,6 +10,8 @@ import { AnimatedLogo } from "./AnimatedLogo";
 const win = getCurrentWindow();
 
 interface Props {
+  privacyBlur: boolean;
+  onTogglePrivacyBlur: () => void;
   paused: boolean;
   onTogglePause: () => void;
   pinned: boolean;
@@ -17,10 +19,14 @@ interface Props {
   search: string;
   onSearch: (v: string) => void;
   onSettings: () => void;
+  updateAvailable?: { version: string; url: string } | null;
+  onOpenUpdate?: () => void;
   searchInputRef?: RefObject<HTMLInputElement | null>;
 }
 
 export function TitleBar({
+  privacyBlur,
+  onTogglePrivacyBlur,
   paused,
   onTogglePause,
   pinned,
@@ -28,6 +34,8 @@ export function TitleBar({
   search,
   onSearch,
   onSettings,
+  updateAvailable,
+  onOpenUpdate,
   searchInputRef,
 }: Props) {
   const theme = useTheme();
@@ -192,6 +200,71 @@ export function TitleBar({
         }}
       >
         <div style={{ display: "flex", alignItems: "center", padding: "0 4px", gap: 2 }}>
+          {updateAvailable && onOpenUpdate && (
+            <button
+              type="button"
+              onClick={onOpenUpdate}
+              title={t("update.banner.tip", { version: updateAvailable.version })}
+              style={{
+                height: 24,
+                padding: "0 7px",
+                borderRadius: 99,
+                border: `1px solid ${hexToRgba(theme.accent, 0.5)}`,
+                background: hexToRgba(theme.accent, 0.14),
+                color: theme.accent,
+                fontSize: 10,
+                fontFamily: theme.fontMono,
+                fontWeight: 700,
+                cursor: "pointer",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 4,
+                marginRight: 2,
+                WebkitAppRegion: "no-drag",
+              } as React.CSSProperties}
+            >
+              <span>v{updateAvailable.version}</span>
+              <span>↗</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onTogglePrivacyBlur}
+            title={privacyBlur ? t("titlebar.privacy.show") : t("titlebar.privacy.hide")}
+            style={{
+              height: 30,
+              minWidth: 30,
+              padding: "0 6px",
+              background: privacyBlur ? hexToRgba(theme.accent, 0.16) : "transparent",
+              border: privacyBlur ? `1px solid ${hexToRgba(theme.accent, 0.55)}` : "1px solid transparent",
+              borderRadius: 7,
+              color: privacyBlur ? theme.accent : C.t2,
+              cursor: "pointer",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              transition: "all 0.14s ease",
+              WebkitAppRegion: "no-drag",
+            } as React.CSSProperties}
+            onMouseEnter={(e) => {
+              if (!privacyBlur) {
+                e.currentTarget.style.background = C.rowHov;
+                e.currentTarget.style.color = C.t1;
+              }
+            }}
+            onMouseLeave={(e) => {
+              if (!privacyBlur) {
+                e.currentTarget.style.background = "transparent";
+                e.currentTarget.style.color = C.t2;
+              }
+            }}
+          >
+            {privacyBlur ? (
+              <Ic.EyeOff width={16} height={16} strokeWidth={2.1} />
+            ) : (
+              <Ic.Eye width={16} height={16} strokeWidth={theme.iconStroke} />
+            )}
+          </button>
           <button
             type="button"
             onClick={onTogglePause}

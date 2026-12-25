@@ -176,12 +176,6 @@ const LIGHT_RIM: Pt3 = (() => {
   return { x: x / l, y: y / l, z: z / l };
 })();
 
-const HALF_VEC: Pt3 = (() => {
-  const x = LIGHT_KEY.x, y = LIGHT_KEY.y, z = LIGHT_KEY.z + 1;
-  const l = Math.hypot(x, y, z);
-  return { x: x / l, y: y / l, z: z / l };
-})();
-
 function rotatePoint(p: Pt3, cosY: number, sinY: number, cosX: number, sinX: number): Pt3 {
   const x1 = p.x * cosY + p.z * sinY;
   const z1 = -p.x * sinY + p.z * cosY;
@@ -191,8 +185,8 @@ function rotatePoint(p: Pt3, cosY: number, sinY: number, cosX: number, sinX: num
 }
 
 /**
- * Logo TyroLabs — modèle 3D extrudé fin à bords arrondis (chanfrein 3D adouci,
- * éclairage Lambert + spéculaire Phong) adapté aux couleurs du thème actif.
+ * Logo TyroLabs — modèle 3D extrudé fin à bords arrondis et rendu mat velouté
+ * (Lambert diffus sans reflets spéculaires) avec boost de spin à l'impact des copies.
  */
 export function AnimatedLogo() {
   const theme = useTheme();
@@ -203,6 +197,7 @@ export function AnimatedLogo() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const pulseTimerRef = useRef<number | null>(null);
   const hoverRef = useRef(false);
+  const boostVelRef = useRef(0);
   const themeRef = useRef({
     accent: parseHex(theme.accent),
     secondary: parseHex(theme.accentSecondary ?? theme.accent),
@@ -223,6 +218,8 @@ export function AnimatedLogo() {
 
   useEffect(() => {
     if (mixPulse === 0) return;
+    // Impulsion angulaire fluide à l'impact de la particule (~3.5 s de décélération)
+    boostVelRef.current = Math.min(11.5, boostVelRef.current + 6.8);
     setPulsing(true);
     if (pulseTimerRef.current) window.clearTimeout(pulseTimerRef.current);
     pulseTimerRef.current = window.setTimeout(() => {
@@ -272,11 +269,10 @@ export function AnimatedLogo() {
 
     const drawFrame = (aY: number) => {
       const { accent, secondary, isLight } = themeRef.current;
-      const white: RGB = { r: 255, g: 255, b: 255 };
       const deepShade: RGB = isLight
-        ? mixRgb(accent, { r: 12, g: 20, b: 40 }, 0.52)
-        : mixRgb(accent, { r: 8, g: 14, b: 30 }, 0.64);
-      const brightTint: RGB = mixRgb(accent, white, isLight ? 0.28 : 0.5);
+        ? mixRgb(accent, { r: 16, g: 24, b: 42 }, 0.44)
+        : mixRgb(accent, { r: 10, g: 16, b: 30 }, 0.56);
+      const softTint: RGB = mixRgb(accent, secondary, 0.35);
 
       ctx.save();
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -300,7 +296,7 @@ export function AnimatedLogo() {
         }
       }
 
-      // 1) Collecte et tri en profondeur des 3 bandes (biseaux arrondis + tranche fine)
+      // 1) Collecte et tri en profondeur des 3 bandes (rendu mat diffus pur, zéro spéculaire)
       quads.length = 0;
       for (let b = 0; b < BAND_SPECS.length; b++) {
         const band = BAND_SPECS[b];
@@ -340,12 +336,10 @@ export function AnimatedLogo() {
 
         const diff = Math.max(0, sq.nx * LIGHT_KEY.x + sq.ny * LIGHT_KEY.y + sq.nz * LIGHT_KEY.z);
         const rim = Math.max(0, sq.nx * LIGHT_RIM.x + sq.ny * LIGHT_RIM.y + sq.nz * LIGHT_RIM.z);
-        const ndoth = Math.max(0, sq.nx * HALF_VEC.x + sq.ny * HALF_VEC.y + sq.nz * HALF_VEC.z);
-        const spec = Math.pow(ndoth, 12);
 
-        let col = mixRgb(deepShade, accent, 0.34 + diff * 0.66);
-        col = mixRgb(col, secondary, rim * 0.38);
-        col = mixRgb(col, white, spec * 0.68);
+        // Ombrage Lambert doux sans aucun point brillant spéculaire
+        let col = mixRgb(deepShade, accent, 0.42 + diff * 0.54);
+        col = mixRgb(col, secondary, rim * 0.26);
         const css = toCss(col);
 
         ctx.beginPath();
@@ -361,7 +355,7 @@ export function AnimatedLogo() {
         ctx.stroke();
       }
 
-      // 2) Face visible vers la caméra (transition douce avec le biseau arrondi, sans contour dur)
+      // 2) Face visible vers la caméra (finition mate uniforme, sans reflet brillant)
       const frontNormal = rotatePoint({ x: 0, y: 0, z: 1 }, cosY, sinY, cosX, sinX);
       const useFront = frontNormal.z >= 0;
       const capPts = useFront ? projRings[0] : projRings[3];
@@ -374,24 +368,13 @@ export function AnimatedLogo() {
           0,
           capN.x * LIGHT_KEY.x + capN.y * LIGHT_KEY.y + capN.z * LIGHT_KEY.z,
         );
-        const capH = Math.max(
-          0,
-          capN.x * HALF_VEC.x + capN.y * HALF_VEC.y + capN.z * HALF_VEC.z,
-        );
-        const capSpec = Math.pow(capH, 10);
-
-        const sheenShift = Math.sin(aY) * LOGICAL * 0.24;
-        const grad = ctx.createLinearGradient(
-          2 + sheenShift,
-          2,
-          LOGICAL - 2 + sheenShift,
-          LOGICAL - 2,
-        );
-        const topCol = mixRgb(brightTint, white, capSpec * 0.5);
-        const midCol = mixRgb(deepShade, accent, 0.4 + capDiff * 0.6);
-        const botCol = mixRgb(deepShade, secondary, 0.36 + capDiff * 0.64);
+        const shade = 0.5 + capDiff * 0.46;
+        const grad = ctx.createLinearGradient(2, 2, LOGICAL - 2, LOGICAL - 2);
+        const topCol = mixRgb(deepShade, accent, Math.min(1, shade + 0.06));
+        const midCol = mixRgb(deepShade, accent, shade);
+        const botCol = mixRgb(deepShade, softTint, Math.max(0.32, shade - 0.1));
         grad.addColorStop(0, toCss(topCol));
-        grad.addColorStop(0.52, toCss(midCol));
+        grad.addColorStop(0.55, toCss(midCol));
         grad.addColorStop(1, toCss(botCol));
 
         ctx.beginPath();
@@ -401,20 +384,6 @@ export function AnimatedLogo() {
         }
         ctx.closePath();
         ctx.fillStyle = grad;
-        ctx.fill();
-
-        // Reflet interne adouci (effet bombé / coussin)
-        const coreGrad = ctx.createRadialGradient(
-          cx - 1.2,
-          cy - 1.2,
-          0.3,
-          cx,
-          cy,
-          LOGICAL * 0.3,
-        );
-        coreGrad.addColorStop(0, toCss(white, (isLight ? 0.38 : 0.52) * (0.5 + 0.5 * capDiff)));
-        coreGrad.addColorStop(1, toCss(accent, 0));
-        ctx.fillStyle = coreGrad;
         ctx.fill();
       }
 
@@ -426,7 +395,8 @@ export function AnimatedLogo() {
       return;
     }
 
-    const FRAME_MIN_MS = 1000 / 32; // ~30 FPS : rotation fluide, consommation CPU/GPU divisée par 2
+    const FRAME_IDLE_MS = 1000 / 32; // ~30 FPS au repos
+    const FRAME_BOOST_MS = 1000 / 60; // 60 FPS fluide pendant l'accélération post-copie
     let lastDrawTs = 0;
     let running = false;
 
@@ -438,12 +408,20 @@ export function AnimatedLogo() {
         running = false;
         return;
       }
-      if (now - lastDrawTs >= FRAME_MIN_MS) {
+      const boosting = boostVelRef.current > 0.05;
+      const minMs = boosting ? FRAME_BOOST_MS : FRAME_IDLE_MS;
+      if (now - lastDrawTs >= minMs) {
         const dt = Math.min(0.08, (now - lastTs) / 1000);
         lastTs = now;
         lastDrawTs = now;
-        const speed = hoverRef.current ? 1.35 : 0.78;
+        const baseSpeed = hoverRef.current ? 1.35 : 0.78;
+        const speed = baseSpeed + boostVelRef.current;
         angleY = (angleY + dt * speed) % (Math.PI * 2);
+        if (boostVelRef.current > 0.01) {
+          boostVelRef.current *= Math.exp(-dt * 1.05);
+        } else {
+          boostVelRef.current = 0;
+        }
         drawFrame(angleY);
       }
       rafId = requestAnimationFrame(loop);

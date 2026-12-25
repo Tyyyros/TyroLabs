@@ -418,30 +418,35 @@ function SortableSlot({ id, children }: SortableSlotProps) {
 interface Props {
   activeTab: TabId;
   onTab: (id: TabId) => void;
-  onSystem: () => void;
   onCapture: () => void;
   onOcrCapture: () => void;
   capturePulse: number;
   delayedCaptureTrigger: number;
   shortcutCapture: string;
   initialOrder?: string[] | null;
+  disabledTabs?: string[];
 }
 
 export function Sidebar({
   activeTab,
   onTab,
-  onSystem,
   onCapture,
   onOcrCapture,
   capturePulse,
   delayedCaptureTrigger,
   shortcutCapture,
   initialOrder,
+  disabledTabs = [],
 }: Props) {
   const theme = useTheme();
   const { t } = useI18n();
   const [order, setOrder] = useState<SidebarItemId[]>(() => reconcileOrder(initialOrder));
   const [draggingId, setDraggingId] = useState<SidebarItemId | null>(null);
+  const visibleOrder = useMemo(() => {
+    if (disabledTabs.length === 0) return order;
+    const hidden = new Set(disabledTabs);
+    return order.filter((id) => !hidden.has(id));
+  }, [order, disabledTabs]);
 
   useEffect(() => {
     if (initialOrder !== undefined) {
@@ -490,10 +495,8 @@ export function Sidebar({
           );
         case "ocr":
           return <SbBtn Icon={Ic.ScanText} label={label} onClick={onOcrCapture} isDragging={isDragging} />;
-        case "system":
-          return <SbBtn Icon={Ic.Cpu} label={label} onClick={onSystem} isDragging={isDragging} />;
         default: {
-          // Tab buttons (text/images/links/notes/password)
+          // Tab buttons (text/images/links/notes/password/translation/emoji/system)
           return (
             <SbBtn
               Icon={meta.Icon}
@@ -509,7 +512,6 @@ export function Sidebar({
     [
       activeTab,
       onTab,
-      onSystem,
       onCapture,
       onOcrCapture,
       capturePulse,
@@ -543,8 +545,8 @@ export function Sidebar({
         onDragEnd={handleDragEnd}
         onDragCancel={() => setDraggingId(null)}
       >
-        <SortableContext items={order} strategy={verticalListSortingStrategy}>
-          {order.map((id) => (
+        <SortableContext items={visibleOrder} strategy={verticalListSortingStrategy}>
+          {visibleOrder.map((id) => (
             <SortableSlot key={id} id={id}>
               {({ isDragging }) => renderItem(id, isDragging)}
             </SortableSlot>

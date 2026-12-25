@@ -62,6 +62,39 @@ impl CoalescedSaver {
         });
     }
 
+    /// Variante sensible : chiffre automatiquement la valeur JSON par Windows DPAPI
+    /// si `encrypt_at_rest` est activé dans `app_settings.json`.
+    pub fn enqueue_sensitive<T>(
+        &'static self,
+        app: &AppHandle,
+        file: &'static str,
+        key: &'static str,
+        data: T,
+    ) where
+        T: Serialize + Send + 'static,
+    {
+        let gen = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let app_handle = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            if self.generation.load(Ordering::SeqCst) != gen {
+                return;
+            }
+            let _guard = self.io_lock.lock().unwrap_or_else(|e| e.into_inner());
+            if self.generation.load(Ordering::SeqCst) != gen {
+                return;
+            }
+            if let Ok(store) = app_handle.store(file) {
+                let raw = serde_json::to_value(&data).unwrap_or_default();
+                let val = crate::services::crypto::protect_json_value(
+                    raw,
+                    crate::services::crypto::is_encrypt_at_rest_enabled(),
+                );
+                store.set(key, val);
+                let _ = store.save();
+            }
+        });
+    }
+
     /// Attend qu'une éventuelle écriture en cours sur cette file soit terminée.
     pub fn wait_idle(&self) {
         let _guard = self.io_lock.lock().unwrap_or_else(|e| e.into_inner());

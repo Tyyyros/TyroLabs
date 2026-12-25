@@ -25,8 +25,8 @@ const EditorPanel = lazy(() =>
 const Settings = lazy(() =>
   import("./components/overlays/Settings").then((m) => ({ default: m.Settings })),
 );
-const SysDrawer = lazy(() =>
-  import("./components/overlays/SysDrawer").then((m) => ({ default: m.SysDrawer })),
+const SystemTab = lazy(() =>
+  import("./components/tabs/SystemTab").then((m) => ({ default: m.SystemTab })),
 );
 const TranslationTab = lazy(() =>
   import("./components/tabs/TranslationTab").then((m) => ({ default: m.TranslationTab })),
@@ -55,7 +55,7 @@ import { resolveImageAsset } from "./lib/image-assets";
 import { ThemeProvider, useTheme } from "./lib/theme";
 import { useI18n } from "./lib/i18n";
 import { THEMES } from "./themes";
-import type { AnyClip, AppSettings, ClipboardSettings, ImageClip, ItemType, TabId, TextClip, ThemeId } from "./types";
+import type { AnyClip, AppSettings, ClipboardSettings, ImageClip, ItemType, TabId, TextClip, ThemeId, UpdateCheckResult } from "./types";
 
 function getEventClientPoint(event: Event | null) {
   if (event instanceof MouseEvent || event instanceof PointerEvent) {
@@ -101,6 +101,10 @@ interface AppProps {
   initialEmojiFavorites?: string[];
   initialEmojiRecents?: string[];
   initialEmojiSkinTone?: string;
+  initialDisabledTabs?: string[];
+  initialPrivacyBlur?: boolean;
+  initialPrivacyPeek?: boolean;
+  initialEncryptAtRest?: boolean;
 }
 
 export default function App(props: AppProps) {
@@ -144,6 +148,10 @@ function AppShell({
   initialEmojiFavorites = [],
   initialEmojiRecents = [],
   initialEmojiSkinTone = "",
+  initialDisabledTabs = [],
+  initialPrivacyBlur = false,
+  initialPrivacyPeek = true,
+  initialEncryptAtRest = false,
   themeName,
   onThemeChange,
 }: AppProps & {
@@ -156,6 +164,7 @@ function AppShell({
   const [visitedPassword, setVisitedPassword] = useState(false);
   const [visitedTranslation, setVisitedTranslation] = useState(false);
   const [visitedEmoji, setVisitedEmoji] = useState(false);
+  const [visitedSystem, setVisitedSystem] = useState(false);
   const [search, setSearch] = useState("");
   const deferredSearch = useDeferredValue(search);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -171,6 +180,11 @@ function AppShell({
   const [emojiFavorites, setEmojiFavorites] = useState<string[]>(initialEmojiFavorites);
   const [emojiRecents, setEmojiRecents] = useState<string[]>(initialEmojiRecents);
   const [emojiSkinTone, setEmojiSkinTone] = useState<string>(initialEmojiSkinTone);
+  const [disabledTabs, setDisabledTabs] = useState<string[]>(initialDisabledTabs);
+  const [privacyBlur, setPrivacyBlur] = useState<boolean>(initialPrivacyBlur);
+  const [privacyPeek, setPrivacyPeek] = useState<boolean>(initialPrivacyPeek);
+  const [encryptAtRest, setEncryptAtRest] = useState<boolean>(initialEncryptAtRest);
+  const [updateAvailable, setUpdateAvailable] = useState<{ version: string; url: string } | null>(null);
   const quickPasteSessionRef = useRef<boolean>(false);
   const nativeDragFiredRef = useRef<boolean>(false);
   const { triggerCopyToFlask } = useFlaskActions();
@@ -179,7 +193,61 @@ function AppShell({
     if (activeTab === "password") setVisitedPassword(true);
     else if (activeTab === "translation") setVisitedTranslation(true);
     else if (activeTab === "emoji") setVisitedEmoji(true);
+    else if (activeTab === "system") setVisitedSystem(true);
   }, [activeTab]);
+
+  // Vérification silencieuse des mises à jour GitHub Releases 4 s après le démarrage
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      invoke<UpdateCheckResult>("check_for_updates")
+        .then((res) => {
+          if (res.update_available) {
+            setUpdateAvailable({ version: res.latest_version, url: res.release_url });
+          }
+        })
+        .catch(() => {});
+    }, 4000);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  const handleDisabledTabsChange = useCallback((next: string[]) => {
+    setDisabledTabs(next);
+    if (next.includes(activeTabRef.current)) {
+      setActiveTab("text");
+    }
+    invoke("set_app_settings", { settings: { disabled_tabs: next } }).catch((err) => {
+      console.error("[set_app_settings] disabled_tabs failed:", err);
+    });
+  }, []);
+
+  const handleTogglePrivacyBlur = useCallback(() => {
+    setPrivacyBlur((prev) => {
+      const next = !prev;
+      invoke("set_app_settings", { settings: { privacy_blur: next } }).catch((err) => {
+        console.error("[set_app_settings] privacy_blur failed:", err);
+      });
+      return next;
+    });
+  }, []);
+
+  const handlePrivacyPeekChange = useCallback((enabled: boolean) => {
+    setPrivacyPeek(enabled);
+    invoke("set_app_settings", { settings: { privacy_peek_on_hover: enabled } }).catch((err) => {
+      console.error("[set_app_settings] privacy_peek_on_hover failed:", err);
+    });
+  }, []);
+
+  const handleEncryptAtRestChange = useCallback((enabled: boolean) => {
+    setEncryptAtRest(enabled);
+    invoke("set_app_settings", { settings: { encrypt_at_rest: enabled } }).catch((err) => {
+      console.error("[set_app_settings] encrypt_at_rest failed:", err);
+    });
+  }, []);
+
+  const handleOpenUpdate = useCallback(() => {
+    if (!updateAvailable) return;
+    invoke("open_file_or_url", { path: updateAvailable.url }).catch(console.error);
+  }, [updateAvailable]);
 
   useEffect(() => setAmbientEffects(initialAmbientEffects), [initialAmbientEffects]);
   useEffect(() => setAlwaysOnTop(initialAlwaysOnTop), [initialAlwaysOnTop]);
@@ -224,7 +292,6 @@ function AppShell({
     [],
   );
 
-  const [sysOpen, setSysOpen] = useState(false);
   const [settOpen, setSettOpen] = useState(false);
   const [activeCollectionId, setActiveCollectionId] = useState<string | null>(null);
   const [createCollectionOpen, setCreateCollectionOpen] = useState(false);
@@ -323,13 +390,9 @@ function AppShell({
       setSettOpen(false);
       return;
     }
-    if (sysOpen) {
-      setSysOpen(false);
-      return;
-    }
     quickPasteSessionRef.current = false;
     clearSelection();
-  }, [clearSelection, createCollectionOpen, ctx, editingItem, notePickerClip, settOpen, sysOpen]);
+  }, [clearSelection, createCollectionOpen, ctx, editingItem, notePickerClip, settOpen]);
 
   useAppShellEvents({ onDismiss: dismissMenus, onEscape: handleEscape });
 
@@ -402,6 +465,10 @@ function AppShell({
           if (s.emoji_favorites !== undefined) setEmojiFavorites(s.emoji_favorites);
           if (s.emoji_recents !== undefined) setEmojiRecents(s.emoji_recents);
           if (s.emoji_skin_tone !== undefined) setEmojiSkinTone(s.emoji_skin_tone);
+          if (s.disabled_tabs !== undefined) setDisabledTabs(s.disabled_tabs);
+          if (s.privacy_blur !== undefined) setPrivacyBlur(s.privacy_blur);
+          if (s.privacy_peek_on_hover !== undefined) setPrivacyPeek(s.privacy_peek_on_hover);
+          if (s.encrypt_at_rest !== undefined) setEncryptAtRest(s.encrypt_at_rest);
         })
         .catch(() => {});
     }, [notesStore, onThemeChange, reloadClipboardAll]),
@@ -622,7 +689,7 @@ function AppShell({
   }, [activeTab, handleDoubleClick, selectedId]);
 
   const anyModalOpen = Boolean(
-    settOpen || sysOpen || createCollectionOpen || notePickerClip || editingItem,
+    settOpen || createCollectionOpen || notePickerClip || editingItem,
   );
 
   const openImageEditorWindow = useCallback(
@@ -1070,6 +1137,8 @@ function AppShell({
         }}
       >
         <TitleBar
+          privacyBlur={privacyBlur}
+          onTogglePrivacyBlur={handleTogglePrivacyBlur}
           paused={!clipboardSettings.capture_enabled}
           onTogglePause={handleTogglePause}
           pinned={alwaysOnTop}
@@ -1077,19 +1146,21 @@ function AppShell({
           search={search}
           onSearch={setSearch}
           onSettings={() => setSettOpen(true)}
+          updateAvailable={updateAvailable}
+          onOpenUpdate={handleOpenUpdate}
           searchInputRef={searchInputRef}
         />
         <div style={{ flex: 1, display: "flex", minHeight: 0, minWidth: 0 }}>
           <Sidebar
             activeTab={activeTab}
             onTab={setActiveTab}
-            onSystem={() => setSysOpen(true)}
             onCapture={handleCapture}
             onOcrCapture={handleOcrCapture}
             capturePulse={capturePulse}
             delayedCaptureTrigger={delayedCaptureTrigger}
             shortcutCapture={shortcutCapture}
             initialOrder={sidebarOrder}
+            disabledTabs={disabledTabs}
           />
           <main
             style={{
@@ -1148,6 +1219,8 @@ function AppShell({
                       onDoubleClick={handleDoubleClick}
                       selection={selection}
                       onSelect={handleSelect}
+                      privacyBlur={privacyBlur}
+                      privacyPeek={privacyPeek}
                     />
                   )}
                   {activeTab === "images" && (
@@ -1157,6 +1230,8 @@ function AppShell({
                       onDoubleClick={handleDoubleClick}
                       selection={selection}
                       onSelect={handleSelect}
+                      privacyBlur={privacyBlur}
+                      privacyPeek={privacyPeek}
                     />
                   )}
                   {activeTab === "links" && (
@@ -1166,6 +1241,8 @@ function AppShell({
                       onDoubleClick={handleDoubleClick}
                       selection={selection}
                       onSelect={handleSelect}
+                      privacyBlur={privacyBlur}
+                      privacyPeek={privacyPeek}
                     />
                   )}
                   {activeTab === "notes" && (
@@ -1239,6 +1316,21 @@ function AppShell({
                       </Suspense>
                     </div>
                   )}
+                  {visitedSystem && (
+                    <div
+                      style={{
+                        flex: 1,
+                        minHeight: 0,
+                        minWidth: 0,
+                        display: activeTab === "system" ? "flex" : "none",
+                        flexDirection: "column",
+                      }}
+                    >
+                      <Suspense fallback={null}>
+                        <SystemTab active={activeTab === "system"} fire={fire} />
+                      </Suspense>
+                    </div>
+                  )}
 
                   <DragOverlay dropAnimation={null} adjustScale={false} modifiers={[snapOverlayToCursor]}>
                     {activeDragItem && (
@@ -1255,6 +1347,7 @@ function AppShell({
                         imageClips={filteredImages}
                         linkClips={filteredLinks}
                         notes={notesStore.notes}
+                        privacyBlur={privacyBlur}
                       />
                     )}
                   </DragOverlay>
@@ -1312,11 +1405,6 @@ function AppShell({
             handlers={getHandlers(ctx.item, ctx.itemType, { x: ctx.x, y: ctx.y })}
           />
         )}
-        {sysOpen && (
-          <Suspense fallback={null}>
-            <SysDrawer onClose={() => setSysOpen(false)} />
-          </Suspense>
-        )}
         {settOpen && (
           <Suspense fallback={null}>
             <Settings
@@ -1333,6 +1421,13 @@ function AppShell({
               shortcutEmoji={shortcutEmoji}
               instantPaste={instantPaste}
               onShortcutsChange={handleShortcutsChange}
+              disabledTabs={disabledTabs}
+              onDisabledTabsChange={handleDisabledTabsChange}
+              privacyPeek={privacyPeek}
+              onPrivacyPeekChange={handlePrivacyPeekChange}
+              encryptAtRest={encryptAtRest}
+              onEncryptAtRestChange={handleEncryptAtRestChange}
+              onUpdateFound={(info) => setUpdateAvailable(info)}
               fire={fire}
             />
           </Suspense>
@@ -1429,6 +1524,7 @@ function DragPreviewCard({
   imageClips,
   linkClips,
   notes,
+  privacyBlur,
 }: {
   activeDragItem: { id: number | string; type: ItemType | "note" };
   count: number;
@@ -1436,6 +1532,7 @@ function DragPreviewCard({
   imageClips: ImageClip[];
   linkClips: TextClip[];
   notes: { id: string; title: string }[];
+  privacyBlur?: boolean;
 }) {
   const theme = useTheme();
   const { t } = useI18n();
@@ -1509,7 +1606,13 @@ function DragPreviewCard({
             <img
               src={thumbUrl}
               alt=""
-              style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+              style={{
+                width: "100%",
+                height: "100%",
+                objectFit: "cover",
+                display: "block",
+                filter: privacyBlur ? "blur(10px)" : "none",
+              }}
             />
           ) : (
             <Ic.Image width={14} height={14} style={{ color: C.t3 }} />
@@ -1531,6 +1634,7 @@ function DragPreviewCard({
             whiteSpace: "nowrap",
             overflow: "hidden",
             textOverflow: "ellipsis",
+            filter: privacyBlur ? "blur(5px)" : "none",
           }}
         >
           {label}

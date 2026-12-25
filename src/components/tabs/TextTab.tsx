@@ -18,9 +18,19 @@ interface Props {
   onDoubleClick: (id: number, type: ItemType, origin?: { x: number; y: number }) => void;
   selection: Set<number>;
   onSelect: (id: number, e: React.MouseEvent, list: TextClip[]) => void;
+  privacyBlur?: boolean;
+  privacyPeek?: boolean;
 }
 
-export function TextTab({ clips, onCtx, onDoubleClick, selection, onSelect }: Props) {
+export function TextTab({
+  clips,
+  onCtx,
+  onDoubleClick,
+  selection,
+  onSelect,
+  privacyBlur = false,
+  privacyPeek = true,
+}: Props) {
   const theme = useTheme();
   const { t } = useI18n();
   const clipsRef = useRef(clips);
@@ -60,6 +70,8 @@ export function TextTab({ clips, onCtx, onDoubleClick, selection, onSelect }: Pr
           theme={theme}
           selected={selection.has(c.id)}
           onSelect={handleRowSelect}
+          privacyBlur={privacyBlur}
+          privacyPeek={privacyPeek}
         />
       ))}
     </div>
@@ -74,6 +86,8 @@ interface RowProps {
   selected: boolean;
   onSelect: (id: number, e: React.MouseEvent) => void;
   index: number;
+  privacyBlur: boolean;
+  privacyPeek: boolean;
 }
 
 const TextRow = memo(function TextRow({
@@ -84,8 +98,11 @@ const TextRow = memo(function TextRow({
   selected,
   onSelect,
   index,
+  privacyBlur,
+  privacyPeek,
 }: RowProps) {
   const [hov, setHov] = useState(false);
+  const isBlurred = privacyBlur && !(privacyPeek && hov);
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
     id: clip.id.toString(),
     data: { clipId: clip.id, type: "text" },
@@ -152,6 +169,9 @@ const TextRow = memo(function TextRow({
           overflow: "hidden",
           textOverflow: "ellipsis",
           lineHeight: "34px",
+          filter: isBlurred ? "blur(6px)" : "none",
+          opacity: isBlurred ? 0.68 : 1,
+          transition: "filter 0.14s ease, opacity 0.14s ease",
         }}
       >
         {clip.text}

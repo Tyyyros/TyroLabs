@@ -25,6 +25,8 @@ interface Props {
   onDoubleClick: (id: number, type: ItemType, origin?: { x: number; y: number }) => void;
   selection: Set<number>;
   onSelect: (id: number, e: React.MouseEvent, list: ImageClip[]) => void;
+  privacyBlur?: boolean;
+  privacyPeek?: boolean;
 }
 
 export const ImagesTab = memo(function ImagesTab({
@@ -33,6 +35,8 @@ export const ImagesTab = memo(function ImagesTab({
   onDoubleClick,
   selection,
   onSelect,
+  privacyBlur = false,
+  privacyPeek = true,
 }: Props) {
   const theme = useTheme();
   const { t } = useI18n();
@@ -153,6 +157,8 @@ export const ImagesTab = memo(function ImagesTab({
                   selected={selection.has(img.id)}
                   onSelect={handleCardSelect}
                   theme={theme}
+                  privacyBlur={privacyBlur}
+                  privacyPeek={privacyPeek}
                 />
               ))}
             </div>
@@ -171,6 +177,8 @@ const ImgRow = memo(function ImgRow({
   selected,
   onSelect,
   theme,
+  privacyBlur,
+  privacyPeek,
 }: {
   img: ImageClip;
   index: number;
@@ -179,8 +187,11 @@ const ImgRow = memo(function ImgRow({
   selected: boolean;
   onSelect: (id: number, e: React.MouseEvent) => void;
   theme: Theme;
+  privacyBlur: boolean;
+  privacyPeek: boolean;
 }) {
   const [hov, setHov] = useState(false);
+  const isBlurred = privacyBlur && !(privacyPeek && hov);
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
     id: img.id.toString(),
     data: { clipId: img.id, type: "image" },
@@ -238,7 +249,18 @@ const ImgRow = memo(function ImgRow({
             : "none",
         }}
       >
-        <ImgView hash={img.hash} />
+        <ImgView hash={img.hash} blurred={isBlurred} />
+        {isBlurred && (
+          <div
+            aria-hidden
+            style={{
+              position: "absolute",
+              inset: 0,
+              background: "rgba(8, 10, 16, 0.28)",
+              pointerEvents: "none",
+            }}
+          />
+        )}
         {selected && (
           <div
             aria-hidden
@@ -297,7 +319,7 @@ const ImgRow = memo(function ImgRow({
       </div>
       <div style={{ marginTop: 5, padding: "0 2px", height: CAPTION_HEIGHT - 5 }}>
         <div
-          title={displayName}
+          title={isBlurred ? undefined : displayName}
           style={{
             fontSize: 10.5,
             color: C.t1,
@@ -305,6 +327,9 @@ const ImgRow = memo(function ImgRow({
             whiteSpace: "nowrap",
             overflow: "hidden",
             textOverflow: "ellipsis",
+            filter: isBlurred ? "blur(5px)" : "none",
+            opacity: isBlurred ? 0.65 : 1,
+            transition: "filter 0.14s ease, opacity 0.14s ease",
           }}
         >
           {displayName}
@@ -332,7 +357,7 @@ const ImgRow = memo(function ImgRow({
 
 type ImageLoadState = "loading" | "ready" | "error";
 
-const ImgView = memo(function ImgView({ hash }: { hash: string }) {
+const ImgView = memo(function ImgView({ hash, blurred }: { hash: string; blurred?: boolean }) {
   const { t } = useI18n();
   const [src, setSrc] = useState<string | null>(null);
   const [status, setStatus] = useState<ImageLoadState>("loading");
@@ -407,7 +432,9 @@ const ImgView = memo(function ImgView({ hash }: { hash: string }) {
             height: "100%",
             objectFit: "cover",
             opacity: status === "ready" ? 1 : 0,
-            transition: "opacity 100ms ease",
+            filter: blurred ? "blur(16px) saturate(0.75)" : "none",
+            transform: blurred ? "scale(1.08)" : "none",
+            transition: "opacity 100ms ease, filter 0.16s ease, transform 0.16s ease",
           }}
           alt=""
           draggable={false}
