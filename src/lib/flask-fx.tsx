@@ -14,19 +14,51 @@ import { hexToRgba } from "./colors";
 export type CopyOrigin = { x: number; y: number };
 export type CopyKind = "text" | "image" | "link" | "password" | "translation";
 
+export type FlaskCounts = Record<CopyKind, number>;
+
+const EMPTY_COUNTS: FlaskCounts = {
+  text: 0,
+  image: 0,
+  link: 0,
+  password: 0,
+  translation: 0,
+};
+
+/** Couleur d'alchimie associée à chaque type d'élément copié. */
+export function getAlchemyColor(kind: CopyKind, accent: string): string {
+  switch (kind) {
+    case "image":
+      return "#A855F7"; // violet
+    case "link":
+      return "#10B981"; // émeraude
+    case "password":
+      return "#F59E0B"; // ambre
+    case "translation":
+      return "#6366F1"; // indigo
+    case "text":
+    default:
+      return accent;
+  }
+}
+
 interface FlaskStateValue {
   /** Niveau de remplissage actuel [0..1]. */
   fillLevel: number;
-  /** Incrémenté à chaque impact d'un élément copié dans la fiole (déclenche bulles + pulse). */
+  /** Incrémenté à chaque impact d'un élément copié dans la fiole (déclenche bulles + onde). */
   mixPulse: number;
-  /** Dernier type d'élément mélangé (pour un léger reflet de couleur). */
+  /** Dernier type d'élément mélangé. */
   lastKind: CopyKind;
+  /** Avant-dernier type mélangé (pour un dégradé alchimique progressif). */
+  prevKind: CopyKind;
+  /** Compteurs de la potion courante depuis la dernière distillation. */
+  counts: FlaskCounts;
+  totalCopies: number;
 }
 
 interface FlaskActionsValue {
-  /** Vide la fiole (appelé lorsqu'on la renverse au survol). */
+  /** Vide / distille la fiole et remet la potion courante à zéro. */
   pourFlask: () => void;
-  /** Lance une particule légère depuis l'élément copié jusqu'à la fiole, puis la remplit à l'impact. */
+  /** Lance une particule colorée depuis l'élément copié jusqu'à la fiole, puis la remplit à l'impact. */
   triggerCopyToFlask: (origin?: CopyOrigin | null, kind?: CopyKind) => void;
 }
 
@@ -38,6 +70,9 @@ const FlaskStateCtx = createContext<FlaskStateValue>({
   fillLevel: INITIAL_FILL,
   mixPulse: 0,
   lastKind: "text",
+  prevKind: "text",
+  counts: EMPTY_COUNTS,
+  totalCopies: 0,
 });
 
 const FlaskActionsCtx = createContext<FlaskActionsValue>({
@@ -93,6 +128,9 @@ export function FlaskProvider({ children }: { children: ReactNode }) {
   const [fillLevel, setFillLevel] = useState(INITIAL_FILL);
   const [mixPulse, setMixPulse] = useState(0);
   const [lastKind, setLastKind] = useState<CopyKind>("text");
+  const [prevKind, setPrevKind] = useState<CopyKind>("text");
+  const [counts, setCounts] = useState<FlaskCounts>(EMPTY_COUNTS);
+  const [totalCopies, setTotalCopies] = useState(0);
 
   const particlesRef = useRef<ActiveParticle[]>([]);
   const nextIdRef = useRef(1);
@@ -101,18 +139,23 @@ export function FlaskProvider({ children }: { children: ReactNode }) {
   const nodeMapRef = useRef<Map<number, HTMLDivElement>>(new Map());
 
   const accentRef = useRef(theme.accent);
-  const secondaryRef = useRef(theme.accentSecondary ?? theme.accent);
   useEffect(() => {
     accentRef.current = theme.accent;
-    secondaryRef.current = theme.accentSecondary ?? theme.accent;
-  }, [theme.accent, theme.accentSecondary]);
+  }, [theme.accent]);
 
   const pourFlask = useCallback(() => {
     setFillLevel(0);
+    setCounts(EMPTY_COUNTS);
+    setTotalCopies(0);
   }, []);
 
   const absorbIntoFlask = useCallback((kind: CopyKind) => {
-    setLastKind(kind);
+    setLastKind((current) => {
+      setPrevKind(current);
+      return kind;
+    });
+    setCounts((prev) => ({ ...prev, [kind]: prev[kind] + 1 }));
+    setTotalCopies((n) => n + 1);
     setFillLevel((prev) => Math.min(1, Number((prev + FILL_STEP).toFixed(3))));
     setMixPulse((n) => n + 1);
   }, []);
@@ -216,10 +259,7 @@ export function FlaskProvider({ children }: { children: ReactNode }) {
       const cy = Math.min(start.y, target.y) - arcLift * 0.35 + dy * 0.12;
 
       const id = nextIdRef.current++;
-      const color =
-        kind === "image"
-          ? secondaryRef.current
-          : accentRef.current;
+      const color = getAlchemyColor(kind, accentRef.current);
 
       const wrapper = document.createElement("div");
       wrapper.style.position = "fixed";
@@ -267,8 +307,8 @@ export function FlaskProvider({ children }: { children: ReactNode }) {
   );
 
   const stateValue = useMemo(
-    () => ({ fillLevel, mixPulse, lastKind }),
-    [fillLevel, mixPulse, lastKind],
+    () => ({ fillLevel, mixPulse, lastKind, prevKind, counts, totalCopies }),
+    [fillLevel, mixPulse, lastKind, prevKind, counts, totalCopies],
   );
   const actionsValue = useMemo(
     () => ({ pourFlask, triggerCopyToFlask }),

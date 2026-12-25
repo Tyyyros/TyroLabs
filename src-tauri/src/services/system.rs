@@ -6,10 +6,159 @@ use serde::Serialize;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicIsize, Ordering};
 use std::time::Duration;
 use sysinfo::System;
+use tauri::{AppHandle, Manager};
 
 use crate::error::{ToolError, ToolResult};
+
+/// Mémorise le HWND de la dernière fenêtre externe active avant l'invocation
+/// rapide de TyroLabs (via raccourci global) pour le collage instantané.
+pub struct LastExternalWindow(pub AtomicIsize);
+
+impl Default for LastExternalWindow {
+    fn default() -> Self {
+        Self(AtomicIsize::new(0))
+    }
+}
+
+/// Affiche ou masque la fenêtre principale via le raccourci global.
+/// Retourne `"shown"` si la fenêtre vient d'être ouverte (session quick-paste)
+/// ou `"hidden"` si elle vient d'être masquée.
+#[tauri::command]
+pub fn toggle_main_window(
+    app: AppHandle,
+    last_ext: tauri::State<'_, LastExternalWindow>,
+) -> ToolResult<String> {
+    let Some(window) = app.get_webview_window("main") else {
+        return Err(ToolError::NotFound("fenêtre principale introuvable".into()));
+    };
+
+    let visible = window.is_visible().unwrap_or(false);
+    let focused = window.is_focused().unwrap_or(false);
+    let minimized = window.is_minimized().unwrap_or(false);
+
+    if visible && focused && !minimized {
+        let _ = window.hide();
+        #[cfg(windows)]
+        restore_hwnd(last_ext.0.load(Ordering::SeqCst));
+        return Ok("hidden".into());
+    }
+
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+        let fg = unsafe { GetForegroundWindow() };
+        let main_ptr = window.hwnd().map(|h| h.0 as isize).unwrap_or(0);
+        let fg_ptr = fg.0 as isize;
+        if fg_ptr != 0 && fg_ptr != main_ptr {
+            last_ext.0.store(fg_ptr, Ordering::SeqCst);
+        }
+    }
+
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
+    Ok("shown".into())
+}
+
+/// Masque TyroLabs, rend le focus à la fenêtre précédente et simule `Ctrl+V`.
+#[tauri::command]
+pub async fn paste_to_previous_window(
+    app: AppHandle,
+    last_ext: tauri::State<'_, LastExternalWindow>,
+) -> ToolResult<bool> {
+    let target_hwnd = last_ext.0.load(Ordering::SeqCst);
+    if target_hwnd == 0 {
+        return Ok(false);
+    }
+
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.hide();
+    }
+
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(windows)]
+        {
+            std::thread::sleep(Duration::from_millis(65));
+            if !restore_hwnd(target_hwnd) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(45));
+            send_ctrl_v();
+            true
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    })
+    .await
+    .map_err(|e| ToolError::Message(format!("paste join: {e}")))
+}
+
+#[cfg(windows)]
+fn restore_hwnd(raw: isize) -> bool {
+    if raw == 0 {
+        return false;
+    }
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IsIconic, IsWindow, SetForegroundWindow, ShowWindow, SW_RESTORE,
+    };
+    unsafe {
+        let hwnd = HWND(raw as *mut std::ffi::c_void);
+        if !IsWindow(Some(hwnd)).as_bool() {
+            return false;
+        }
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(hwnd);
+        true
+    }
+}
+
+#[cfg(windows)]
+fn send_ctrl_v() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY,
+        VK_CONTROL, VK_MENU, VK_SHIFT, VK_V,
+    };
+
+    let make_key = |vk: VIRTUAL_KEY, key_up: bool| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                wScan: 0,
+                dwFlags: if key_up {
+                    KEYEVENTF_KEYUP
+                } else {
+                    Default::default()
+                },
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+
+    // Relâche d'abord Alt/Shift au cas où un modificateur serait encore enfoncé,
+    // puis envoie Ctrl+V proprement.
+    let inputs = [
+        make_key(VK_MENU, true),
+        make_key(VK_SHIFT, true),
+        make_key(VK_CONTROL, false),
+        make_key(VK_V, false),
+        make_key(VK_V, true),
+        make_key(VK_CONTROL, true),
+    ];
+
+    unsafe {
+        SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+    }
+}
 
 const MAX_NETWORK_ITEMS: usize = 2;
 

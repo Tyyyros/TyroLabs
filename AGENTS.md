@@ -174,9 +174,12 @@ TyroLabs/
   The dedicated "Favorites" tab has been removed; pinned items now float to
   the top of their original tab (see `useClipboardViews.ts:pinnedFirst`).
 - Collections are supported with drag and drop and persisted by the backend.
-- A Password generator tool ships its own tab (random charset and passphrase
-  modes, strength meter via `zxcvbn`, `suppress_next` privacy-safe copy,
-  optional 30 s clipboard auto-clear, and ephemeral session history).
+- A Password generator tool ships its own tab (random charset with guaranteed
+  inclusion of every enabled class + Fisher-Yates shuffle via `OsRng`, passphrase
+  mode with uniform digits, strength meter via `zxcvbn`, `suppress_next`
+  privacy-safe copy, smart clipboard auto-clear `15s`/`30s`/`60s` enabled by
+  default via `clear_clipboard_if_matches` with live countdown, and ephemeral
+  session history).
 - A Translation tool utilizing the free Google Translate API (async POST for
   long texts, detected language badge, language swap, `Ctrl+Enter`, right-click
   "Translate" from clipboard items) allows translating text directly in the app
@@ -204,9 +207,9 @@ TyroLabs/
 - Window resizing is handled responsively down to `480×360` (adaptive
   `NotesPanel`/`NotesDashboard` via `ResizeObserver`, `auto-fill` `ImagesTab`,
   wrapping `TranslationTab` & `EditorPanel`, compact `TitleBar` hiding the
-  wordmark on narrow viewports). `AnimatedLogo` features an interactive
-  Erlenmeyer lab flask (`src/lib/flask-fx.tsx`) that receives flying droplets
-  from copied clips to fill and mix, and pours out while hovered.
+  wordmark on narrow viewports). `AnimatedLogo` renders the theme-tinted
+  organic 8-ray TyroLabs starburst with a slow 3D horizontal spin (`rotateY`),
+  matching the borderless high-legibility Windows app & tray icon.
 - **Sidebar** is a single drag-to-reorder list (no separators, no static
   bottom block). Every icon — tab buttons, Capture, OCR, System —
   is reorderable via `@dnd-kit/sortable` with a 6 px activation distance so
@@ -257,6 +260,11 @@ TyroLabs/
   (`import_image_from_bytes` / `import_image_from_paths`) straight into the
   Images tab or active image collection. Drops inside `.tyrolabs-rte-content`
   are ignored to preserve TipTap `ImagePaste`.
+- **Global shortcuts, instant paste & privacy**: `AppSettings` persists configurable `shortcut_toggle` (`Alt+V`), `shortcut_capture` (`Alt+C`), `shortcut_ocr` (`Alt+Shift+C`), and `instant_paste` (`true`). `services/system.rs` (`toggle_main_window` / `paste_to_previous_window`) tracks `LastExternalWindow` HWND and sends `Ctrl+V` via Win32 `SendInput`. The TitleBar exposes a **Pause** button immediately to the left of the Pin button (toggling `capture_enabled`), while `watcher.rs` + `win_files.rs` always filter Windows privacy clipboard formats (`ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory`) and known password managers (`KeePass`, `Bitwarden`, `1Password`, `Dashlane`, `LastPass`, `NordPass`, `Proton Pass`, etc.) and optionally record `source_app` on clips (`ClipboardSettings.track_source_app`, toggleable in Settings).
+- **Upgraded `EditorPanel` & multi-select**: multi-selection context menu copy works across text, links (`Copy N items`), and images (`Copy N images`). `EditorPanel` includes a transformation chip bar (clean, trim, dedupe, case/camel/snake, JSON pretty/minify, Base64, URL encode/decode), undo stack, and copy-only mode.
+- **Dedicated Image Editor & Collage Window** (`src/components/overlays/ImageEditorWindow.tsx`, route `/editor`, window label `image-editor`): opened via `open_image_editor(clip_id)` from right-click *"Open / Edit"* or `Space` on an image clip into an independent, freely resizable frameless Tauri window so TyroLabs stays usable alongside it. Supports zoom/fit, crop, arrow, rectangle, highlighter, destructive pixelate/blur, inline text, **photo collage layers** (`Ctrl+V` via `read_clipboard_image_png` or drag-and-drop image files, movable/resizable corner handles, `+→` side-by-side / `+↓` stacked paste, canvas expand/fit, canvas background switcher), undo/redo, Windows OCR (`ocr_image_clip`), direct clipboard copy (`copy_png_bytes_to_clipboard`), and replace/copy persistence (`save_edited_image`, emitting `clipboard://clip-updated` for live main-window sync).
+- **Full `.zip` Backup & Migration** (`src-tauri/src/services/backup.rs`): `export_backup_zip` / `import_backup_zip` package and restore `clipboard_history.json`, `images/`, and `notes_assets/`, reloading Tauri store and all in-memory Rust + React states live via `app://backup-restored`.
+- **Drag & Drop IN & OUT overhaul**: internal `@dnd-kit` draggables no longer translate source DOM nodes (using subtle opacity placeholders + a rich `DragPreviewCard` overlay); dragging one or more images to/past the window edge seamlessly hands off to native Windows OLE `DoDragDrop` (`start_native_image_drag` via `drag` crate) for native `.png` drops into Discord, Twitter/X, Slack, Explorer, Chrome, etc., while suppressing the external drop-in overlay during/right after native drag-out.
 - Image garbage collection deletes files removed from history or truncated by
   the history limit.
 - The Notes module ships a Rich Text block editor (slash menu, floating

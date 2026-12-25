@@ -21,6 +21,7 @@ export interface NotesStore {
   deleteCollection: (id: string) => Promise<void>;
   exportMarkdown: (id: string) => Promise<string>;
   writeFile: (path: string, content: string) => Promise<void>;
+  reloadAll: () => Promise<void>;
 }
 
 function upsertById<T extends { id: string }>(list: T[], item: T): T[] {
@@ -119,6 +120,19 @@ export function useNotesStore(): NotesStore {
     await invoke("write_note_to_file", { path, content });
   }, []);
 
+  const reloadAll = useCallback(async () => {
+    try {
+      const [nextNotes, nextCols] = await Promise.all([
+        invoke<Note[]>("get_notes"),
+        invoke<Collection[]>("get_note_collections"),
+      ]);
+      setNotes(nextNotes);
+      setCollections(nextCols);
+    } catch (e) {
+      console.error("[notes reloadAll]", e);
+    }
+  }, []);
+
   return {
     notes,
     collections,
@@ -131,5 +145,6 @@ export function useNotesStore(): NotesStore {
     deleteCollection,
     exportMarkdown,
     writeFile,
+    reloadAll,
   };
 }

@@ -72,16 +72,30 @@ export function PasswordPanel({ fire }: Props) {
   });
   const [result, setResult] = useState<PasswordResult | null>(null);
   const [sessionHistory, setSessionHistory] = useState<string[]>([]);
-  const [autoClear, setAutoClear] = useState(false);
+  const [autoClear, setAutoClear] = useState(true);
+  const [clearDelaySec, setClearDelaySec] = useState<15 | 30 | 60>(30);
+  const [clearCountdown, setClearCountdown] = useState<number | null>(null);
   const [running, setRunning] = useState(false);
   const generationSeq = useRef(0);
-  const clearTimerRef = useRef<number | null>(null);
+  const clearIntervalRef = useRef<number | null>(null);
+
+  const stopClearTimer = useCallback(() => {
+    if (clearIntervalRef.current) {
+      window.clearInterval(clearIntervalRef.current);
+      clearIntervalRef.current = null;
+    }
+    setClearCountdown(null);
+  }, []);
 
   useEffect(() => {
     return () => {
-      if (clearTimerRef.current) window.clearTimeout(clearTimerRef.current);
+      if (clearIntervalRef.current) window.clearInterval(clearIntervalRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    if (!autoClear) stopClearTimer();
+  }, [autoClear, stopClearTimer]);
 
   const generate = useCallback(async () => {
     const seq = generationSeq.current + 1;
@@ -119,17 +133,23 @@ export function PasswordPanel({ fire }: Props) {
       .then(() => {
         triggerCopyToFlask(getElementCenter(sourceEl), "password");
         fire(t("password.copied"));
-        if (clearTimerRef.current) {
-          window.clearTimeout(clearTimerRef.current);
-          clearTimerRef.current = null;
-        }
+        stopClearTimer();
         if (autoClear) {
-          clearTimerRef.current = window.setTimeout(() => {
-            clearTimerRef.current = null;
-            copyTextSilently("")
-              .then(() => fire(t("password.autoclear.cleared")))
+          let remaining: number = clearDelaySec;
+          setClearCountdown(remaining);
+          clearIntervalRef.current = window.setInterval(() => {
+            remaining -= 1;
+            if (remaining > 0) {
+              setClearCountdown(remaining);
+              return;
+            }
+            stopClearTimer();
+            invoke<boolean>("clear_clipboard_if_matches", { expected: secret })
+              .then((cleared) => {
+                if (cleared) fire(t("password.autoclear.cleared"));
+              })
               .catch(() => {});
-          }, 30_000);
+          }, 1000);
         }
       })
       .catch((e) => {
@@ -177,6 +197,11 @@ export function PasswordPanel({ fire }: Props) {
           background: C.surface2,
           border: `1px solid ${C.border}`,
           borderRadius: 9,
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          flexWrap: "wrap",
+          gap: 8,
         }}
       >
         <CheckRow
@@ -185,6 +210,47 @@ export function PasswordPanel({ fire }: Props) {
           onChange={setAutoClear}
           last
         />
+        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          {clearCountdown !== null && (
+            <span
+              style={{
+                fontSize: 11,
+                fontFamily: theme.fontMono,
+                color: theme.accent,
+                fontWeight: 600,
+              }}
+            >
+              {t("password.autoclear.countdown", { sec: clearCountdown })}
+            </span>
+          )}
+          {autoClear && (
+            <div style={{ display: "flex", gap: 3 }}>
+              {([15, 30, 60] as const).map((sec) => {
+                const active = clearDelaySec === sec;
+                return (
+                  <button
+                    key={sec}
+                    type="button"
+                    onClick={() => setClearDelaySec(sec)}
+                    style={{
+                      padding: "3px 7px",
+                      fontSize: 10.5,
+                      fontFamily: theme.fontMono,
+                      fontWeight: active ? 600 : 400,
+                      borderRadius: 5,
+                      border: `1px solid ${active ? theme.accent : C.border}`,
+                      background: active ? hexToRgba(theme.accent, 0.16) : C.bg,
+                      color: active ? theme.accent : C.t2,
+                      cursor: "pointer",
+                    }}
+                  >
+                    {sec}s
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
       </div>
 
       {sessionHistory.length > 0 && (

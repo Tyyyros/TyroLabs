@@ -2,12 +2,17 @@ use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_CAPTURE_ENABLED: bool = true;
+pub const DEFAULT_TRACK_SOURCE_APP: bool = true;
 pub const DEFAULT_MAX_HISTORY: usize = 500;
 pub const MIN_MAX_HISTORY: usize = 50;
 pub const MAX_MAX_HISTORY: usize = 50_000;
 
 fn default_capture_enabled() -> bool {
     DEFAULT_CAPTURE_ENABLED
+}
+
+fn default_track_source_app() -> bool {
+    DEFAULT_TRACK_SOURCE_APP
 }
 
 fn default_max_history() -> usize {
@@ -20,6 +25,8 @@ pub struct ClipboardSettings {
     pub capture_enabled: bool,
     #[serde(default = "default_max_history")]
     pub max_history: usize,
+    #[serde(default = "default_track_source_app")]
+    pub track_source_app: bool,
 }
 
 impl Default for ClipboardSettings {
@@ -27,6 +34,7 @@ impl Default for ClipboardSettings {
         Self {
             capture_enabled: DEFAULT_CAPTURE_ENABLED,
             max_history: DEFAULT_MAX_HISTORY,
+            track_source_app: DEFAULT_TRACK_SOURCE_APP,
         }
     }
 }
@@ -90,6 +98,9 @@ pub struct Clip {
     pub collection_id: Option<String>,
     #[serde(default)]
     pub sort_order: i32,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_app: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -116,6 +127,8 @@ struct ClipJson {
     pub collection_id: Option<String>,
     #[serde(default)]
     pub sort_order: i32,
+    #[serde(default)]
+    pub source_app: Option<String>,
 }
 
 impl<'de> Deserialize<'de> for Clip {
@@ -137,6 +150,7 @@ impl<'de> Deserialize<'de> for Clip {
             hue: raw.hue,
             collection_id: raw.collection_id,
             sort_order: raw.sort_order,
+            source_app: raw.source_app,
         })
     }
 }

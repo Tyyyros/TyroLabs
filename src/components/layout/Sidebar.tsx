@@ -3,11 +3,14 @@ import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import {
   DndContext,
+  DragOverlay,
   PointerSensor,
   closestCenter,
   useSensor,
   useSensors,
   type DragEndEvent,
+  type DragStartEvent,
+  type Modifier,
 } from "@dnd-kit/core";
 import {
   SortableContext,
@@ -19,9 +22,14 @@ import { CSS } from "@dnd-kit/utilities";
 import { useTheme } from "../../lib/theme";
 import { useI18n } from "../../lib/i18n";
 import type { StringKey } from "../../lib/strings";
-import { C } from "../../lib/colors";
+import { C, hexToRgba } from "../../lib/colors";
 import { Ic, type IcProps } from "../icons";
 import type { TabId } from "../../types";
+
+const restrictToVerticalAxis: Modifier = ({ transform }) => ({
+  ...transform,
+  x: 0,
+});
 
 const SB_ICON = 18;
 
@@ -376,16 +384,31 @@ interface SortableSlotProps {
 }
 
 function SortableSlot({ id, children }: SortableSlotProps) {
+  const theme = useTheme();
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id });
+  const lockedTransform = transform ? { ...transform, x: 0 } : null;
   const style: CSSProperties = {
-    transform: CSS.Transform.toString(transform),
+    transform: CSS.Transform.toString(lockedTransform),
     transition,
-    zIndex: isDragging ? 5 : 0,
-    opacity: isDragging ? 0.85 : 1,
+    position: "relative",
+    zIndex: isDragging ? 0 : 1,
   };
   return (
     <div ref={setNodeRef} style={style} {...attributes} {...listeners}>
-      {children({ isDragging })}
+      {isDragging ? (
+        <div
+          aria-hidden
+          style={{
+            height: 36,
+            margin: "3px 5px",
+            borderRadius: 7,
+            border: `1.5px dashed ${hexToRgba(theme.accent, 0.7)}`,
+            background: hexToRgba(theme.accent, 0.1),
+          }}
+        />
+      ) : (
+        children({ isDragging: false })
+      )}
     </div>
   );
 }
@@ -409,8 +432,10 @@ export function Sidebar({
   capturePulse,
   delayedCaptureTrigger,
 }: Props) {
+  const theme = useTheme();
   const { t } = useI18n();
   const [order, setOrder] = useState<SidebarItemId[]>(CANONICAL_ORDER);
+  const [draggingId, setDraggingId] = useState<SidebarItemId | null>(null);
 
   // Hydrate from app.settings.sidebar_order at mount.
   useEffect(() => {
@@ -428,7 +453,12 @@ export function Sidebar({
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
   );
 
+  const handleDragStart = (event: DragStartEvent) => {
+    setDraggingId(event.active.id as SidebarItemId);
+  };
+
   const handleDragEnd = (event: DragEndEvent) => {
+    setDraggingId(null);
     const { active, over } = event;
     if (!over || active.id === over.id) return;
     setOrder((prev) => {
@@ -502,7 +532,15 @@ export function Sidebar({
         overflowX: "hidden",
       }}
     >
-      <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
+      <DndContext
+        sensors={sensors}
+        autoScroll={false}
+        collisionDetection={closestCenter}
+        modifiers={[restrictToVerticalAxis]}
+        onDragStart={handleDragStart}
+        onDragEnd={handleDragEnd}
+        onDragCancel={() => setDraggingId(null)}
+      >
         <SortableContext items={order} strategy={verticalListSortingStrategy}>
           {order.map((id) => (
             <SortableSlot key={id} id={id}>
@@ -510,6 +548,52 @@ export function Sidebar({
             </SortableSlot>
           ))}
         </SortableContext>
+        <DragOverlay dropAnimation={null} modifiers={[restrictToVerticalAxis]}>
+          {draggingId && (() => {
+            const meta = NAV_META[draggingId];
+            const Icon = meta.Icon;
+            return (
+              <div
+                style={{
+                  position: "relative",
+                  width: 36,
+                  height: 36,
+                  margin: "3px 4px",
+                  borderRadius: 8,
+                  background: C.surface3,
+                  border: `1.5px solid ${theme.accent}`,
+                  color: theme.accent,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  boxShadow: `0 6px 18px rgba(0,0,0,0.4), 0 0 0 2px ${hexToRgba(theme.accent, 0.22)}`,
+                  cursor: "grabbing",
+                  pointerEvents: "none",
+                }}
+              >
+                <Icon width={SB_ICON} height={SB_ICON} strokeWidth={theme.iconStroke} />
+                <span
+                  style={{
+                    position: "absolute",
+                    left: 44,
+                    whiteSpace: "nowrap",
+                    padding: "3px 8px",
+                    borderRadius: 6,
+                    background: C.surface3,
+                    border: `1px solid ${C.border}`,
+                    color: C.t1,
+                    fontSize: 11,
+                    fontFamily: theme.fontUI,
+                    fontWeight: 600,
+                    boxShadow: "0 4px 12px rgba(0,0,0,0.35)",
+                  }}
+                >
+                  {t(meta.labelKey)}
+                </span>
+              </div>
+            );
+          })()}
+        </DragOverlay>
       </DndContext>
     </div>
   );

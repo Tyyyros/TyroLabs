@@ -11,6 +11,8 @@ import { AnimatedLogo } from "./AnimatedLogo";
 const win = getCurrentWindow();
 
 interface Props {
+  paused: boolean;
+  onTogglePause: () => void;
   pinned: boolean;
   onPin: () => void;
   search: string;
@@ -20,6 +22,8 @@ interface Props {
 }
 
 export function TitleBar({
+  paused,
+  onTogglePause,
   pinned,
   onPin,
   search,
@@ -189,6 +193,50 @@ export function TitleBar({
         }}
       >
         <div style={{ display: "flex", alignItems: "center", padding: "0 4px", gap: 2 }}>
+          <button
+            type="button"
+            onClick={onTogglePause}
+            title={paused ? t("titlebar.pause.resume") : t("titlebar.pause.suspend")}
+            style={{
+              height: 30,
+              minWidth: 30,
+              padding: paused ? "0 8px" : "0 6px",
+              background: paused ? hexToRgba(C.amber, 0.16) : "transparent",
+              border: paused ? `1px solid ${hexToRgba(C.amber, 0.55)}` : "1px solid transparent",
+              borderRadius: 7,
+              color: paused ? C.amber : C.t2,
+              cursor: "pointer",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 4,
+              transition: "all 0.14s ease",
+              WebkitAppRegion: "no-drag",
+            } as React.CSSProperties}
+            onMouseEnter={(e) => {
+              if (!paused) {
+                e.currentTarget.style.background = C.rowHov;
+                e.currentTarget.style.color = C.t1;
+              }
+            }}
+            onMouseLeave={(e) => {
+              if (!paused) {
+                e.currentTarget.style.background = "transparent";
+                e.currentTarget.style.color = C.t2;
+              }
+            }}
+          >
+            {paused ? (
+              <>
+                <Ic.Pause width={14} height={14} strokeWidth={2.2} />
+                <span style={{ fontSize: 10, fontFamily: theme.fontMono, fontWeight: 700, letterSpacing: "0.04em" }}>
+                  {t("titlebar.pause.badge")}
+                </span>
+              </>
+            ) : (
+              <Ic.Pause width={16} height={16} strokeWidth={theme.iconStroke} />
+            )}
+          </button>
           <WinBtn onClick={onPin} active={pinned} title={t("titlebar.pin")}>
             <Ic.Pin width={17} height={17} strokeWidth={theme.iconStroke} />
           </WinBtn>

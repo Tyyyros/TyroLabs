@@ -1,265 +1,499 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTheme } from "../../lib/theme";
 import { useFlask } from "../../lib/flask-fx";
 import { C, hexToRgba } from "../../lib/colors";
 
+interface Pt2 {
+  x: number;
+  y: number;
+}
+
+interface Pt3 {
+  x: number;
+  y: number;
+  z: number;
+}
+
+interface RGB {
+  r: number;
+  g: number;
+  b: number;
+}
+
+function parseHex(hex: string): RGB {
+  const clean = hex.replace("#", "").trim();
+  const full =
+    clean.length === 3
+      ? clean
+          .split("")
+          .map((c) => c + c)
+          .join("")
+      : clean.padEnd(6, "0").slice(0, 6);
+  return {
+    r: parseInt(full.slice(0, 2), 16) || 59,
+    g: parseInt(full.slice(2, 4), 16) || 130,
+    b: parseInt(full.slice(4, 6), 16) || 246,
+  };
+}
+
+function mixRgb(a: RGB, b: RGB, t: number): RGB {
+  const k = Math.max(0, Math.min(1, t));
+  return {
+    r: a.r + (b.r - a.r) * k,
+    g: a.g + (b.g - a.g) * k,
+    b: a.b + (b.b - a.b) * k,
+  };
+}
+
+function toCss(c: RGB, alpha = 1): string {
+  const r = Math.max(0, Math.min(255, Math.round(c.r)));
+  const g = Math.max(0, Math.min(255, Math.round(c.g)));
+  const b = Math.max(0, Math.min(255, Math.round(c.b)));
+  return alpha >= 0.999 ? `rgb(${r},${g},${b})` : `rgba(${r},${g},${b},${alpha.toFixed(3)})`;
+}
+
+function cubicPoint(p0: Pt2, p1: Pt2, p2: Pt2, p3: Pt2, t: number): Pt2 {
+  const u = 1 - t;
+  const u2 = u * u;
+  const t2 = t * t;
+  return {
+    x: u2 * u * p0.x + 3 * u2 * t * p1.x + 3 * u * t2 * p2.x + t2 * t * p3.x,
+    y: u2 * u * p0.y + 3 * u2 * t * p1.y + 3 * u * t2 * p2.y + t2 * t * p3.y,
+  };
+}
+
 /**
- * Logo TyroLabs — fiole Erlenmeyer interactive dans un badge verre + wordmark typographique.
- * - Se remplit progressivement à chaque copie effectuée dans l'application (avec particule
- *   volante depuis l'élément copié jusqu'au goulot + bulles de mélange à l'impact).
- * - Au survol : la fiole pivote pour vider son contenu et reste renversée tant que la souris
- *   reste dessus ; au retrait, elle se redresse à vide, prête pour les prochaines copies.
+ * Contour 2D haute précision de l'étoile organique 8 branches TyroLabs
+ * dans [-1, 1] (sens horaire en coordonnées écran Y vers le bas).
+ */
+function buildStarContour(): Pt2[] {
+  const P = (x: number, y: number): Pt2 => ({
+    x: (x - 500) / 485,
+    y: (y - 500) / 485,
+  });
+
+  const pts: Pt2[] = [];
+  const pushCubic = (a: Pt2, b: Pt2, c: Pt2, d: Pt2, steps: number) => {
+    for (let i = 0; i < steps; i++) {
+      pts.push(cubicPoint(a, b, c, d, i / steps));
+    }
+  };
+  const pushLine = (a: Pt2, b: Pt2, steps: number) => {
+    for (let i = 0; i < steps; i++) {
+      const t = i / steps;
+      pts.push({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+    }
+  };
+
+  pushCubic(P(475, 56), P(475, 20), P(525, 20), P(525, 56), 6);
+  pushLine(P(525, 56), P(525, 312), 2);
+  pushCubic(P(525, 312), P(528, 396), P(572, 405), P(654, 365), 6);
+  pushLine(P(654, 365), P(870, 260), 2);
+  pushCubic(P(870, 260), P(904, 243), P(926, 287), P(892, 304), 6);
+  pushLine(P(892, 304), P(716, 392), 2);
+  pushCubic(P(716, 392), P(656, 424), P(660, 474), P(732, 476), 6);
+  pushLine(P(732, 476), P(944, 476), 2);
+  pushCubic(P(944, 476), P(982, 476), P(982, 524), P(944, 524), 6);
+  pushLine(P(944, 524), P(732, 524), 2);
+  pushCubic(P(732, 524), P(660, 526), P(656, 576), P(716, 608), 6);
+  pushLine(P(716, 608), P(892, 696), 2);
+  pushCubic(P(892, 696), P(926, 713), P(904, 757), P(870, 740), 6);
+  pushLine(P(870, 740), P(654, 635), 2);
+  pushCubic(P(654, 635), P(572, 595), P(528, 604), P(525, 688), 6);
+  pushLine(P(525, 688), P(525, 944), 2);
+  pushCubic(P(525, 944), P(525, 980), P(475, 980), P(475, 944), 6);
+  pushLine(P(475, 944), P(475, 688), 2);
+  pushCubic(P(475, 688), P(472, 604), P(428, 595), P(346, 635), 6);
+  pushLine(P(346, 635), P(130, 740), 2);
+  pushCubic(P(130, 740), P(96, 757), P(74, 713), P(108, 696), 6);
+  pushLine(P(108, 696), P(284, 608), 2);
+  pushCubic(P(284, 608), P(344, 576), P(340, 526), P(268, 524), 6);
+  pushLine(P(268, 524), P(56, 524), 2);
+  pushCubic(P(56, 524), P(18, 524), P(18, 476), P(56, 476), 6);
+  pushLine(P(56, 476), P(268, 476), 2);
+  pushCubic(P(268, 476), P(340, 474), P(344, 424), P(284, 392), 6);
+  pushLine(P(284, 392), P(108, 304), 2);
+  pushCubic(P(108, 304), P(74, 287), P(96, 243), P(130, 260), 6);
+  pushLine(P(130, 260), P(346, 365), 2);
+  pushCubic(P(346, 365), P(428, 405), P(472, 396), P(475, 312), 6);
+  pushLine(P(475, 312), P(475, 56), 2);
+
+  return pts;
+}
+
+const STAR_CONTOUR: Pt2[] = buildStarContour();
+const EDGE_NORMALS: Pt2[] = STAR_CONTOUR.map((a, i) => {
+  const b = STAR_CONTOUR[(i + 1) % STAR_CONTOUR.length];
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len = Math.hypot(dx, dy) || 1;
+  return { x: dy / len, y: -dx / len };
+});
+
+// Normales lissées par sommet (moyenne des 2 arêtes adjacentes) pour un biseau arrondi sans cassure.
+const VERTEX_NORMALS: Pt2[] = STAR_CONTOUR.map((_, i) => {
+  const nPrev = EDGE_NORMALS[(i - 1 + STAR_CONTOUR.length) % STAR_CONTOUR.length];
+  const nNext = EDGE_NORMALS[i];
+  const nx = nPrev.x + nNext.x;
+  const ny = nPrev.y + nNext.y;
+  const len = Math.hypot(nx, ny) || 1;
+  return { x: nx / len, y: ny / len };
+});
+
+// Profil 3D affiné à bords arrondis (4 anneaux : cap avant → épaule arrondie avant →
+// épaule arrondie arrière → cap arrière).
+const RING_SPECS: ReadonlyArray<{ inset: number; z: number }> = [
+  { inset: 0.019, z: 0.105 }, // 0 : face avant (légèrement rentrée pour le biseau)
+  { inset: 0.004, z: 0.064 }, // 1 : épaule arrondie avant
+  { inset: 0.004, z: -0.064 }, // 2 : épaule arrondie arrière
+  { inset: 0.019, z: -0.105 }, // 3 : face arrière
+];
+
+// Les 3 bandes latérales formant le profil arrondi (biseau avant, flanc fin, biseau arrière)
+const BAND_SPECS: ReadonlyArray<{ r0: number; r1: number; nxy: number; nz: number }> = [
+  { r0: 0, r1: 1, nxy: 0.66, nz: 0.75 }, // biseau arrondi avant
+  { r0: 1, r1: 2, nxy: 1.0, nz: 0.0 }, // tranche centrale fine
+  { r0: 2, r1: 3, nxy: 0.66, nz: -0.75 }, // biseau arrondi arrière
+];
+
+const RING_LOCAL: Pt3[][] = RING_SPECS.map((spec) =>
+  STAR_CONTOUR.map((pt, i) => ({
+    x: pt.x - VERTEX_NORMALS[i].x * spec.inset,
+    y: pt.y - VERTEX_NORMALS[i].y * spec.inset,
+    z: spec.z,
+  })),
+);
+
+const LIGHT_KEY: Pt3 = (() => {
+  const x = -0.4, y = -0.5, z = 0.77;
+  const l = Math.hypot(x, y, z);
+  return { x: x / l, y: y / l, z: z / l };
+})();
+
+const LIGHT_RIM: Pt3 = (() => {
+  const x = 0.64, y = 0.36, z = 0.68;
+  const l = Math.hypot(x, y, z);
+  return { x: x / l, y: y / l, z: z / l };
+})();
+
+const HALF_VEC: Pt3 = (() => {
+  const x = LIGHT_KEY.x, y = LIGHT_KEY.y, z = LIGHT_KEY.z + 1;
+  const l = Math.hypot(x, y, z);
+  return { x: x / l, y: y / l, z: z / l };
+})();
+
+function rotatePoint(p: Pt3, cosY: number, sinY: number, cosX: number, sinX: number): Pt3 {
+  const x1 = p.x * cosY + p.z * sinY;
+  const z1 = -p.x * sinY + p.z * cosY;
+  const y2 = p.y * cosX - z1 * sinX;
+  const z2 = p.y * sinX + z1 * cosX;
+  return { x: x1, y: y2, z: z2 };
+}
+
+/**
+ * Logo TyroLabs — modèle 3D extrudé fin à bords arrondis (chanfrein 3D adouci,
+ * éclairage Lambert + spéculaire Phong) adapté aux couleurs du thème actif.
  */
 export function AnimatedLogo() {
   const theme = useTheme();
-  const { fillLevel, mixPulse, pourFlask } = useFlask();
+  const { mixPulse } = useFlask();
   const [hover, setHover] = useState(false);
-  const [pourKey, setPourKey] = useState(0);
-  const [hadLiquidOnHover, setHadLiquidOnHover] = useState(false);
-  const [justMixed, setJustMixed] = useState(false);
-  const drainTimerRef = useRef<number | null>(null);
-  const mixTimerRef = useRef<number | null>(null);
+  const [pulsing, setPulsing] = useState(false);
 
-  const rawId = useId().replace(/:/g, "");
-  const clipId = `tyro-flask-clip-${rawId}`;
-  const gradId = `tyro-flask-grad-${rawId}`;
-  const isLight = Boolean(theme.light);
-  const secondary = theme.accentSecondary ?? theme.accent;
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const pulseTimerRef = useRef<number | null>(null);
+  const hoverRef = useRef(false);
+  const themeRef = useRef({
+    accent: parseHex(theme.accent),
+    secondary: parseHex(theme.accentSecondary ?? theme.accent),
+    isLight: Boolean(theme.light),
+  });
 
-  // Bref éclat visuel + bulles de mélange lorsqu'un élément copié plonge dans la fiole.
+  useEffect(() => {
+    themeRef.current = {
+      accent: parseHex(theme.accent),
+      secondary: parseHex(theme.accentSecondary ?? theme.accent),
+      isLight: Boolean(theme.light),
+    };
+  }, [theme.accent, theme.accentSecondary, theme.light]);
+
+  useEffect(() => {
+    hoverRef.current = hover;
+  }, [hover]);
+
   useEffect(() => {
     if (mixPulse === 0) return;
-    setJustMixed(true);
-    if (mixTimerRef.current) window.clearTimeout(mixTimerRef.current);
-    mixTimerRef.current = window.setTimeout(() => {
-      setJustMixed(false);
-      mixTimerRef.current = null;
-    }, 650);
+    setPulsing(true);
+    if (pulseTimerRef.current) window.clearTimeout(pulseTimerRef.current);
+    pulseTimerRef.current = window.setTimeout(() => {
+      setPulsing(false);
+      pulseTimerRef.current = null;
+    }, 440);
   }, [mixPulse]);
 
   useEffect(() => {
     return () => {
-      if (drainTimerRef.current) window.clearTimeout(drainTimerRef.current);
-      if (mixTimerRef.current) window.clearTimeout(mixTimerRef.current);
+      if (pulseTimerRef.current) window.clearTimeout(pulseTimerRef.current);
     };
   }, []);
 
-  const handleEnter = () => {
-    const hasLiquid = fillLevel > 0.04;
-    setHadLiquidOnHover(hasLiquid);
-    setHover(true);
-    if (hasLiquid) {
-      setPourKey((k) => k + 1);
-      if (drainTimerRef.current) window.clearTimeout(drainTimerRef.current);
-      drainTimerRef.current = window.setTimeout(() => {
-        pourFlask();
-        drainTimerRef.current = null;
-      }, 120);
-    }
-  };
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
 
-  const handleLeave = () => {
-    setHover(false);
-    if (drainTimerRef.current) {
-      window.clearTimeout(drainTimerRef.current);
-      drainTimerRef.current = null;
-    }
-  };
+    const LOGICAL = 28;
+    const dpr = Math.min(3, window.devicePixelRatio || 1);
+    canvas.width = Math.round(LOGICAL * dpr);
+    canvas.height = Math.round(LOGICAL * dpr);
 
-  // Mapping précis du niveau [0..1] vers le translateY du liquide dans le clipPath :
-  // 0 → 10.6px (vide sous le fond), 1 → -2.6px (rempli jusqu'au col).
-  const liquidY = hover ? 10.6 : 10.6 - fillLevel * 13.2;
+    const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    const CAM_DIST = 4.6;
+    const TILT_X = 0.14;
+    const cosX = Math.cos(TILT_X);
+    const sinX = Math.sin(TILT_X);
+
+    const N = STAR_CONTOUR.length;
+    const projRings: Pt3[][] = RING_SPECS.map(() => new Array<Pt3>(N));
+    const quads: Array<{
+      r0: number;
+      r1: number;
+      idx: number;
+      avgZ: number;
+      nx: number;
+      ny: number;
+      nz: number;
+    }> = [];
+
+    let angleY = 0.45;
+    let lastTs = performance.now();
+    let rafId = 0;
+
+    const drawFrame = (aY: number) => {
+      const { accent, secondary, isLight } = themeRef.current;
+      const white: RGB = { r: 255, g: 255, b: 255 };
+      const deepShade: RGB = isLight
+        ? mixRgb(accent, { r: 12, g: 20, b: 40 }, 0.52)
+        : mixRgb(accent, { r: 8, g: 14, b: 30 }, 0.64);
+      const brightTint: RGB = mixRgb(accent, white, isLight ? 0.28 : 0.5);
+
+      ctx.save();
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, LOGICAL, LOGICAL);
+
+      const cx = LOGICAL * 0.5;
+      const cy = LOGICAL * 0.5;
+      const scalePx = LOGICAL * 0.43;
+
+      const cosY = Math.cos(aY);
+      const sinY = Math.sin(aY);
+
+      // Projection des 4 anneaux du profil 3D arrondi
+      for (let r = 0; r < RING_LOCAL.length; r++) {
+        const ring = RING_LOCAL[r];
+        const out = projRings[r];
+        for (let i = 0; i < N; i++) {
+          const rot = rotatePoint(ring[i], cosY, sinY, cosX, sinX);
+          const p = CAM_DIST / (CAM_DIST - rot.z);
+          out[i] = { x: cx + rot.x * p * scalePx, y: cy + rot.y * p * scalePx, z: rot.z };
+        }
+      }
+
+      // 1) Collecte et tri en profondeur des 3 bandes (biseaux arrondis + tranche fine)
+      quads.length = 0;
+      for (let b = 0; b < BAND_SPECS.length; b++) {
+        const band = BAND_SPECS[b];
+        const p0 = projRings[band.r0];
+        const p1 = projRings[band.r1];
+        for (let i = 0; i < N; i++) {
+          const next = (i + 1) % N;
+          const n2 = EDGE_NORMALS[i];
+          const rn = rotatePoint(
+            { x: n2.x * band.nxy, y: n2.y * band.nxy, z: band.nz },
+            cosY,
+            sinY,
+            cosX,
+            sinX,
+          );
+          if (rn.z < -0.14) continue;
+          const avgZ = (p0[i].z + p0[next].z + p1[i].z + p1[next].z) * 0.25;
+          quads.push({
+            r0: band.r0,
+            r1: band.r1,
+            idx: i,
+            avgZ,
+            nx: rn.x,
+            ny: rn.y,
+            nz: rn.z,
+          });
+        }
+      }
+      quads.sort((a, b) => a.avgZ - b.avgZ);
+
+      for (let q = 0; q < quads.length; q++) {
+        const sq = quads[q];
+        const p0 = projRings[sq.r0];
+        const p1 = projRings[sq.r1];
+        const i = sq.idx;
+        const next = (i + 1) % N;
+
+        const diff = Math.max(0, sq.nx * LIGHT_KEY.x + sq.ny * LIGHT_KEY.y + sq.nz * LIGHT_KEY.z);
+        const rim = Math.max(0, sq.nx * LIGHT_RIM.x + sq.ny * LIGHT_RIM.y + sq.nz * LIGHT_RIM.z);
+        const ndoth = Math.max(0, sq.nx * HALF_VEC.x + sq.ny * HALF_VEC.y + sq.nz * HALF_VEC.z);
+        const spec = Math.pow(ndoth, 12);
+
+        let col = mixRgb(deepShade, accent, 0.34 + diff * 0.66);
+        col = mixRgb(col, secondary, rim * 0.38);
+        col = mixRgb(col, white, spec * 0.68);
+        const css = toCss(col);
+
+        ctx.beginPath();
+        ctx.moveTo(p0[i].x, p0[i].y);
+        ctx.lineTo(p0[next].x, p0[next].y);
+        ctx.lineTo(p1[next].x, p1[next].y);
+        ctx.lineTo(p1[i].x, p1[i].y);
+        ctx.closePath();
+        ctx.fillStyle = css;
+        ctx.fill();
+        ctx.strokeStyle = css;
+        ctx.lineWidth = 0.5;
+        ctx.stroke();
+      }
+
+      // 2) Face visible vers la caméra (transition douce avec le biseau arrondi, sans contour dur)
+      const frontNormal = rotatePoint({ x: 0, y: 0, z: 1 }, cosY, sinY, cosX, sinX);
+      const useFront = frontNormal.z >= 0;
+      const capPts = useFront ? projRings[0] : projRings[3];
+      const capN = useFront
+        ? frontNormal
+        : { x: -frontNormal.x, y: -frontNormal.y, z: -frontNormal.z };
+
+      if (capN.z > 0.01) {
+        const capDiff = Math.max(
+          0,
+          capN.x * LIGHT_KEY.x + capN.y * LIGHT_KEY.y + capN.z * LIGHT_KEY.z,
+        );
+        const capH = Math.max(
+          0,
+          capN.x * HALF_VEC.x + capN.y * HALF_VEC.y + capN.z * HALF_VEC.z,
+        );
+        const capSpec = Math.pow(capH, 10);
+
+        const sheenShift = Math.sin(aY) * LOGICAL * 0.24;
+        const grad = ctx.createLinearGradient(
+          2 + sheenShift,
+          2,
+          LOGICAL - 2 + sheenShift,
+          LOGICAL - 2,
+        );
+        const topCol = mixRgb(brightTint, white, capSpec * 0.5);
+        const midCol = mixRgb(deepShade, accent, 0.4 + capDiff * 0.6);
+        const botCol = mixRgb(deepShade, secondary, 0.36 + capDiff * 0.64);
+        grad.addColorStop(0, toCss(topCol));
+        grad.addColorStop(0.52, toCss(midCol));
+        grad.addColorStop(1, toCss(botCol));
+
+        ctx.beginPath();
+        ctx.moveTo(capPts[0].x, capPts[0].y);
+        for (let i = 1; i < N; i++) {
+          ctx.lineTo(capPts[i].x, capPts[i].y);
+        }
+        ctx.closePath();
+        ctx.fillStyle = grad;
+        ctx.fill();
+
+        // Reflet interne adouci (effet bombé / coussin)
+        const coreGrad = ctx.createRadialGradient(
+          cx - 1.2,
+          cy - 1.2,
+          0.3,
+          cx,
+          cy,
+          LOGICAL * 0.3,
+        );
+        coreGrad.addColorStop(0, toCss(white, (isLight ? 0.38 : 0.52) * (0.5 + 0.5 * capDiff)));
+        coreGrad.addColorStop(1, toCss(accent, 0));
+        ctx.fillStyle = coreGrad;
+        ctx.fill();
+      }
+
+      ctx.restore();
+    };
+
+    if (reducedMotion) {
+      drawFrame(0.45);
+      return;
+    }
+
+    const loop = (now: number) => {
+      const dt = Math.min(0.05, (now - lastTs) / 1000);
+      lastTs = now;
+      if (!document.hidden) {
+        const speed = hoverRef.current ? 1.35 : 0.78;
+        angleY = (angleY + dt * speed) % (Math.PI * 2);
+        drawFrame(angleY);
+      }
+      rafId = requestAnimationFrame(loop);
+    };
+
+    drawFrame(angleY);
+    rafId = requestAnimationFrame(loop);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+    };
+  }, []);
+
+  const isLight = Boolean(theme.light);
+  const accent = theme.accent;
 
   return (
     <div
       className="tyro-logo"
       data-hovered={hover ? "1" : "0"}
-      onMouseEnter={handleEnter}
-      onMouseLeave={handleLeave}
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
       style={{
         display: "inline-flex",
         alignItems: "center",
-        gap: 9,
+        gap: 8,
         cursor: "default",
         pointerEvents: "auto",
         userSelect: "none",
         flexShrink: 0,
       }}
     >
-      {/* Lab glass badge — cible de l'animation des éléments copiés */}
+      {/* Modèle 3D extrudé fin à bords arrondis de l'étoile TyroLabs */}
       <div
         data-tyro-flask-target="1"
-        className="tyro-logo-badge"
         style={{
           width: 28,
           height: 28,
-          borderRadius: 8,
           position: "relative",
           display: "flex",
           alignItems: "center",
           justifyContent: "center",
-          background:
-            hover || justMixed
-              ? `linear-gradient(135deg, ${hexToRgba(theme.accent, isLight ? 0.2 : 0.24)} 0%, ${hexToRgba(secondary, isLight ? 0.09 : 0.12)} 100%)`
-              : `linear-gradient(135deg, ${hexToRgba(theme.accent, isLight ? 0.12 : 0.14)} 0%, ${hexToRgba(theme.accent, 0.03)} 100%)`,
-          border: `1px solid ${
-            hover || justMixed
-              ? hexToRgba(theme.accent, 0.72)
-              : hexToRgba(theme.accent, isLight ? 0.28 : 0.26)
-          }`,
-          boxShadow:
-            hover || justMixed
-              ? `0 0 15px ${hexToRgba(theme.accent, isLight ? 0.25 : 0.36)}, inset 0 1px 0 rgba(255,255,255,${isLight ? 0.75 : 0.18})`
-              : `inset 0 1px 0 rgba(255,255,255,${isLight ? 0.6 : 0.08})`,
-          transition: "border-color 0.22s ease, box-shadow 0.26s ease, background 0.22s ease",
-          animation: justMixed ? "tyro-flask-mix-pop 0.36s cubic-bezier(0.22, 1, 0.36, 1)" : "none",
-          overflow: "hidden",
           flexShrink: 0,
+          animation: pulsing ? "tyro-star-pulse 0.42s cubic-bezier(0.22, 1, 0.36, 1)" : "none",
         }}
       >
-        <svg width="22" height="22" viewBox="0 0 28 28" fill="none" style={{ overflow: "visible" }}>
-          <defs>
-            <clipPath id={clipId}>
-              <path d="M11.6 10.6 L16.4 10.6 L21.1 20.6 Q21.9 22.4 19.9 22.4 L8.1 22.4 Q6.1 22.4 6.9 20.6 Z" />
-            </clipPath>
-            <linearGradient id={gradId} x1="0" y1="0" x2="1" y2="1">
-              <stop offset="0%" stopColor={theme.accent} />
-              <stop offset="100%" stopColor={secondary} />
-            </linearGradient>
-          </defs>
-
-          {/* Gouttes qui tombent quand on renverse une fiole non vide */}
-          {hover && hadLiquidOnHover && (
-            <g key={`pour-${pourKey}`}>
-              <circle
-                cx="22.6"
-                cy="14.5"
-                r="1.35"
-                fill={theme.accent}
-                style={{
-                  opacity: 0,
-                  animation: "tyro-flask-drop-1 0.65s ease-in forwards",
-                }}
-              />
-              <circle
-                cx="21.7"
-                cy="15.2"
-                r="1.05"
-                fill={secondary}
-                style={{
-                  opacity: 0,
-                  animation: "tyro-flask-drop-2 0.72s ease-in forwards",
-                }}
-              />
-            </g>
-          )}
-
-          {/* Fiole Erlenmeyer : reste renversée tant que la souris est dessus */}
-          <g
-            style={{
-              transformOrigin: "14px 15px",
-              transform: hover ? "rotate(112deg) translate(0.5px, -1px)" : "rotate(0deg)",
-              transition: hover
-                ? "transform 0.42s cubic-bezier(0.32, 0, 0.22, 1)"
-                : "transform 0.48s cubic-bezier(0.22, 1, 0.36, 1)",
-            }}
-          >
-            {/* Liquide et bulles clippés à l'intérieur du verre */}
-            <g clipPath={`url(#${clipId})`}>
-              <g
-                style={{
-                  transform: `translateY(${liquidY.toFixed(2)}px)`,
-                  transition: hover
-                    ? "transform 0.5s ease-in 0.08s"
-                    : "transform 0.55s cubic-bezier(0.22, 1, 0.36, 1)",
-                }}
-              >
-                <path
-                  d="M4 13.8 Q10 12.9 14 13.8 T24 13.8 L24 26 L4 26 Z"
-                  fill={`url(#${gradId})`}
-                  opacity={isLight ? 0.88 : 0.92}
-                />
-                <path
-                  d="M5 13.9 Q10 13 14 13.9 T23 13.9"
-                  stroke="rgba(255,255,255,0.48)"
-                  strokeWidth="0.9"
-                  fill="none"
-                />
-              </g>
-
-              {/* Bulles de mélange déclenchées à chaque copie reçue */}
-              {!hover && mixPulse > 0 && (
-                <g key={`mix-${mixPulse}`}>
-                  <circle
-                    cx="12.2"
-                    cy="20.2"
-                    r="1.1"
-                    fill="#FFFFFF"
-                    style={{
-                      opacity: 0,
-                      animation: "tyro-flask-bubble-a 0.75s ease-out forwards",
-                    }}
-                  />
-                  <circle
-                    cx="16.0"
-                    cy="20.6"
-                    r="0.85"
-                    fill="#FFFFFF"
-                    style={{
-                      opacity: 0,
-                      animation: "tyro-flask-bubble-b 0.82s ease-out 0.1s forwards",
-                    }}
-                  />
-                </g>
-              )}
-
-              {/* Micro-bulle calme au repos uniquement s'il y a du liquide */}
-              {!hover && fillLevel > 0.15 && (
-                <circle
-                  cx="15.3"
-                  cy="20.2"
-                  r="0.8"
-                  fill="#FFFFFF"
-                  style={{
-                    animation: "tyro-flask-idle-bubble 4s ease-in-out infinite",
-                  }}
-                />
-              )}
-            </g>
-
-            {/* Contour en verre */}
-            <path
-              d="M11.2 5.4 V10.6 L6.3 20.8 Q5.3 22.9 7.8 22.9 H20.2 Q22.7 22.9 21.7 20.8 L16.8 10.6 V5.4"
-              stroke={isLight ? "#1E293B" : "#F4F4F5"}
-              strokeWidth="1.55"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              opacity={isLight ? 0.85 : 0.92}
-            />
-            {/* Col */}
-            <line
-              x1="9.8"
-              y1="5.4"
-              x2="18.2"
-              y2="5.4"
-              stroke={isLight ? "#1E293B" : "#F4F4F5"}
-              strokeWidth="1.55"
-              strokeLinecap="round"
-              opacity={isLight ? 0.85 : 0.92}
-            />
-            {/* Reflet spéculaire du verre */}
-            <path
-              d="M11.6 13.4 L8.9 19.2"
-              stroke="#FFFFFF"
-              strokeWidth="1"
-              strokeLinecap="round"
-              opacity={isLight ? 0.65 : 0.35}
-            />
-          </g>
-        </svg>
+        <canvas
+          ref={canvasRef}
+          style={{
+            width: 28,
+            height: 28,
+            display: "block",
+            filter: `drop-shadow(0 0 ${hover || pulsing ? 7 : 4}px ${hexToRgba(
+              accent,
+              isLight ? (hover || pulsing ? 0.38 : 0.2) : hover || pulsing ? 0.62 : 0.36,
+            )})`,
+            transition: "filter 0.25s ease",
+          }}
+        />
       </div>
 
-      {/* Crisp wordmark — untouched, fixed width */}
+      {/* Crisp wordmark — fixed width */}
       <div
         className="tyro-logo-wordmark"
         style={{
@@ -275,11 +509,11 @@ export function AnimatedLogo() {
         <span
           style={{
             fontWeight: 500,
-            color: theme.accent,
-            opacity: hover || justMixed ? 1 : 0.86,
+            color: accent,
+            opacity: hover || pulsing ? 1 : 0.88,
             textShadow:
-              hover || justMixed
-                ? `0 0 12px ${hexToRgba(theme.accent, isLight ? 0.25 : 0.42)}`
+              hover || pulsing
+                ? `0 0 12px ${hexToRgba(accent, isLight ? 0.24 : 0.44)}`
                 : "none",
             transition: "opacity 0.2s ease, text-shadow 0.24s ease",
           }}

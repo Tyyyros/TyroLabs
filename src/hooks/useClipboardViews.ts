@@ -125,10 +125,12 @@ function pinnedFirst<T extends { pinned: boolean }>(clips: T[]): T[] {
 function filterByQuery(clips: AnyClip[], query: string) {
   if (!query) return clips;
   return clips.filter((clip) => {
-    if (clip.type !== "image") return clip.text.toLowerCase().includes(query);
+    const srcMatch = (clip.source_app || "").toLowerCase().includes(query);
+    if (clip.type !== "image") return clip.text.toLowerCase().includes(query) || srcMatch;
     return (
       (clip.text || "").toLowerCase().includes(query) ||
-      clip.hash.toLowerCase().includes(query)
+      clip.hash.toLowerCase().includes(query) ||
+      srcMatch
     );
   });
 }

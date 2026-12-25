@@ -3,6 +3,7 @@
 //! (persistance, system tray, primitives OS, etc.).
 
 pub mod app_settings;
+pub mod backup;
 pub mod store;
 pub mod system;
 pub mod tray;

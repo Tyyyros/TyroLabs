@@ -6,6 +6,24 @@ import type { CopyOrigin } from "../lib/flask-fx";
 
 const IMAGE_EXT_RE = /\.(png|jpe?g|jfif|gif|webp|bmp|tiff?|ico|avif)$/i;
 
+let internalDragOutActive = false;
+let internalDragOutEndedAt = 0;
+
+/**
+ * Marque qu'un drag-out natif OS depuis TyroLabs est en cours (ou vient tout
+ * juste de finir) afin de ne pas ré-afficher l'overlay de drop externe.
+ */
+export function setInternalNativeDragActive(active: boolean) {
+  internalDragOutActive = active;
+  if (!active) {
+    internalDragOutEndedAt = Date.now();
+  }
+}
+
+function isSuppressingExternalDrop(): boolean {
+  return internalDragOutActive || Date.now() - internalDragOutEndedAt < 600;
+}
+
 function isImagePath(p: string): boolean {
   return IMAGE_EXT_RE.test(p.trim());
 }
@@ -179,6 +197,7 @@ export function useExternalImageDrop({
 
     win
       .onDragDropEvent(async (event) => {
+        if (isSuppressingExternalDrop()) return;
         const payload = event.payload;
         if (payload.type === "enter" || payload.type === "over") {
           const paths = "paths" in payload ? payload.paths : [];
@@ -231,14 +250,14 @@ export function useExternalImageDrop({
       target instanceof Element && Boolean(target.closest(".tyrolabs-rte-content"));
 
     const onDragEnter = (e: DragEvent) => {
-      if (insideNoteEditor(e.target)) return;
+      if (isSuppressingExternalDrop() || insideNoteEditor(e.target)) return;
       if (!isLikelyExternalDrag(e.dataTransfer)) return;
       dragDepthRef.current += 1;
       setIsDraggingExternal(true);
     };
 
     const onDragOver = (e: DragEvent) => {
-      if (insideNoteEditor(e.target)) return;
+      if (isSuppressingExternalDrop() || insideNoteEditor(e.target)) return;
       if (!isLikelyExternalDrag(e.dataTransfer)) return;
       e.preventDefault();
       if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
@@ -257,7 +276,7 @@ export function useExternalImageDrop({
       dragDepthRef.current = 0;
       setIsDraggingExternal(false);
 
-      if (insideNoteEditor(e.target)) return;
+      if (isSuppressingExternalDrop() || insideNoteEditor(e.target)) return;
       if (!e.dataTransfer) return;
 
       // Évite le double traitement si Tauri onDragDropEvent vient déjà de gérer des fichiers locaux.

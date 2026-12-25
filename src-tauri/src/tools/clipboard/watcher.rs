@@ -14,6 +14,7 @@ use crate::tools::clipboard::storage::{
 #[cfg(windows)]
 use crate::tools::clipboard::win_files::{
     clipboard_sequence_number, get_clipboard_image_bytes, get_clipboard_image_files,
+    get_foreground_app_info, is_clipboard_excluded_by_format, is_password_manager,
 };
 
 /// Processus partagé pour ajouter une image (RGBA brut) à l'historique :
@@ -27,6 +28,7 @@ fn process_image_clip(
     rgba_bytes: &[u8],
     width: u32,
     height: u32,
+    source_app: Option<String>,
 ) -> bool {
     let img_hash = hash_image_bytes(rgba_bytes);
     if img_hash == *last_image_hash {
@@ -90,6 +92,7 @@ fn process_image_clip(
         hue: Some(hue),
         collection_id: None,
         sort_order: 0,
+        source_app,
     };
 
     let mut history = state.clips.lock().expect("clips lock poisoned");
@@ -191,13 +194,54 @@ pub fn start_clipboard_watcher(
                 }
             }
 
+            // Vérification pause + confidentialité avant toute lecture du contenu.
+            let settings_now = {
+                let state = app.state::<ClipboardState>();
+                let cfg = state
+                    .settings
+                    .lock()
+                    .expect("clipboard settings lock poisoned")
+                    .clone();
+                cfg
+            };
+            if !settings_now.capture_enabled {
+                continue;
+            }
+
+            let mut detected_source_app: Option<String> = None;
+            #[cfg(windows)]
+            {
+                if is_clipboard_excluded_by_format() {
+                    continue;
+                }
+                if let Some(fg) = get_foreground_app_info() {
+                    if is_password_manager(&fg) {
+                        continue;
+                    }
+                    if settings_now.track_source_app
+                        && !fg.exe_lower.contains("tyrolabs")
+                        && !fg.display_name.is_empty()
+                    {
+                        detected_source_app = Some(fg.display_name);
+                    }
+                }
+            }
+
             // 1) Bitmap clipboard data (CF_BITMAP / CF_DIB) — apps qui copient
             //    une image en mémoire (browsers, Snipping Tool, Paint…).
             if let Ok(img) = clipboard.get_image() {
                 let w = img.width as u32;
                 let h = img.height as u32;
                 let bytes = img.bytes.into_owned();
-                if process_image_clip(&app, &suppress, &mut last_image_hash, &bytes, w, h) {
+                if process_image_clip(
+                    &app,
+                    &suppress,
+                    &mut last_image_hash,
+                    &bytes,
+                    w,
+                    h,
+                    detected_source_app.clone(),
+                ) {
                     continue;
                 }
                 // Bitmap présent mais doublon : on ne tente pas le texte
@@ -225,6 +269,7 @@ pub fn start_clipboard_watcher(
                             rgba.as_raw(),
                             w,
                             h,
+                            detected_source_app.clone(),
                         ) {
                             continue;
                         }
@@ -266,6 +311,7 @@ pub fn start_clipboard_watcher(
                                     rgba.as_raw(),
                                     w,
                                     h,
+                                    detected_source_app.clone(),
                                 ) {
                                     continue;
                                 }
@@ -333,6 +379,7 @@ pub fn start_clipboard_watcher(
                 hue: None,
                 collection_id: None,
                 sort_order: 0,
+                source_app: detected_source_app,
             };
 
             history.insert(0, clip.clone());

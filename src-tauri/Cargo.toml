@@ -1,6 +1,6 @@
 [package]
 name = "tyrolabs-toolbox"
-version = "0.4.1"
+version = "0.5.0"
 description = "TyroLabs — clipboard manager & toolbox"
 authors = ["Tyyyros"]
 edition = "2021"
@@ -22,7 +22,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 image = "0.25.10"
 chrono = "0.4.44"
-windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_Graphics_Dwm", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Graphics_Imaging", "Media_Ocr", "Security_Cryptography", "Storage_Streams", "Foundation", "Foundation_Collections"] }
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_Input_KeyboardAndMouse", "Win32_Graphics_Dwm", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Threading", "Graphics_Imaging", "Media_Ocr", "Security_Cryptography", "Storage_Streams", "Foundation", "Foundation_Collections"] }
 windows-future = "0.3"
 screenshots = "0.8.10"
 sysinfo = "0.38.4"
@@ -30,6 +30,8 @@ rand = "0.8"
 zxcvbn = "3"
 local-ip-address = "0.6"
 ureq = { version = "2.10", features = ["json", "tls"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+drag = "2"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-autostart = "2"

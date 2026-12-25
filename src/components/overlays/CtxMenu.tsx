@@ -13,6 +13,8 @@ export interface CtxHandlers {
   copyPlain?: () => void;
   translate?: () => void;
   open?: () => void;
+  viewImage?: () => void;
+  ocrImage?: () => void;
   addToNote: () => void;
 }
 
@@ -35,8 +37,8 @@ interface RowDef {
 export function CtxMenu({ x, y, item, itemType, selectedCount = 1, handlers }: Props) {
   const theme = useTheme();
   const { t } = useI18n();
-  const menuW = 228;
-  const menuH = 290;
+  const menuW = 236;
+  const menuH = 340;
   const ax = Math.max(8, Math.min(x, window.innerWidth - menuW - 8));
   const ay = Math.max(8, Math.min(y, window.innerHeight - menuH - 8));
 
@@ -64,8 +66,10 @@ export function CtxMenu({ x, y, item, itemType, selectedCount = 1, handlers }: P
 
   let rows: (RowDef | null)[];
   if (itemType === "text") {
+    const copyLabel =
+      selectedCount > 1 ? t("ctx.copyMerged", { n: selectedCount }) : t("ctx.copy");
     rows = [
-      { label: t("ctx.copy"), icon: <Ic.Copy width={16} height={16} strokeWidth={2} />, action: handlers.copy },
+      { label: copyLabel, icon: <Ic.Copy width={16} height={16} strokeWidth={2} />, action: handlers.copy },
       { label: t("ctx.edit"), icon: <Ic.Edit width={16} height={16} strokeWidth={2} />, action: handlers.edit },
       { label: pinLabel, icon: pinIcon, action: handlers.pin },
       null,
@@ -82,6 +86,12 @@ export function CtxMenu({ x, y, item, itemType, selectedCount = 1, handlers }: P
       selectedCount > 1 ? t("ctx.copyImages", { n: selectedCount }) : t("ctx.copyImage");
     rows = [
       { label: copyLabel, icon: <Ic.Copy width={16} height={16} strokeWidth={2} />, action: handlers.copy },
+      ...(handlers.viewImage
+        ? [{ label: t("ctx.openViewer"), icon: <Ic.Eye width={16} height={16} strokeWidth={2} />, action: handlers.viewImage }]
+        : []),
+      ...(handlers.ocrImage
+        ? [{ label: t("ctx.ocrImage"), icon: <Ic.ScanText width={16} height={16} strokeWidth={2} />, action: handlers.ocrImage }]
+        : []),
       { label: t("ctx.openInPaint"), icon: <Ic.Paint width={16} height={16} strokeWidth={2} />, action: handlers.open ?? (() => {}) },
       { label: t("ctx.rename"), icon: <Ic.Edit width={16} height={16} strokeWidth={2} />, action: handlers.edit },
       { label: pinLabel, icon: pinIcon, action: handlers.pin },
@@ -91,9 +101,11 @@ export function CtxMenu({ x, y, item, itemType, selectedCount = 1, handlers }: P
       { label: t("ctx.delete"), icon: <Ic.Trash width={16} height={16} strokeWidth={2} />, action: handlers.delete, danger: true },
     ];
   } else {
+    const copyLabel =
+      selectedCount > 1 ? t("ctx.copyMerged", { n: selectedCount }) : t("ctx.copy");
     rows = [
       { label: t("ctx.open"), icon: <Ic.ArrowUp width={16} height={16} strokeWidth={2} />, action: handlers.open ?? (() => {}) },
-      { label: t("ctx.copy"), icon: <Ic.Copy width={16} height={16} strokeWidth={2} />, action: handlers.copy },
+      { label: copyLabel, icon: <Ic.Copy width={16} height={16} strokeWidth={2} />, action: handlers.copy },
       { label: t("ctx.edit"), icon: <Ic.Edit width={16} height={16} strokeWidth={2} />, action: handlers.edit },
       { label: pinLabel, icon: pinIcon, action: handlers.pin },
       null,

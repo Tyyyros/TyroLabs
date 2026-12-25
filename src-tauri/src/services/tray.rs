@@ -178,11 +178,20 @@ pub fn setup_tray(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>
             }
         });
 
-    if let Some(icon) = app.default_window_icon() {
-        builder = builder.icon(icon.clone());
+    if let Some(icon) = load_tray_icon().or_else(|| app.default_window_icon().cloned()) {
+        builder = builder.icon(icon);
     }
 
     let _tray = builder.build(app)?;
 
     Ok(())
+}
+
+/// Charge l'icône 64×64 embarquée directement à la compilation pour le system
+/// tray Windows (nette en HiDPI et garantie à jour à chaque recompilation).
+fn load_tray_icon() -> Option<tauri::image::Image<'static>> {
+    const TRAY_PNG: &[u8] = include_bytes!("../../icons/64x64.png");
+    let img = image::load_from_memory(TRAY_PNG).ok()?.to_rgba8();
+    let (w, h) = (img.width(), img.height());
+    Some(tauri::image::Image::new_owned(img.into_raw(), w, h))
 }

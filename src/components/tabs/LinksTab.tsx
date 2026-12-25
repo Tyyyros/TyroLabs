@@ -6,7 +6,6 @@ import { C, hexToRgba } from "../../lib/colors";
 import { getLinkInfo, type LinkInfo } from "../../lib/clips";
 import { Ic } from "../icons";
 import { useDraggable } from "@dnd-kit/core";
-import { toTranslate } from "../../lib/dnd-utils";
 
 interface CtxArgs {
   e: React.MouseEvent;
@@ -92,7 +91,7 @@ function LinkRow({
   index: number;
 }) {
   const [hov, setHov] = useState(false);
-  const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({
+  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
     id: clip.id.toString(),
     data: { clipId: clip.id, type: "link" },
   });
@@ -106,12 +105,10 @@ function LinkRow({
   })();
 
   const style = {
-    // Grille stable : icône type | pin | contenu principal | badge | date+heure
-    // Les largeurs fixes des colonnes 0, 1, 3, 4 garantissent zéro layout shift
-    // entre les types de liens (URL, path, email, mailto, IP, autre).
+    // Grille stable : icône type | contenu principal | date+heure
     height: 38,
     display: "grid",
-    gridTemplateColumns: "52px 1fr 72px",
+    gridTemplateColumns: "52px 1fr auto 72px",
     alignItems: "center",
     padding: "0 10px 0 8px",
     columnGap: 6,
@@ -119,12 +116,10 @@ function LinkRow({
     borderBottom: `1px solid ${C.borderDim}`,
     borderLeft: clip.pinned ? `3px solid ${theme.accent}` : "3px solid transparent",
     cursor: isDragging ? "grabbing" : "pointer",
-    transition: "background 0.1s ease, opacity 0.1s ease",
+    transition: "background 0.1s ease, opacity 0.12s ease",
     userSelect: "none" as const,
-    opacity: isDragging ? 0.5 : 1,
-    zIndex: isDragging ? 10 : 1,
+    opacity: isDragging ? 0.32 : 1,
     position: "relative" as const,
-    transform: toTranslate(transform),
   };
 
   return (
@@ -196,6 +191,30 @@ function LinkRow({
           >
             {info.sub}
           </div>
+        )}
+      </div>
+
+      {/* Col 3 — source app */}
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end" }}>
+        {clip.source_app && (
+          <span
+            title={clip.source_app}
+            style={{
+              fontSize: 9,
+              fontFamily: theme.fontMono,
+              color: C.t3,
+              background: C.surface2,
+              border: `1px solid ${C.borderDim}`,
+              borderRadius: 4,
+              padding: "1px 5px",
+              maxWidth: 76,
+              whiteSpace: "nowrap",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+            }}
+          >
+            {clip.source_app}
+          </span>
         )}
       </div>
 

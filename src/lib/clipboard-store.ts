@@ -17,6 +17,7 @@ import { getLinkInfo } from "./clips";
 const DEFAULT_CLIPBOARD_SETTINGS: ClipboardSettings = {
   capture_enabled: true,
   max_history: 500,
+  track_source_app: true,
 };
 
 function isTextualItemType(itemType: ItemType): itemType is Exclude<ItemType, "image"> {
@@ -90,6 +91,7 @@ export function useClipboardStore() {
     });
 
     let unlisten: (() => void) | undefined;
+    let unlistenUpdated: (() => void) | undefined;
     listen<AnyClip>("clipboard://new-item", (event) => {
       if (cancelled) return;
       const payload = event.payload;
@@ -110,9 +112,26 @@ export function useClipboardStore() {
       }
     });
 
+    listen<AnyClip>("clipboard://clip-updated", (event) => {
+      if (cancelled) return;
+      const payload = event.payload;
+      if (isImageClip(payload)) {
+        setImageClips((prev) => prev.map((clip) => (clip.id === payload.id ? payload : clip)));
+      } else {
+        setTextClips((prev) => prev.map((clip) => (clip.id === payload.id ? payload : clip)));
+      }
+    }).then((fn) => {
+      if (cancelled) {
+        fn();
+      } else {
+        unlistenUpdated = fn;
+      }
+    });
+
     return () => {
       cancelled = true;
       unlisten?.();
+      unlistenUpdated?.();
     };
   }, []);
 
@@ -331,6 +350,30 @@ export function useClipboardStore() {
     [],
   );
 
+  const reloadAll = useCallback(async () => {
+    try {
+      const [history, settings, textCols, imageCols, linkCols] = await Promise.all([
+        invoke<AnyClip[]>("get_history"),
+        invoke<ClipboardSettings>("get_clipboard_settings"),
+        invoke<Collection[]>("get_collections", { silo: "text" }),
+        invoke<Collection[]>("get_collections", { silo: "image" }),
+        invoke<Collection[]>("get_collections", { silo: "link" }),
+      ]);
+      setTextClips(history.filter((clip): clip is TextClip => !isImageClip(clip)));
+      setImageClips(history.filter(isImageClip));
+      setClipboardSettings(settings);
+      setTextCollections(textCols);
+      setImageCollections(imageCols);
+      setLinkCollections(linkCols);
+    } catch (e) {
+      console.error("[reloadAll] failed:", e);
+    }
+  }, []);
+
+  const replaceImageClip = useCallback((updated: ImageClip) => {
+    setImageClips((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+  }, []);
+
   return {
     textClips,
     imageClips,
@@ -350,5 +393,7 @@ export function useClipboardStore() {
     updateCollection,
     deleteCollection,
     setClipsCollection,
+    replaceImageClip,
+    reloadAll,
   };
 }

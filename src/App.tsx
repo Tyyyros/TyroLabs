@@ -23,21 +23,22 @@ import { TranslationTab } from "./components/tabs/TranslationTab";
 import { NotesPanel } from "./components/tools/notes/NotesPanel";
 import { PasswordPanel } from "./components/tools/password/PasswordPanel";
 import { Toast } from "./components/ui/Toast";
-import { useAppShellEvents, useCaptureShortcut, useTauriAppEvents } from "./hooks/useAppEvents";
+import { useAppShellEvents, useGlobalShortcuts, useTauriAppEvents } from "./hooks/useAppEvents";
 import { useClipboardSelection } from "./hooks/useClipboardSelection";
 import { useClipboardShortcuts } from "./hooks/useClipboardShortcuts";
 import { useClipboardViews } from "./hooks/useClipboardViews";
-import { useExternalImageDrop } from "./hooks/useExternalImageDrop";
+import { setInternalNativeDragActive, useExternalImageDrop } from "./hooks/useExternalImageDrop";
 import { useNoteAppend } from "./hooks/useNoteAppend";
 import { useNotesStore } from "./hooks/useNotesStore";
 import { useToast } from "./hooks/useToast";
 import { hexToRgba, C } from "./lib/colors";
-import { useClipboardStore } from "./lib/clipboard-store";
+import { copyTextSilently, useClipboardStore } from "./lib/clipboard-store";
 import { FlaskProvider, getElementCenter, useFlaskActions, type CopyOrigin } from "./lib/flask-fx";
-import { ThemeProvider } from "./lib/theme";
+import { resolveImageAsset } from "./lib/image-assets";
+import { ThemeProvider, useTheme } from "./lib/theme";
 import { useI18n } from "./lib/i18n";
 import { THEMES } from "./themes";
-import type { AnyClip, ClipboardSettings, ItemType, TabId, TextClip, ThemeId } from "./types";
+import type { AnyClip, AppSettings, ClipboardSettings, ImageClip, ItemType, TabId, TextClip, ThemeId } from "./types";
 
 function getEventClientPoint(event: Event | null) {
   if (event instanceof MouseEvent || event instanceof PointerEvent) {
@@ -74,6 +75,10 @@ interface AppProps {
   initialTheme?: ThemeId;
   initialAmbientEffects?: boolean;
   initialAlwaysOnTop?: boolean;
+  initialShortcutToggle?: string;
+  initialShortcutCapture?: string;
+  initialShortcutOcr?: string;
+  initialInstantPaste?: boolean;
 }
 
 export default function App(props: AppProps) {
@@ -108,6 +113,10 @@ export default function App(props: AppProps) {
 function AppShell({
   initialAmbientEffects = true,
   initialAlwaysOnTop = true,
+  initialShortcutToggle = "Alt+V",
+  initialShortcutCapture = "Alt+C",
+  initialShortcutOcr = "Alt+Shift+C",
+  initialInstantPaste = true,
   themeName,
   onThemeChange,
 }: AppProps & {
@@ -120,6 +129,12 @@ function AppShell({
   const [ctx, setCtx] = useState<{ x: number; y: number; item: AnyClip; itemType: ItemType } | null>(null);
   const [ambientEffects, setAmbientEffects] = useState<boolean>(initialAmbientEffects);
   const [alwaysOnTop, setAlwaysOnTop] = useState<boolean>(initialAlwaysOnTop);
+  const [shortcutToggle, setShortcutToggle] = useState<string>(initialShortcutToggle);
+  const [shortcutCapture, setShortcutCapture] = useState<string>(initialShortcutCapture);
+  const [shortcutOcr, setShortcutOcr] = useState<string>(initialShortcutOcr);
+  const [instantPaste, setInstantPaste] = useState<boolean>(initialInstantPaste);
+  const quickPasteSessionRef = useRef<boolean>(false);
+  const nativeDragFiredRef = useRef<boolean>(false);
   const { triggerCopyToFlask } = useFlaskActions();
 
   useEffect(() => setAmbientEffects(initialAmbientEffects), [initialAmbientEffects]);
@@ -143,6 +158,24 @@ function AppShell({
       return next;
     });
   }, []);
+
+  const handleShortcutsChange = useCallback(
+    (patch: {
+      shortcut_toggle?: string;
+      shortcut_capture?: string;
+      shortcut_ocr?: string;
+      instant_paste?: boolean;
+    }) => {
+      if (patch.shortcut_toggle !== undefined) setShortcutToggle(patch.shortcut_toggle);
+      if (patch.shortcut_capture !== undefined) setShortcutCapture(patch.shortcut_capture);
+      if (patch.shortcut_ocr !== undefined) setShortcutOcr(patch.shortcut_ocr);
+      if (patch.instant_paste !== undefined) setInstantPaste(patch.instant_paste);
+      invoke("set_app_settings", { settings: patch }).catch((error) => {
+        console.error("[set_app_settings] shortcuts failed:", error);
+      });
+    },
+    [],
+  );
 
   const [sysOpen, setSysOpen] = useState(false);
   const [settOpen, setSettOpen] = useState(false);
@@ -187,6 +220,7 @@ function AppShell({
     deleteCollection,
     setClipsCollection,
     openClip,
+    reloadAll: reloadClipboardAll,
   } = store;
 
   const views = useClipboardViews({
@@ -246,6 +280,7 @@ function AppShell({
       setSysOpen(false);
       return;
     }
+    quickPasteSessionRef.current = false;
     clearSelection();
   }, [clearSelection, createCollectionOpen, ctx, editingItem, notePickerClip, settOpen, sysOpen]);
 
@@ -303,9 +338,55 @@ function AppShell({
       setDelayedCaptureTrigger((n) => n + 1);
     }, []),
     onTrayCaptureOcr: handleOcrCapture,
+    onBackupRestored: useCallback(() => {
+      reloadClipboardAll();
+      notesStore.reloadAll();
+      invoke<AppSettings>("get_app_settings")
+        .then((s) => {
+          if (s.theme && s.theme in THEMES) onThemeChange(s.theme as ThemeId);
+          if (s.ambient_effects !== undefined) setAmbientEffects(s.ambient_effects);
+          if (s.always_on_top !== undefined) setAlwaysOnTop(s.always_on_top);
+          if (s.shortcut_toggle !== undefined) setShortcutToggle(s.shortcut_toggle);
+          if (s.shortcut_capture !== undefined) setShortcutCapture(s.shortcut_capture);
+          if (s.shortcut_ocr !== undefined) setShortcutOcr(s.shortcut_ocr);
+          if (s.instant_paste !== undefined) setInstantPaste(s.instant_paste);
+        })
+        .catch(() => {});
+    }, [notesStore, onThemeChange, reloadClipboardAll]),
   });
 
-  const capturePulse = useCaptureShortcut(handleCapture);
+  const handleToggleWindow = useCallback(() => {
+    invoke<string>("toggle_main_window")
+      .then((state) => {
+        if (state === "shown") {
+          quickPasteSessionRef.current = true;
+          window.setTimeout(() => {
+            searchInputRef.current?.focus();
+            searchInputRef.current?.select();
+          }, 30);
+        } else {
+          quickPasteSessionRef.current = false;
+        }
+      })
+      .catch((error) => console.error("[toggle_main_window] failed:", error));
+  }, []);
+
+  const capturePulse = useGlobalShortcuts({
+    toggleShortcut: shortcutToggle,
+    captureShortcut: shortcutCapture,
+    ocrShortcut: shortcutOcr,
+    onToggleWindow: handleToggleWindow,
+    onCapture: handleCapture,
+    onOcrCapture: handleOcrCapture,
+  });
+
+  useEffect(() => {
+    const onBlur = () => {
+      quickPasteSessionRef.current = false;
+    };
+    window.addEventListener("blur", onBlur);
+    return () => window.removeEventListener("blur", onBlur);
+  }, []);
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
 
@@ -354,11 +435,17 @@ function AppShell({
   const handleDoubleClick = useCallback(
     (id: number, type: ItemType, origin?: CopyOrigin) => {
       const startPoint = origin ?? getClipOrigin(id);
+      const shouldInstantPaste = quickPasteSessionRef.current && instantPaste;
       copyAndPromoteClip(id, type)
         .then((copied) => {
           if (copied) {
             triggerCopyToFlask(startPoint, type);
-            fire(type === "image" ? t("toast.image_copied") : t("toast.copied"));
+            if (shouldInstantPaste) {
+              quickPasteSessionRef.current = false;
+              invoke("paste_to_previous_window").catch(console.error);
+            } else {
+              fire(type === "image" ? t("toast.image_copied") : t("toast.copied"));
+            }
           }
         })
         .catch((error) => {
@@ -366,7 +453,7 @@ function AppShell({
           fire(t("toast.copy.failed"));
         });
     },
-    [copyAndPromoteClip, fire, getClipOrigin, t, triggerCopyToFlask],
+    [copyAndPromoteClip, fire, getClipOrigin, instantPaste, t, triggerCopyToFlask],
   );
 
   const handleBatchCopy = useCallback(() => {
@@ -455,7 +542,101 @@ function AppShell({
     else if (activeTab === "text") handleDoubleClick(selectedId, "text");
   }, [activeTab, handleDoubleClick, selectedId]);
 
-  const anyModalOpen = Boolean(settOpen || sysOpen || createCollectionOpen || notePickerClip || editingItem);
+  const anyModalOpen = Boolean(
+    settOpen || sysOpen || createCollectionOpen || notePickerClip || editingItem,
+  );
+
+  const openImageEditorWindow = useCallback(
+    (clipId: number) => {
+      invoke("open_image_editor", { clipId }).catch((err) => {
+        console.error("[open_image_editor] failed:", err);
+      });
+    },
+    [],
+  );
+
+  // Touche Espace sur une image sélectionnée → ouvre la fenêtre dédiée d'édition/collage
+  useEffect(() => {
+    if (anyModalOpen || activeTab !== "images" || selection.size !== 1) return;
+    const onSpace = (e: KeyboardEvent) => {
+      if (e.code !== "Space") return;
+      const el = document.activeElement;
+      if (
+        el &&
+        (el.tagName === "INPUT" ||
+          el.tagName === "TEXTAREA" ||
+          (el as HTMLElement).isContentEditable)
+      ) {
+        return;
+      }
+      const id = Array.from(selection)[0];
+      const img = filteredImages.find((c) => c.id === id);
+      if (!img) return;
+      e.preventDefault();
+      openImageEditorWindow(img.id);
+    };
+    window.addEventListener("keydown", onSpace);
+    return () => window.removeEventListener("keydown", onSpace);
+  }, [activeTab, anyModalOpen, filteredImages, openImageEditorWindow, selection]);
+
+  // Drag-OUT natif Windows OLE : dès que l'utilisateur glisse une ou plusieurs
+  // images vers le bord ou l'extérieur de la fenêtre, bascule sur DoDragDrop
+  // (CF_HDROP) pour déposer directement les vrais .png dans Discord, Twitter/X,
+  // Slack, Explorateur, Chrome, etc.
+  useEffect(() => {
+    if (!activeDragItem || activeDragItem.type !== "image") {
+      nativeDragFiredRef.current = false;
+      return;
+    }
+
+    const triggerNativeDrag = () => {
+      if (nativeDragFiredRef.current) return;
+      nativeDragFiredRef.current = true;
+
+      const dragId = Number(activeDragItem.id);
+      const selectedImgs = selection.has(dragId)
+        ? filteredImages.filter((c) => selection.has(c.id))
+        : filteredImages.filter((c) => c.id === dragId);
+      const hashes = selectedImgs.map((c) => c.hash);
+      if (hashes.length === 0) return;
+
+      setInternalNativeDragActive(true);
+      setActiveDragItem(null);
+      window.dispatchEvent(new PointerEvent("pointercancel", { bubbles: true }));
+
+      invoke("start_native_image_drag", { hashes })
+        .catch((err) => console.error("[start_native_image_drag] failed:", err))
+        .finally(() => {
+          setInternalNativeDragActive(false);
+          nativeDragFiredRef.current = false;
+        });
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      if ((e.buttons & 1) === 0) return;
+      const margin = 8;
+      if (
+        e.clientX <= margin ||
+        e.clientY <= margin ||
+        e.clientX >= window.innerWidth - margin ||
+        e.clientY >= window.innerHeight - margin
+      ) {
+        triggerNativeDrag();
+      }
+    };
+
+    const onMouseLeave = (e: globalThis.MouseEvent) => {
+      if ((e.buttons & 1) === 0) return;
+      triggerNativeDrag();
+    };
+
+    window.addEventListener("pointermove", onPointerMove, true);
+    document.documentElement.addEventListener("mouseleave", onMouseLeave);
+    return () => {
+      window.removeEventListener("pointermove", onPointerMove, true);
+      document.documentElement.removeEventListener("mouseleave", onMouseLeave);
+    };
+  }, [activeDragItem, filteredImages, selection]);
 
   useClipboardShortcuts({
     selectedCount: selection.size,
@@ -565,6 +746,25 @@ function AppShell({
             return;
           }
         }
+        if (isTextual && selection.has(item.id)) {
+          const source = type === "link" ? filteredLinks : filteredText;
+          const selectedBatch = source.filter((c) => selection.has(c.id));
+          if (selectedBatch.length > 1) {
+            const origin = ctxOrigin ?? getClipOrigin(item.id);
+            copyMergedClips(selectedBatch, type)
+              .then((copied) => {
+                if (copied) {
+                  triggerCopyToFlask(origin, type);
+                  fire(t("toast.merge.batch", { n: selectedBatch.length, s: selectedBatch.length > 1 ? "s" : "" }));
+                }
+              })
+              .catch((error) => {
+                console.error("[copy_merged] failed:", error);
+                fire(t("toast.copy.failed"));
+              });
+            return;
+          }
+        }
         handleDoubleClick(item.id, type, ctxOrigin);
       },
       pin: () => {
@@ -620,6 +820,34 @@ function AppShell({
                 openClip(item, "link");
               }
             : undefined,
+      viewImage:
+        type === "image"
+          ? () => {
+              setCtx(null);
+              openImageEditorWindow(item.id);
+            }
+          : undefined,
+      ocrImage:
+        type === "image"
+          ? () => {
+              setCtx(null);
+              const imgItem = item as ImageClip;
+              invoke<string>("ocr_image_clip", { hash: imgItem.hash })
+                .then(async (text) => {
+                  if (!text || !text.trim()) {
+                    fire(t("capture.ocr.empty"));
+                    return;
+                  }
+                  await copyTextSilently(text);
+                  triggerCopyToFlask(ctxOrigin ?? getClipOrigin(item.id), "text");
+                  fire(t("capture.ocr.success", { count: text.trim().length }));
+                })
+                .catch((error) => {
+                  console.error("[ocr_image_clip] failed:", error);
+                  fire(t("capture.ocr.failed", { error: String(error) }));
+                });
+            }
+          : undefined,
       addToNote: () => {
         setCtx(null);
         const source =
@@ -641,6 +869,21 @@ function AppShell({
       fire(t("toast.settings.failed"));
     });
   };
+
+  const handleTogglePause = useCallback(() => {
+    const nextEnabled = !clipboardSettings.capture_enabled;
+    updateClipboardSettings({
+      ...clipboardSettings,
+      capture_enabled: nextEnabled,
+    })
+      .then(() => {
+        fire(nextEnabled ? t("toast.pause.off") : t("toast.pause.on"));
+      })
+      .catch((error) => {
+        console.error("[toggle_pause] failed:", error);
+        fire(t("toast.settings.failed"));
+      });
+  }, [clipboardSettings, fire, t, updateClipboardSettings]);
 
   const onNavigate = useCallback((noteId: string) => {
     setActiveTab("notes");
@@ -687,6 +930,8 @@ function AppShell({
         }}
       >
         <TitleBar
+          paused={!clipboardSettings.capture_enabled}
+          onTogglePause={handleTogglePause}
           pinned={alwaysOnTop}
           onPin={handleToggleAlwaysOnTop}
           search={search}
@@ -731,6 +976,7 @@ function AppShell({
             >
               <DndContext
                 sensors={sensors}
+                autoScroll={false}
                 collisionDetection={pointerWithin}
                 onDragStart={handleDragStart}
                 onDragEnd={handleDragEnd}
@@ -817,43 +1063,22 @@ function AppShell({
                     />
                   </div>
 
-                  <DragOverlay adjustScale={false} modifiers={[snapOverlayToCursor]}>
+                  <DragOverlay dropAnimation={null} adjustScale={false} modifiers={[snapOverlayToCursor]}>
                     {activeDragItem && (
-                      <div
-                        style={{
-                          height: 22,
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "center",
-                          padding: "0 7px",
-                          background: hexToRgba(theme.accent, 0.95),
-                          color: "#fff",
-                          border: `1px solid ${theme.accent}`,
-                          borderRadius: 11,
-                          fontSize: 10.5,
-                          fontFamily: theme.fontMono,
-                          fontWeight: 600,
-                          boxShadow: "0 3px 10px rgba(0,0,0,0.32)",
-                          gap: 4,
-                          pointerEvents: "none",
-                          animation: "dragOverlayFadeIn 100ms ease-out",
-                        }}
-                      >
-                        {activeDragItem.type === "image" ? (
-                          <Ic.Image width={10} height={10} />
-                        ) : activeDragItem.type === "note" ? (
-                          <Ic.Note width={10} height={10} />
-                        ) : (
-                          <Ic.Text width={10} height={10} />
-                        )}
-                        <span>
-                          {activeDragItem.type === "note"
+                      <DragPreviewCard
+                        activeDragItem={activeDragItem}
+                        count={
+                          activeDragItem.type === "note"
                             ? 1
                             : selection.size > 1
                               ? selection.size
-                              : 1}
-                        </span>
-                      </div>
+                              : 1
+                        }
+                        textClips={filteredText}
+                        imageClips={filteredImages}
+                        linkClips={filteredLinks}
+                        notes={notesStore.notes}
+                      />
                     )}
                   </DragOverlay>
                 </div>
@@ -862,6 +1087,14 @@ function AppShell({
                     item={editingItem.item}
                     itemType={editingItem.type}
                     onClose={() => setEditingItem(null)}
+                    onCopyOnly={(text) => {
+                      copyPlainText(text)
+                        .then(() => {
+                          triggerCopyToFlask(null, editingItem.type);
+                          fire(t("toast.copied"));
+                        })
+                        .catch(() => fire(t("toast.copy.failed")));
+                    }}
                     onSave={(id, text, type, copyAfter) => {
                       updateTextClip(id, text, type, copyAfter)
                         .then(() => fire(t("toast.save.success")))
@@ -889,8 +1122,12 @@ function AppShell({
             item={ctx.item}
             itemType={ctx.itemType}
             selectedCount={
-              ctx.itemType === "image" && selection.has(ctx.item.id)
-                ? filteredImages.filter((c) => selection.has(c.id)).length
+              selection.has(ctx.item.id)
+                ? ctx.itemType === "image"
+                  ? filteredImages.filter((c) => selection.has(c.id)).length
+                  : ctx.itemType === "link"
+                    ? filteredLinks.filter((c) => selection.has(c.id)).length
+                    : filteredText.filter((c) => selection.has(c.id)).length
                 : 1
             }
             handlers={getHandlers(ctx.item, ctx.itemType, { x: ctx.x, y: ctx.y })}
@@ -906,6 +1143,12 @@ function AppShell({
             onAmbientEffectsChange={handleAmbientEffectsChange}
             clipboardSettings={clipboardSettings}
             onClipboardSettingsChange={handleSettingsChange}
+            shortcutToggle={shortcutToggle}
+            shortcutCapture={shortcutCapture}
+            shortcutOcr={shortcutOcr}
+            instantPaste={instantPaste}
+            onShortcutsChange={handleShortcutsChange}
+            fire={fire}
           />
         )}
         <CreateCollectionModal
@@ -934,64 +1177,206 @@ function AppShell({
         )}
         <style>{`
           @keyframes dragOverlayFadeIn {
-            from { opacity: 0; }
-            to { opacity: 1; }
+            from { opacity: 0; transform: scale(0.92); }
+            to { opacity: 1; transform: scale(1); }
           }
         `}</style>
         {(isDraggingExternal || importingImage) && (
           <div
             style={{
               position: "fixed",
-              inset: 0,
+              inset: 10,
               zIndex: 750,
-              background: "rgba(0,0,0,0.48)",
-              backdropFilter: "blur(8px)",
+              borderRadius: 14,
+              border: `2px dashed ${theme.accent}`,
+              background: hexToRgba(theme.accent, theme.light ? 0.1 : 0.12),
+              boxShadow: `inset 0 0 40px ${hexToRgba(theme.accent, 0.16)}`,
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
-              padding: 24,
+              padding: 20,
               pointerEvents: "none",
+              animation: "dragOverlayFadeIn 120ms cubic-bezier(.22,1,.36,1)",
             }}
           >
             <div
               style={{
-                width: "min(380px, 100%)",
-                padding: "28px 24px",
-                borderRadius: 16,
+                padding: "14px 20px",
+                borderRadius: 12,
                 background: C.surface3,
-                border: `2px dashed ${theme.accent}`,
-                boxShadow: `${C.shadowElevated}, 0 0 32px ${hexToRgba(theme.accent, 0.22)}`,
+                border: `1px solid ${hexToRgba(theme.accent, 0.5)}`,
+                boxShadow: C.shadowElevated,
                 display: "flex",
-                flexDirection: "column",
                 alignItems: "center",
-                gap: 10,
-                textAlign: "center",
+                gap: 12,
               }}
             >
               <div
                 style={{
-                  width: 44,
-                  height: 44,
-                  borderRadius: 12,
-                  background: hexToRgba(theme.accent, 0.14),
+                  width: 34,
+                  height: 34,
+                  borderRadius: 9,
+                  background: hexToRgba(theme.accent, 0.16),
                   color: theme.accent,
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "center",
+                  flexShrink: 0,
                 }}
               >
-                <Ic.Image width={22} height={22} strokeWidth={1.8} />
+                <Ic.Image width={18} height={18} strokeWidth={1.9} />
               </div>
-              <div style={{ fontSize: 14.5, fontWeight: 600, color: C.t1 }}>
-                {importingImage ? t("drop.images.importing") : t("drop.images.title")}
-              </div>
-              <div style={{ fontSize: 11.5, color: C.t2, lineHeight: 1.45 }}>
-                {t("drop.images.sub")}
+              <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                <span style={{ fontSize: 13.5, fontWeight: 600, color: C.t1 }}>
+                  {importingImage ? t("drop.images.importing") : t("drop.images.title")}
+                </span>
+                <span style={{ fontSize: 11, color: C.t2 }}>
+                  {t("drop.images.sub")}
+                </span>
               </div>
             </div>
           </div>
         )}
         {toast && <Toast msg={toast} />}
       </div>
+  );
+}
+
+function DragPreviewCard({
+  activeDragItem,
+  count,
+  textClips,
+  imageClips,
+  linkClips,
+  notes,
+}: {
+  activeDragItem: { id: number | string; type: ItemType | "note" };
+  count: number;
+  textClips: TextClip[];
+  imageClips: ImageClip[];
+  linkClips: TextClip[];
+  notes: { id: string; title: string }[];
+}) {
+  const theme = useTheme();
+  const { t } = useI18n();
+  const [thumbUrl, setThumbUrl] = useState<string | null>(null);
+
+  const imgClip =
+    activeDragItem.type === "image"
+      ? imageClips.find((c) => c.id === activeDragItem.id) ?? null
+      : null;
+
+  useEffect(() => {
+    if (!imgClip) {
+      setThumbUrl(null);
+      return;
+    }
+    let alive = true;
+    resolveImageAsset(imgClip.hash)
+      .then((url) => {
+        if (alive) setThumbUrl(url);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [imgClip]);
+
+  const label = (() => {
+    if (activeDragItem.type === "image") {
+      return imgClip?.text?.trim() || imgClip?.dims || "Image";
+    }
+    if (activeDragItem.type === "note") {
+      return notes.find((n) => n.id === activeDragItem.id)?.title || "Note";
+    }
+    const list = activeDragItem.type === "link" ? linkClips : textClips;
+    const raw = list.find((c) => c.id === activeDragItem.id)?.text?.trim() || "";
+    return raw.length > 34 ? `${raw.slice(0, 34)}…` : raw || "Clip";
+  })();
+
+  return (
+    <div
+      style={{
+        display: "flex",
+        alignItems: "center",
+        gap: 8,
+        padding: imgClip ? "5px 10px 5px 5px" : "6px 11px",
+        background: C.surface3,
+        color: C.t1,
+        border: `1.5px solid ${theme.accent}`,
+        borderRadius: 10,
+        boxShadow: `0 10px 26px rgba(0,0,0,0.42), 0 0 0 2px ${hexToRgba(theme.accent, 0.2)}`,
+        pointerEvents: "none",
+        maxWidth: 230,
+        animation: "dragOverlayFadeIn 90ms cubic-bezier(.22,1,.36,1)",
+      }}
+    >
+      {imgClip ? (
+        <div
+          style={{
+            width: 42,
+            height: 28,
+            borderRadius: 6,
+            overflow: "hidden",
+            background: C.surface2,
+            flexShrink: 0,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+          }}
+        >
+          {thumbUrl ? (
+            <img
+              src={thumbUrl}
+              alt=""
+              style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+            />
+          ) : (
+            <Ic.Image width={14} height={14} style={{ color: C.t3 }} />
+          )}
+        </div>
+      ) : activeDragItem.type === "note" ? (
+        <Ic.Note width={13} height={13} style={{ color: C.accent, flexShrink: 0 }} />
+      ) : activeDragItem.type === "link" ? (
+        <Ic.Link width={13} height={13} style={{ color: C.accent, flexShrink: 0 }} />
+      ) : (
+        <Ic.Text width={13} height={13} style={{ color: C.accent, flexShrink: 0 }} />
+      )}
+
+      <div style={{ display: "flex", flexDirection: "column", minWidth: 0, gap: 1 }}>
+        <span
+          style={{
+            fontSize: 11.5,
+            fontWeight: 600,
+            whiteSpace: "nowrap",
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+          }}
+        >
+          {label}
+        </span>
+        {imgClip && (
+          <span style={{ fontSize: 9, color: C.t3, whiteSpace: "nowrap" }}>
+            ↗ {t("drag.out.hint")}
+          </span>
+        )}
+      </div>
+
+      {count > 1 && (
+        <span
+          style={{
+            padding: "1px 6px",
+            borderRadius: 99,
+            background: C.accent,
+            color: "#fff",
+            fontSize: 10,
+            fontWeight: 700,
+            flexShrink: 0,
+          }}
+        >
+          +{count}
+        </span>
+      )}
+    </div>
   );
 }

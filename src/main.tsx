@@ -23,6 +23,7 @@ import "@fontsource/ibm-plex-mono/600.css";
 
 import App from "./App";
 import { CaptureOverlay } from "./components/overlays/CaptureOverlay";
+import { ImageEditorWindowRoot } from "./components/overlays/ImageEditorWindow";
 import { I18nProvider } from "./lib/i18n";
 import { THEMES } from "./themes";
 import type { Lang } from "./lib/strings";
@@ -38,12 +39,18 @@ if (window.location.pathname === "/capture") {
       <CaptureOverlay />
     </I18nProvider>,
   );
+} else if (window.location.pathname === "/editor") {
+  ReactDOM.createRoot(root).render(<ImageEditorWindowRoot />);
 } else {
   interface BootConfig {
     lang: Lang;
     theme: ThemeId;
     ambientEffects: boolean;
     alwaysOnTop: boolean;
+    shortcutToggle: string;
+    shortcutCapture: string;
+    shortcutOcr: string;
+    instantPaste: boolean;
   }
 
   function Root() {
@@ -57,7 +64,20 @@ if (window.location.pathname === "/capture") {
             s.theme && s.theme in THEMES ? (s.theme as ThemeId) : "command";
           const ambientEffects = s.ambient_effects ?? true;
           const alwaysOnTop = s.always_on_top ?? true;
-          setConfig({ lang, theme, ambientEffects, alwaysOnTop });
+          const shortcutToggle = s.shortcut_toggle ?? "Alt+V";
+          const shortcutCapture = s.shortcut_capture ?? "Alt+C";
+          const shortcutOcr = s.shortcut_ocr ?? "Alt+Shift+C";
+          const instantPaste = s.instant_paste ?? true;
+          setConfig({
+            lang,
+            theme,
+            ambientEffects,
+            alwaysOnTop,
+            shortcutToggle,
+            shortcutCapture,
+            shortcutOcr,
+            instantPaste,
+          });
         })
         .catch(() => {
           setConfig({
@@ -65,6 +85,10 @@ if (window.location.pathname === "/capture") {
             theme: "command",
             ambientEffects: true,
             alwaysOnTop: true,
+            shortcutToggle: "Alt+V",
+            shortcutCapture: "Alt+C",
+            shortcutOcr: "Alt+Shift+C",
+            instantPaste: true,
           });
         });
     }, []);
@@ -77,6 +101,10 @@ if (window.location.pathname === "/capture") {
           initialTheme={config.theme}
           initialAmbientEffects={config.ambientEffects}
           initialAlwaysOnTop={config.alwaysOnTop}
+          initialShortcutToggle={config.shortcutToggle}
+          initialShortcutCapture={config.shortcutCapture}
+          initialShortcutOcr={config.shortcutOcr}
+          initialInstantPaste={config.instantPaste}
         />
       </I18nProvider>
     );

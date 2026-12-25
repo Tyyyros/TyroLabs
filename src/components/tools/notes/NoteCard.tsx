@@ -60,7 +60,7 @@ export function NoteCard({
     if (editing) setDraft(note.title);
   }, [editing, note.title]);
 
-  const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({
+  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
     id: `note-${note.id}`,
     data: { noteId: note.id, type: "note" },
   });
@@ -73,10 +73,6 @@ export function NoteCard({
 
   const accent = collection?.color ?? theme.accent;
   const excerpt = noteExcerpt(note, 220);
-
-  const transformStyle = transform
-    ? `translate3d(${transform.x}px, ${transform.y}px, 0)`
-    : undefined;
 
   return (
     <>
@@ -96,9 +92,9 @@ export function NoteCard({
           padding: 12,
           position: "relative",
           cursor: isDragging ? "grabbing" : "pointer",
-          opacity: isDragging ? 0.5 : 1,
-          transform: transformStyle,
-          transition: "background 0.14s, border-color 0.14s, box-shadow 0.14s",
+          opacity: isDragging ? 0.35 : 1,
+          transform: isDragging ? "scale(0.97)" : undefined,
+          transition: "background 0.14s, border-color 0.14s, box-shadow 0.14s, opacity 0.14s, transform 0.14s",
           boxShadow: hov ? `0 6px 18px rgba(0,0,0,${theme.light ? 0.08 : 0.25})` : "none",
           display: "flex",
           flexDirection: "column",

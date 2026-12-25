@@ -14,10 +14,13 @@ TypeScript and Vite 7.
   image file in Explorer).
 - Notes module with a Rich Text block editor (slash menu, floating toolbar), bento dashboard, tags, full-text search, per-note collections, and Markdown export. **Resizable images**: paste an image into a note (or use "Add to a note" from a clip) and drag the bottom-right handle to resize, Notion / Word style. Width persists in the document.
 - **Add to a note** from the right-click context menu on any clip (text, link, image). Opens a centered picker with search + recent notes + "+ New note". Multi-selection of same-type items is honored — every selected clip is appended in one update, in visible order.
-- Password generator tool: random charset mode (length, classes, custom chars,
+- Password generator tool: random charset mode (length, classes with guaranteed
+  inclusion of every enabled class + Fisher-Yates shuffle via `OsRng`, custom chars,
   ambiguous-char filter) and passphrase mode (EFF-style wordlist, separator,
-  digits, symbol). Strength meter via `zxcvbn`, privacy-safe clipboard copy
-  (`suppress_next`), optional 30 s clipboard auto-clear, and ephemeral session history.
+  uniform digits, symbol). Strength meter via `zxcvbn`, privacy-safe clipboard copy
+  (`suppress_next`), smart clipboard auto-clear (`15s` / `30s` / `60s`, enabled by
+  default with live countdown, only clears if clipboard still matches the secret),
+  and ephemeral session history.
 - **Translation tool**: Translate text directly within the application using the free Google Translate API (no API key required, async POST for long texts). Features automatic source language detection with detected-language badge, language swap, copy without polluting clipboard history, `Ctrl+Enter` shortcut, and right-click "Translate" from clipboard items.
 - Screen capture with two **dedicated sidebar buttons**: regular image
   capture (with normal / cancelable 5s-delayed sub-modes) and **OCR capture** that
@@ -38,12 +41,18 @@ TypeScript and Vite 7.
 - Automatic cleanup for image files removed from history or truncated by history limits.
 - Markdown export through the Tauri save dialog.
 - Windows startup launch control through the official Tauri autostart plugin (enabled by default and persisted in `app.settings.autostart_enabled` so it stays active across reinstalls/upgrades unless explicitly turned off).
-- Custom title bar with interactive Erlenmeyer lab flask `AnimatedLogo` (fills and mixes with flying droplets on each in-app copy; tilts & pours while hovered), persisted window bounds & always-on-top state, responsive layout down to `480×360`, tray integration and system info drawer.
+- Custom title bar with the theme-tinted 3D slow-spinning organic 8-ray TyroLabs starburst (`AnimatedLogo`, also used as the borderless high-legibility Windows app & tray icon), persisted window bounds & always-on-top state, responsive layout down to `480×360`, tray integration and system info drawer.
 - Multi-tier surface design tokens with 10 themes (5 dark, 5 crisp light), locally bundled WOFF2 fonts (`@fontsource/*`), and toggleable theme-matched `AmbientBackground` glows and micro-patterns.
 - **Unified, sortable sidebar**: every navigation icon — clipboard tabs,
   Notes, Password, Translation, Capture (with normal/delayed sub-options), OCR,
   System — lives in a single drag-to-reorder column. Order persists per
   user. Settings is located on the Titlebar to the right of the pin button.
+- **Global shortcuts & instant paste**: configurable global shortcuts for showing/hiding TyroLabs (`Alt+V` by default), screen capture (`Alt+C`), and OCR capture (`Alt+Shift+C`). When opened via shortcut, `Enter` or double-click copies the clip, hides TyroLabs, restores focus to the previous window, and automatically sends `Ctrl+V` (toggleable in Settings).
+- **Privacy controls & source app tracking**: dedicated **Pause** button right next to the always-on-top Pin button in the TitleBar to suspend clipboard recording immediately, automatic filtering of password managers (`KeePass`, `KeePassXC`, `Bitwarden`, `1Password`, `Dashlane`, `LastPass`, `NordPass`, `Proton Pass`, `Enpass`, `Keeper`, etc.) and Windows clipboard exclusion formats (`ExcludeClipboardContentFromMonitorProcessing` / `CanIncludeInClipboardHistory`), plus optional **source application tracking** on every clip (searchable, toggleable in Settings).
+- **Upgraded text editor & multi-select**: multi-select merge copy (`Ctrl+C` or right-click *"Copy N items"*) for text, links, and images; enhanced inline text editor (`EditorPanel`) with one-click transforms (clean lines, trim, deduplicate, UPPER/lower/Title/camelCase/snake_case, JSON format/minify, Base64, URL encode/decode), undo history, and copy-without-saving.
+- **Dedicated Image Editor & Collage Window** (Screenpresso-inspired): open any image clip via right-click *"Open / Edit"* or `Space` in a separate, freely resizable native window (`/editor`) so TyroLabs remains usable side-by-side. Supports zoom/fit, crop, annotations (arrows, rectangles, highlighter, text), destructive pixelate/blur redaction, **multi-photo collages** (`Ctrl+V` paste from clipboard or drag-and-drop images directly from TyroLabs/Explorer, movable & resizable photo layers, one-click side-by-side `+→` / stacked `+↓` / canvas expand & fit, transparent/white/dark canvas background), Windows OCR on existing images, copy, overwrite (live-synced to TyroLabs), or save as a new copy.
+- **Full `.zip` backup & migration**: export all TyroLabs data (`store.json`, `images/`, `notes_assets/`) into a single `.zip` archive from Settings and import it on any other PC with live in-memory reload (no restart required).
+- **Native Drag & Drop IN & OUT**: smooth non-jumping internal drag-to-collections with live thumbnail/snippet preview cards, external image drop-in from browsers (including Google Images high-res extraction) & Explorer, and **native Windows OLE `DoDragDrop` (`CF_HDROP`) drag-out** — drag one or multiple images past the TyroLabs window edge to drop the real `.png` files straight into Discord, Twitter/X, Slack, Chrome, Explorer, or Notion.
 - **System tray menu**: redesigned with a Capture submenu (Normal / Delayed
   / OCR) and labels updated live when switching language.
 
@@ -58,7 +67,8 @@ TypeScript and Vite 7.
 | Styling | Inline multi-tier theme tokens, CSS variables, optional `AmbientBackground` |
 | Fonts | Self-hosted WOFF2 via `@fontsource/*` (`Space Grotesk`, `JetBrains Mono`, `Outfit`, `Syne`, `IBM Plex Mono`) |
 | Icons | Local SVG icon set in `src/components/icons.tsx` |
-| Drag and drop | `@dnd-kit/core` |
+| Drag and drop | `@dnd-kit/core` (internal) + `drag` crate (native Windows OLE `DoDragDrop` / `CF_HDROP` drag-out) |
+| Backup archive | `zip` (`deflate` + `stored` for media) |
 | Notes Rich Text editor | TipTap 2 (`@tiptap/core`, `@tiptap/react`, `@tiptap/starter-kit`, `@tiptap/extension-image`, `@tiptap/extension-link`, `@tiptap/suggestion`) |
 | Notes Markdown export | `tiptap-markdown` (TipTap JSON → Markdown for `.md` export only) |
 | Save dialog | `tauri-plugin-dialog`, `@tauri-apps/plugin-dialog` |

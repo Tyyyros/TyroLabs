@@ -189,6 +189,7 @@ pub fn add_manual_clip(app: AppHandle, state: tauri::State<'_, ClipboardState>, 
         hue: None,
         collection_id: None,
         sort_order: 0,
+        source_app: None,
     };
 
     history.insert(0, clip.clone());
@@ -500,6 +501,7 @@ fn insert_imported_image(
         hue: Some(hue),
         collection_id: valid_collection.clone(),
         sort_order: 0,
+        source_app: None,
     };
 
     let max_history = state
@@ -776,4 +778,412 @@ pub fn set_clips_collection(
     }
     save_history(&app, &history);
     Ok(())
+}
+
+/// Exécute Windows OCR directement sur une image déjà stockée dans l'historique.
+#[tauri::command]
+pub async fn ocr_image_clip(app: AppHandle, hash: String) -> ToolResult<String> {
+    let file_path = resolve_image_path(&app, &hash)?;
+    tauri::async_runtime::spawn_blocking(move || -> ToolResult<String> {
+        let bytes = std::fs::read(&file_path)?;
+        let img = image::ImageReader::new(std::io::Cursor::new(&bytes))
+            .with_guessed_format()
+            .map_err(|e| ToolError::Message(format!("image format: {e}")))?
+            .decode()
+            .map_err(|e| ToolError::Message(format!("image decode: {e}")))?;
+        let rgba = img.to_rgba8();
+        crate::tools::capture::commands::run_winrt_ocr(rgba)
+    })
+    .await
+    .map_err(|e| ToolError::Message(format!("ocr join: {e}")))?
+}
+
+/// Copie des bytes PNG (issus de l'éditeur d'images intégré) directement dans
+/// le presse-papiers OS sans déclencher de doublon dans le watcher.
+#[tauri::command]
+pub async fn copy_png_bytes_to_clipboard(
+    suppress: tauri::State<'_, SuppressState>,
+    png_bytes: Vec<u8>,
+) -> ToolResult<()> {
+    if png_bytes.is_empty() {
+        return Err(ToolError::InvalidInput("image vide".into()));
+    }
+    let suppress_arc = std::sync::Arc::clone(&suppress.0);
+    tauri::async_runtime::spawn_blocking(move || -> ToolResult<()> {
+        let img = image::ImageReader::new(std::io::Cursor::new(&png_bytes))
+            .with_guessed_format()
+            .map_err(|e| ToolError::Message(format!("image format: {e}")))?
+            .decode()
+            .map_err(|e| ToolError::Message(format!("image decode: {e}")))?;
+        let rgba = img.to_rgba8();
+        let (w, h) = (rgba.width() as usize, rgba.height() as usize);
+        if w == 0 || h == 0 {
+            return Err(ToolError::InvalidInput("image vide".into()));
+        }
+        let raw = rgba.into_raw();
+
+        let _io_guard = crate::tools::clipboard::clipboard_io_lock()
+            .lock()
+            .expect("clipboard io lock poisoned");
+
+        let mut last_err: Option<String> = None;
+        for attempt in 0..6 {
+            match Clipboard::new().and_then(|mut cb| {
+                cb.set_image(arboard::ImageData {
+                    width: w,
+                    height: h,
+                    bytes: std::borrow::Cow::Borrowed(&raw),
+                })
+            }) {
+                Ok(()) => {
+                    #[cfg(windows)]
+                    {
+                        let seq = crate::tools::clipboard::win_files::clipboard_sequence_number();
+                        if seq != 0 {
+                            suppress_arc.lock().expect("suppress lock poisoned").clipboard_seq =
+                                Some(seq);
+                        }
+                    }
+                    return Ok(());
+                }
+                Err(e) => {
+                    last_err = Some(e.to_string());
+                    if attempt < 5 {
+                        std::thread::sleep(Duration::from_millis(35));
+                    }
+                }
+            }
+        }
+
+        #[cfg(windows)]
+        {
+            if crate::tools::clipboard::win_files::write_clipboard_png_fallback(&png_bytes).is_ok()
+            {
+                let seq = crate::tools::clipboard::win_files::clipboard_sequence_number();
+                if seq != 0 {
+                    suppress_arc.lock().expect("suppress lock poisoned").clipboard_seq = Some(seq);
+                }
+                return Ok(());
+            }
+        }
+
+        Err(ToolError::Message(
+            last_err.unwrap_or_else(|| "clipboard copy failed".into()),
+        ))
+    })
+    .await
+    .map_err(|e| ToolError::Message(format!("copy join: {e}")))?
+}
+
+/// Enregistre une image éditée depuis la visionneuse/éditeur intégré :
+/// - `mode == "replace"` : remplace l'image du clip existant et nettoie l'ancien fichier si orphelin
+/// - `mode == "copy"` : crée un nouveau clip dans la même collection
+#[tauri::command]
+pub async fn save_edited_image(
+    app: AppHandle,
+    clip_id: u64,
+    png_bytes: Vec<u8>,
+    mode: String,
+) -> ToolResult<Clip> {
+    if png_bytes.is_empty() {
+        return Err(ToolError::InvalidInput("image vide".into()));
+    }
+
+    tauri::async_runtime::spawn_blocking(move || -> ToolResult<Clip> {
+        let img = image::ImageReader::new(std::io::Cursor::new(&png_bytes))
+            .with_guessed_format()
+            .map_err(|e| ToolError::Message(format!("image format: {e}")))?
+            .decode()
+            .map_err(|e| ToolError::Message(format!("image decode: {e}")))?;
+        let rgba = img.to_rgba8();
+        let (w, h) = (rgba.width(), rgba.height());
+        if w == 0 || h == 0 {
+            return Err(ToolError::InvalidInput("image vide".into()));
+        }
+        let rgba_bytes = rgba.as_raw();
+        let new_hash = hash_image_bytes(rgba_bytes);
+        let dims = format!("{w}x{h}");
+
+        let center_idx = ((h / 2) * w + (w / 2)) as usize * 4;
+        let mut hue: u32 = 220;
+        if center_idx + 2 < rgba_bytes.len() {
+            hue = rgb_to_hue(
+                rgba_bytes[center_idx] as f32,
+                rgba_bytes[center_idx + 1] as f32,
+                rgba_bytes[center_idx + 2] as f32,
+            ) as u32;
+        }
+
+        let app_data = app
+            .path()
+            .app_data_dir()
+            .map_err(|e| ToolError::Message(e.to_string()))?;
+        let img_dir = app_data.join("images");
+        std::fs::create_dir_all(&img_dir)?;
+        let file_path = img_dir.join(format!("{new_hash}.png"));
+        save_rgba_fast_png(&file_path, w, h, rgba_bytes)
+            .map_err(|e| ToolError::Message(format!("sauvegarde image: {e}")))?;
+
+        let state = app.state::<ClipboardState>();
+        let mut history = state.clips.lock().expect("clips lock poisoned");
+
+        if mode == "replace" {
+            let Some(pos) = history.iter().position(|c| c.id == clip_id) else {
+                return Err(ToolError::NotFound(format!("clip {clip_id} introuvable")));
+            };
+            let old_hash = history[pos].hash.clone();
+            history[pos].hash = Some(new_hash.clone());
+            history[pos].dims = Some(dims);
+            history[pos].hue = Some(hue);
+            let updated = history[pos].clone();
+
+            if let Some(old_h) = old_hash {
+                if old_h != new_hash {
+                    let still_used = history
+                        .iter()
+                        .any(|c| c.hash.as_deref() == Some(old_h.as_str()));
+                    if !still_used {
+                        delete_image_file(&app, &old_h);
+                    }
+                }
+            }
+            save_history(&app, &history);
+            let _ = app.emit("clipboard://clip-updated", &updated);
+            return Ok(updated);
+        }
+
+        // Mode "copy" : nouveau clip dans la même collection
+        let orig = history.iter().find(|c| c.id == clip_id).cloned();
+        let collection_id = orig.as_ref().and_then(|c| c.collection_id.clone());
+        let base_name = orig
+            .as_ref()
+            .map(|c| c.text.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("{s} (edit)"))
+            .unwrap_or_else(|| {
+                chrono::Local::now()
+                    .format("edit_%d%m%y_%H%M%S")
+                    .to_string()
+            });
+
+        let (date, time) = now_date_time();
+        let id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+
+        let new_clip = Clip {
+            id,
+            text: base_name,
+            date,
+            time,
+            clip_type: "image".to_string(),
+            pinned: false,
+            hash: Some(new_hash),
+            dims: Some(dims),
+            hue: Some(hue),
+            collection_id,
+            sort_order: 0,
+            source_app: Some("TyroLabs Editor".into()),
+        };
+
+        let max_history = state
+            .settings
+            .lock()
+            .expect("clipboard settings lock poisoned")
+            .max_history;
+        history.insert(0, new_clip.clone());
+        let removed = truncate_history(&mut history, max_history);
+        for h in removed {
+            delete_image_file(&app, &h);
+        }
+        save_history(&app, &history);
+        drop(history);
+
+        let _ = app.emit("clipboard://new-item", &new_clip);
+        Ok(new_clip)
+    })
+    .await
+    .map_err(|e| ToolError::Message(format!("save_edited_image join: {e}")))?
+}
+
+/// Lance un glisser-déposer natif OS (`CF_HDROP` via OLE `DoDragDrop` sur Windows)
+/// pour une ou plusieurs images de l'historique. Permet de déposer directement
+/// dans Discord, Twitter/X, Slack, l'Explorateur, Chrome, Notion, etc.
+#[tauri::command]
+pub fn start_native_image_drag(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    hashes: Vec<String>,
+) -> ToolResult<()> {
+    if hashes.is_empty() {
+        return Err(ToolError::InvalidInput("aucune image à glisser".into()));
+    }
+
+    let mut paths: Vec<PathBuf> = Vec::with_capacity(hashes.len());
+    for h in &hashes {
+        let p = resolve_image_path(&app, h)?;
+        #[cfg(windows)]
+        let p = crate::tools::clipboard::win_files::normalize_hdrop_path(&p);
+        paths.push(p);
+    }
+
+    // Crée une miniature légère pour l'aperçu OS du drag (max 96x96).
+    let preview_path = paths[0].clone();
+    let preview_icon = build_drag_preview_icon(&preview_path)
+        .unwrap_or_else(|| drag::Image::File(preview_path));
+
+    let item = drag::DragItem::Files(paths);
+    let options = drag::Options {
+        mode: drag::DragMode::Copy,
+        ..Default::default()
+    };
+
+    drag::start_drag(&window, item, preview_icon, |_result, _cursor| {}, options)
+        .map_err(|e| ToolError::Message(format!("native drag failed: {e}")))
+}
+
+fn build_drag_preview_icon(path: &PathBuf) -> Option<drag::Image> {
+    let bytes = std::fs::read(path).ok()?;
+    let img = image::ImageReader::new(std::io::Cursor::new(&bytes))
+        .with_guessed_format()
+        .ok()?
+        .decode()
+        .ok()?;
+    let thumb = img.thumbnail(96, 96);
+    let mut png_out = Vec::new();
+    thumb
+        .write_to(
+            &mut std::io::Cursor::new(&mut png_out),
+            image::ImageFormat::Png,
+        )
+        .ok()?;
+    Some(drag::Image::Raw(png_out))
+}
+
+/// Identifiant du clip actuellement ciblé par la fenêtre dédiée `image-editor`.
+pub struct EditorClipState(pub std::sync::atomic::AtomicU64);
+
+impl Default for EditorClipState {
+    fn default() -> Self {
+        Self(std::sync::atomic::AtomicU64::new(0))
+    }
+}
+
+#[tauri::command]
+pub fn get_editor_clip_id(state: tauri::State<'_, EditorClipState>) -> u64 {
+    state.0.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Ouvre (ou met au premier plan et charge un nouveau clip dans) la fenêtre
+/// dédiée d'édition d'image (`image-editor`), indépendante et redimensionnable.
+/// DOIT être `async` sur Windows pour ne pas deadlocker l'initialisation WebView2.
+#[tauri::command]
+pub async fn open_image_editor(
+    app: AppHandle,
+    editor_state: tauri::State<'_, EditorClipState>,
+    clip_id: u64,
+) -> ToolResult<()> {
+    editor_state
+        .0
+        .store(clip_id, std::sync::atomic::Ordering::SeqCst);
+
+    if let Some(win) = app.get_webview_window("image-editor") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+        let _ = app.emit_to("image-editor", "editor://load-clip", clip_id);
+        return Ok(());
+    }
+
+    let builder = tauri::WebviewWindowBuilder::new(
+        &app,
+        "image-editor",
+        tauri::WebviewUrl::App("/editor".into()),
+    )
+    .title("TyroLabs — Éditeur d'image")
+    .inner_size(980.0, 680.0)
+    .min_inner_size(620.0, 440.0)
+    .center()
+    .decorations(false)
+    .resizable(true)
+    .always_on_top(false)
+    .disable_drag_drop_handler()
+    .visible(true);
+
+    builder
+        .build()
+        .map_err(|e| ToolError::Message(format!("open_image_editor build: {e}")))?;
+
+    Ok(())
+}
+
+/// Lit l'image actuellement présente dans le presse-papiers OS (CF_DIB, PNG/JPEG/WebP
+/// custom ou fichier CF_HDROP) et renvoie ses bytes PNG pour collage dans l'éditeur.
+#[tauri::command]
+pub async fn read_clipboard_image_png() -> ToolResult<Vec<u8>> {
+    tauri::async_runtime::spawn_blocking(move || -> ToolResult<Vec<u8>> {
+        let _io_guard = crate::tools::clipboard::clipboard_io_lock()
+            .lock()
+            .expect("clipboard io lock poisoned");
+
+        // 1) Bitmap CF_DIB via arboard
+        if let Ok(mut cb) = Clipboard::new() {
+            if let Ok(img) = cb.get_image() {
+                let w = img.width as u32;
+                let h = img.height as u32;
+                if let Some(rgba) = image::RgbaImage::from_raw(w, h, img.bytes.into_owned()) {
+                    let mut out = Vec::new();
+                    let encoder = image::codecs::png::PngEncoder::new_with_quality(
+                        &mut out,
+                        image::codecs::png::CompressionType::Fast,
+                        image::codecs::png::FilterType::NoFilter,
+                    );
+                    image::ImageEncoder::write_image(
+                        encoder,
+                        rgba.as_raw(),
+                        w,
+                        h,
+                        image::ExtendedColorType::Rgba8,
+                    )
+                    .map_err(|e| ToolError::Message(format!("png encode: {e}")))?;
+                    return Ok(out);
+                }
+            }
+        }
+
+        // 2) Formats custom encodés (PNG, JPEG, WebP…)
+        #[cfg(windows)]
+        {
+            if let Some(encoded) = crate::tools::clipboard::win_files::get_clipboard_image_bytes() {
+                let dyn_img = image::load_from_memory(&encoded)
+                    .map_err(|e| ToolError::Message(format!("decode clipboard image: {e}")))?;
+                let mut out = Vec::new();
+                dyn_img
+                    .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+                    .map_err(|e| ToolError::Message(format!("png encode: {e}")))?;
+                return Ok(out);
+            }
+
+            // 3) Fichier image copié (CF_HDROP)
+            let files = crate::tools::clipboard::win_files::get_clipboard_image_files();
+            if let Some(first) = files.into_iter().next() {
+                if let Ok(raw) = std::fs::read(&first) {
+                    let dyn_img = image::load_from_memory(&raw)
+                        .map_err(|e| ToolError::Message(format!("decode file image: {e}")))?;
+                    let mut out = Vec::new();
+                    dyn_img
+                        .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+                        .map_err(|e| ToolError::Message(format!("png encode: {e}")))?;
+                    return Ok(out);
+                }
+            }
+        }
+
+        Err(ToolError::NotFound(
+            "aucune image dans le presse-papiers".into(),
+        ))
+    })
+    .await
+    .map_err(|e| ToolError::Message(format!("read_clipboard_image_png join: {e}")))?
 }

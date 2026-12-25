@@ -36,6 +36,7 @@ export function useTauriAppEvents({
   onTrayCaptureNormal,
   onTrayCaptureDelayed,
   onTrayCaptureOcr,
+  onBackupRestored,
 }: {
   onOpenSettings: () => void;
   onCaptureDone: () => void;
@@ -44,6 +45,7 @@ export function useTauriAppEvents({
   onTrayCaptureNormal: () => void;
   onTrayCaptureDelayed: () => void;
   onTrayCaptureOcr: () => void;
+  onBackupRestored?: () => void;
 }) {
   useEffect(() => {
     const unlisten = listen("open-settings", onOpenSettings);
@@ -86,32 +88,82 @@ export function useTauriAppEvents({
     const unlisten = listen("tray://capture-ocr", onTrayCaptureOcr);
     return () => { unlisten.then((fn) => fn()); };
   }, [onTrayCaptureOcr]);
+
+  useEffect(() => {
+    if (!onBackupRestored) return;
+    const unlisten = listen("app://backup-restored", onBackupRestored);
+    return () => { unlisten.then((fn) => fn()); };
+  }, [onBackupRestored]);
 }
 
-export function useCaptureShortcut(onCapture: () => void) {
+export function useGlobalShortcuts({
+  toggleShortcut,
+  captureShortcut,
+  ocrShortcut,
+  onToggleWindow,
+  onCapture,
+  onOcrCapture,
+}: {
+  toggleShortcut: string;
+  captureShortcut: string;
+  ocrShortcut: string;
+  onToggleWindow: () => void;
+  onCapture: () => void;
+  onOcrCapture: () => void;
+}) {
   const [capturePulse, setCapturePulse] = useState(0);
 
   useEffect(() => {
-    const shortcut = "Alt+C";
-    let registered = false;
+    const registeredShortcuts: string[] = [];
+    let cancelled = false;
 
-    register(shortcut, (event) => {
-      if (event.state === "Pressed") {
-        onCapture();
-        setCapturePulse((n) => n + 1);
+    const entries: Array<{ key: string; handler: () => void }> = [];
+    const seen = new Set<string>();
+    const addEntry = (raw: string, handler: () => void) => {
+      const cleaned = raw.trim();
+      if (!cleaned) return;
+      const norm = cleaned.toLowerCase();
+      if (seen.has(norm)) return;
+      seen.add(norm);
+      entries.push({ key: cleaned, handler });
+    };
+
+    addEntry(toggleShortcut, onToggleWindow);
+    addEntry(captureShortcut, () => {
+      onCapture();
+      setCapturePulse((n) => n + 1);
+    });
+    addEntry(ocrShortcut, onOcrCapture);
+
+    (async () => {
+      for (const entry of entries) {
+        if (cancelled) break;
+        try {
+          await register(entry.key, (event) => {
+            if (event.state === "Pressed") {
+              entry.handler();
+            }
+          });
+          if (cancelled) {
+            await unregister(entry.key).catch(() => {});
+          } else {
+            registeredShortcuts.push(entry.key);
+          }
+        } catch (error) {
+          console.error(`[global-shortcut] register(${entry.key}) failed:`, error);
+        }
       }
-    })
-      .then(() => { registered = true; })
-      .catch((error) => console.error("[global-shortcut] register failed:", error));
+    })();
 
     return () => {
-      if (registered) {
-        unregister(shortcut).catch((error) =>
-          console.error("[global-shortcut] unregister failed:", error),
+      cancelled = true;
+      for (const sc of registeredShortcuts) {
+        unregister(sc).catch((error) =>
+          console.error(`[global-shortcut] unregister(${sc}) failed:`, error),
         );
       }
     };
-  }, [onCapture]);
+  }, [toggleShortcut, captureShortcut, ocrShortcut, onToggleWindow, onCapture, onOcrCapture]);
 
   return capturePulse;
 }

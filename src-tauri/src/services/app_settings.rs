@@ -21,6 +21,18 @@ fn default_true() -> bool {
     true
 }
 
+fn default_shortcut_toggle() -> String {
+    "Alt+V".into()
+}
+
+fn default_shortcut_capture() -> String {
+    "Alt+C".into()
+}
+
+fn default_shortcut_ocr() -> String {
+    "Alt+Shift+C".into()
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct WindowBounds {
     pub x: i32,
@@ -48,6 +60,18 @@ pub struct AppSettings {
     /// Dernière position et taille (en pixels physiques) de la fenêtre principale.
     #[serde(default)]
     pub window_bounds: Option<WindowBounds>,
+    /// Raccourci global pour afficher/masquer TyroLabs (collage rapide).
+    #[serde(default = "default_shortcut_toggle")]
+    pub shortcut_toggle: String,
+    /// Raccourci global de capture image.
+    #[serde(default = "default_shortcut_capture")]
+    pub shortcut_capture: String,
+    /// Raccourci global de capture OCR.
+    #[serde(default = "default_shortcut_ocr")]
+    pub shortcut_ocr: String,
+    /// Collage automatique dans la fenêtre précédente lors d'une ouverture rapide.
+    #[serde(default = "default_true")]
+    pub instant_paste: bool,
 }
 
 impl Default for AppSettings {
@@ -60,6 +84,10 @@ impl Default for AppSettings {
             always_on_top: true,
             autostart_enabled: true,
             window_bounds: None,
+            shortcut_toggle: default_shortcut_toggle(),
+            shortcut_capture: default_shortcut_capture(),
+            shortcut_ocr: default_shortcut_ocr(),
+            instant_paste: true,
         }
     }
 }
@@ -80,6 +108,14 @@ pub struct AppSettingsPatch {
     pub autostart_enabled: Option<bool>,
     #[serde(default)]
     pub window_bounds: Option<WindowBounds>,
+    #[serde(default)]
+    pub shortcut_toggle: Option<String>,
+    #[serde(default)]
+    pub shortcut_capture: Option<String>,
+    #[serde(default)]
+    pub shortcut_ocr: Option<String>,
+    #[serde(default)]
+    pub instant_paste: Option<bool>,
 }
 
 pub fn load_app_settings(app: &AppHandle) -> AppSettings {
@@ -145,6 +181,18 @@ pub fn set_app_settings(app: AppHandle, settings: AppSettingsPatch) -> ToolResul
     }
     if let Some(window_bounds) = settings.window_bounds {
         current.window_bounds = Some(window_bounds);
+    }
+    if let Some(shortcut_toggle) = settings.shortcut_toggle {
+        current.shortcut_toggle = shortcut_toggle;
+    }
+    if let Some(shortcut_capture) = settings.shortcut_capture {
+        current.shortcut_capture = shortcut_capture;
+    }
+    if let Some(shortcut_ocr) = settings.shortcut_ocr {
+        current.shortcut_ocr = shortcut_ocr;
+    }
+    if let Some(instant_paste) = settings.instant_paste {
+        current.instant_paste = instant_paste;
     }
 
     let store = app

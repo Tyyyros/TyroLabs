@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
-import type { ClipboardSettings, Theme, ThemeId } from "../../types";
+import { invoke } from "@tauri-apps/api/core";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+import type { BackupSummary, ClipboardSettings, Theme, ThemeId } from "../../types";
 import { THEMES } from "../../themes";
 import { useTheme } from "../../lib/theme";
 import { useI18n } from "../../lib/i18n";
@@ -19,6 +21,17 @@ interface Props {
   onAmbientEffectsChange: (enabled: boolean) => void;
   clipboardSettings: ClipboardSettings;
   onClipboardSettingsChange: (settings: ClipboardSettings) => void;
+  shortcutToggle: string;
+  shortcutCapture: string;
+  shortcutOcr: string;
+  instantPaste: boolean;
+  onShortcutsChange: (patch: {
+    shortcut_toggle?: string;
+    shortcut_capture?: string;
+    shortcut_ocr?: string;
+    instant_paste?: boolean;
+  }) => void;
+  fire: (msg: string) => void;
 }
 
 const HISTORY_PRESETS: Array<{ value: number; label?: string }> = [
@@ -40,6 +53,12 @@ export function Settings({
   onAmbientEffectsChange,
   clipboardSettings,
   onClipboardSettingsChange,
+  shortcutToggle,
+  shortcutCapture,
+  shortcutOcr,
+  instantPaste,
+  onShortcutsChange,
+  fire,
 }: Props) {
   const theme = useTheme();
   const { t, lang, setLang } = useI18n();
@@ -47,6 +66,58 @@ export function Settings({
   const [appVersion, setAppVersion] = useState("...");
   const [clipboardDraft, setClipboardDraft] = useState(clipboardSettings);
   const clipboardDraftRef = useRef(clipboardSettings);
+  const [backupBusy, setBackupBusy] = useState<"export" | "import" | null>(null);
+
+  const handleExportZip = async () => {
+    if (backupBusy) return;
+    const today = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+    const dest = await saveDialog({
+      defaultPath: `tyrolabs-backup-${today}.zip`,
+      filters: [{ name: "TyroLabs Backup", extensions: ["zip"] }],
+    });
+    if (!dest) return;
+    setBackupBusy("export");
+    try {
+      const summary = await invoke<BackupSummary>("export_backup_zip", { destPath: dest });
+      fire(
+        t("toast.backup.exported", {
+          clips: summary.clips_count,
+          notes: summary.notes_count,
+          images: summary.images_count,
+        }),
+      );
+    } catch (e) {
+      console.error("[export_backup_zip] failed:", e);
+      fire(t("toast.backup.failed", { error: String(e) }));
+    } finally {
+      setBackupBusy(null);
+    }
+  };
+
+  const handleImportZip = async () => {
+    if (backupBusy) return;
+    const selected = await openDialog({
+      multiple: false,
+      filters: [{ name: "TyroLabs Backup", extensions: ["zip"] }],
+    });
+    if (!selected || Array.isArray(selected)) return;
+    setBackupBusy("import");
+    try {
+      const summary = await invoke<BackupSummary>("import_backup_zip", { srcPath: selected });
+      fire(
+        t("toast.backup.imported", {
+          clips: summary.clips_count,
+          notes: summary.notes_count,
+          images: summary.images_count,
+        }),
+      );
+    } catch (e) {
+      console.error("[import_backup_zip] failed:", e);
+      fire(t("toast.backup.failed", { error: String(e) }));
+    } finally {
+      setBackupBusy(null);
+    }
+  };
 
   useEffect(() => {
     requestAnimationFrame(() => setAnim(true));
@@ -196,6 +267,14 @@ export function Settings({
             />
           </Row>
 
+          {/* Source app tracking */}
+          <Row label={t("settings.trackSource.label")} description={t("settings.trackSource.desc")}>
+            <Toggle
+              value={clipboardDraft.track_source_app}
+              onChange={(value) => updateClipboardSetting({ track_source_app: value })}
+            />
+          </Row>
+
           <AutostartToggle />
 
           {/* Max history — expanded presets + unlimited */}
@@ -256,6 +335,108 @@ export function Settings({
                   </button>
                 );
               })}
+            </div>
+          </div>
+
+          {/* Global Shortcuts & Instant Paste */}
+          <div style={{ padding: "14px 0 6px", borderBottom: `1px solid ${C.borderDim}` }}>
+            <div style={sectionHeaderStyle}>
+              <Ic.Keyboard width={13} height={13} strokeWidth={theme.iconStroke} />
+              <span>{t("settings.section.shortcuts")}</span>
+            </div>
+
+            <Row
+              label={t("settings.instantPaste.label")}
+              description={t("settings.instantPaste.desc")}
+            >
+              <Toggle
+                value={instantPaste}
+                onChange={(v) => onShortcutsChange({ instant_paste: v })}
+              />
+            </Row>
+
+            <ShortcutRow
+              label={t("settings.shortcut.toggle")}
+              value={shortcutToggle}
+              defaultValue="Alt+V"
+              onChange={(v) => onShortcutsChange({ shortcut_toggle: v })}
+            />
+            <ShortcutRow
+              label={t("settings.shortcut.capture")}
+              value={shortcutCapture}
+              defaultValue="Alt+C"
+              onChange={(v) => onShortcutsChange({ shortcut_capture: v })}
+            />
+            <ShortcutRow
+              label={t("settings.shortcut.ocr")}
+              value={shortcutOcr}
+              defaultValue="Alt+Shift+C"
+              onChange={(v) => onShortcutsChange({ shortcut_ocr: v })}
+            />
+          </div>
+
+          {/* Full ZIP Backup & Migration */}
+          <div style={{ padding: "14px 0", borderBottom: `1px solid ${C.borderDim}` }}>
+            <div style={sectionHeaderStyle}>
+              <Ic.Download width={13} height={13} strokeWidth={theme.iconStroke} />
+              <span>{t("settings.section.backup")}</span>
+            </div>
+            <div style={{ fontSize: 11, color: C.t3, lineHeight: "16px", marginBottom: 10 }}>
+              {t("settings.backup.desc")}
+            </div>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <button
+                type="button"
+                disabled={backupBusy !== null}
+                onClick={handleExportZip}
+                style={{
+                  height: 32,
+                  padding: "0 12px",
+                  borderRadius: 7,
+                  border: `1px solid ${theme.accent}`,
+                  background: hexToRgba(theme.accent, 0.14),
+                  color: theme.accent,
+                  fontSize: 12,
+                  fontWeight: 600,
+                  cursor: backupBusy ? "wait" : "pointer",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 7,
+                }}
+              >
+                <Ic.Download width={14} height={14} strokeWidth={2} />
+                <span>
+                  {backupBusy === "export"
+                    ? t("settings.backup.exporting")
+                    : t("settings.backup.export")}
+                </span>
+              </button>
+              <button
+                type="button"
+                disabled={backupBusy !== null}
+                onClick={handleImportZip}
+                style={{
+                  height: 32,
+                  padding: "0 12px",
+                  borderRadius: 7,
+                  border: `1px solid ${C.border}`,
+                  background: C.surface2,
+                  color: C.t1,
+                  fontSize: 12,
+                  fontWeight: 500,
+                  cursor: backupBusy ? "wait" : "pointer",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 7,
+                }}
+              >
+                <Ic.Upload width={14} height={14} strokeWidth={2} />
+                <span>
+                  {backupBusy === "import"
+                    ? t("settings.backup.importing")
+                    : t("settings.backup.import")}
+                </span>
+              </button>
             </div>
           </div>
 
@@ -494,5 +675,121 @@ function ThemeCard({ th, desc, active, onClick }: ThemeCardProps) {
         </div>
       )}
     </button>
+  );
+}
+
+function formatShortcutFromEvent(e: React.KeyboardEvent): string | null {
+  const key = e.key;
+  if (key === "Control" || key === "Alt" || key === "Shift" || key === "Meta") {
+    return null;
+  }
+
+  const mods: string[] = [];
+  if (e.ctrlKey) mods.push("Ctrl");
+  if (e.altKey) mods.push("Alt");
+  if (e.shiftKey) mods.push("Shift");
+  if (e.metaKey) mods.push("Super");
+
+  let mainKey = key;
+  if (mainKey === " ") mainKey = "Space";
+  else if (mainKey.length === 1) mainKey = mainKey.toUpperCase();
+  else if (/^F\d{1,2}$/i.test(mainKey)) mainKey = mainKey.toUpperCase();
+  else if (mainKey === "Escape") return null;
+
+  // Autoriser F1-F12 sans modificateur, sinon exiger au moins un modificateur.
+  if (mods.length === 0 && !/^F\d{1,2}$/.test(mainKey)) {
+    return null;
+  }
+
+  return [...mods, mainKey].join("+");
+}
+
+function ShortcutRow({
+  label,
+  value,
+  defaultValue,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  defaultValue: string;
+  onChange: (next: string) => void;
+}) {
+  const theme = useTheme();
+  const { t } = useI18n();
+  const [recording, setRecording] = useState(false);
+
+  return (
+    <div
+      style={{
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: 10,
+        padding: "8px 0",
+        borderBottom: `1px solid ${C.borderDim}`,
+      }}
+    >
+      <span style={{ fontSize: 12.5, color: C.t1 }}>{label}</span>
+      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+        <button
+          type="button"
+          onClick={() => setRecording(true)}
+          onBlur={() => setRecording(false)}
+          onKeyDown={(e) => {
+            if (!recording) return;
+            e.preventDefault();
+            e.stopPropagation();
+            if (e.key === "Escape") {
+              setRecording(false);
+              return;
+            }
+            const combo = formatShortcutFromEvent(e);
+            if (combo) {
+              onChange(combo);
+              setRecording(false);
+            }
+          }}
+          style={{
+            minWidth: 112,
+            height: 28,
+            padding: "0 10px",
+            borderRadius: 6,
+            border: `1px solid ${recording ? theme.accent : C.border}`,
+            background: recording ? hexToRgba(theme.accent, 0.16) : C.surface2,
+            color: recording ? theme.accent : C.t1,
+            fontSize: 11.5,
+            fontFamily: theme.fontMono,
+            fontWeight: 600,
+            cursor: "pointer",
+            boxShadow: recording ? `0 0 0 2px ${hexToRgba(theme.accent, 0.2)}` : "none",
+          }}
+        >
+          {recording ? t("settings.shortcut.recording") : value || "—"}
+        </button>
+        {value !== defaultValue && (
+          <button
+            type="button"
+            title={t("settings.shortcut.reset")}
+            onClick={() => onChange(defaultValue)}
+            style={{
+              width: 24,
+              height: 24,
+              borderRadius: 5,
+              border: `1px solid ${C.border}`,
+              background: "transparent",
+              color: C.t3,
+              cursor: "pointer",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              padding: 0,
+            }}
+          >
+            <Ic.RefreshCw width={11} height={11} strokeWidth={2} />
+          </button>
+        )}
+      </div>
+    </div>
   );
 }

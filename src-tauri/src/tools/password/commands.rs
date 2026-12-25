@@ -10,12 +10,14 @@
 //! La force est mesurée par `zxcvbn` (score 0-4) et l'entropie par la formule
 //! théorique `length * log2(charset)` ou `word_count * log2(wordlist)`.
 
+use arboard::Clipboard;
 use rand::rngs::OsRng;
 use rand::seq::SliceRandom;
-use rand::{Rng, RngCore};
+use rand::Rng;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{ToolError, ToolResult};
+use crate::tools::clipboard::SuppressState;
 use crate::tools::password::wordlist::WORDS;
 
 const UPPER: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
@@ -67,6 +69,7 @@ pub fn generate_password(opts: PasswordOpts) -> ToolResult<PasswordResult> {
         ));
     }
 
+    let pools = build_class_pools(&opts);
     let charset = build_charset(&opts);
     if charset.is_empty() {
         return Err(ToolError::InvalidInput(
@@ -75,9 +78,24 @@ pub fn generate_password(opts: PasswordOpts) -> ToolResult<PasswordResult> {
     }
 
     let mut rng = OsRng;
-    let value: String = (0..opts.length)
-        .map(|_| charset[rng.gen_range(0..charset.len())])
-        .collect();
+    let target_len = opts.length as usize;
+    let mut chars: Vec<char> = Vec::with_capacity(target_len);
+
+    // Garantit au moins 1 caractère de chaque classe activée (si la longueur le permet)
+    // puis complète uniformément et mélange via Fisher-Yates (OsRng).
+    for pool in &pools {
+        if chars.len() >= target_len {
+            break;
+        }
+        if !pool.is_empty() {
+            chars.push(pool[rng.gen_range(0..pool.len())]);
+        }
+    }
+    while chars.len() < target_len {
+        chars.push(charset[rng.gen_range(0..charset.len())]);
+    }
+    chars.shuffle(&mut rng);
+    let value: String = chars.into_iter().collect();
 
     let entropy_bits = (charset.len() as f64).log2() * opts.length as f64;
     let score = score_password(&value);
@@ -114,9 +132,8 @@ pub fn generate_passphrase(opts: PassphraseOpts) -> ToolResult<PasswordResult> {
         .collect();
 
     if opts.append_digits {
-        let mut buf = [0u8; 2];
-        rng.fill_bytes(&mut buf);
-        let n = (u16::from_be_bytes(buf) % 100) as u32;
+        // Rejection sampling uniforme sans biais modulo (00..=99).
+        let n: u32 = rng.gen_range(0..100);
         parts.push(format!("{n:02}"));
     }
     if opts.append_symbol {
@@ -143,6 +160,81 @@ pub fn generate_passphrase(opts: PassphraseOpts) -> ToolResult<PasswordResult> {
         entropy_bits,
         score,
     })
+}
+
+/// Efface le presse-papiers OS uniquement s'il contient encore exactement le
+/// mot de passe généré (`expected`), afin de ne jamais écraser une copie plus
+/// récente faite par l'utilisateur.
+#[tauri::command]
+pub async fn clear_clipboard_if_matches(
+    suppress: tauri::State<'_, SuppressState>,
+    expected: String,
+) -> ToolResult<bool> {
+    if expected.is_empty() {
+        return Ok(false);
+    }
+    let suppress_arc = std::sync::Arc::clone(&suppress.0);
+    tauri::async_runtime::spawn_blocking(move || -> ToolResult<bool> {
+        let _io_guard = crate::tools::clipboard::clipboard_io_lock()
+            .lock()
+            .expect("clipboard io lock poisoned");
+
+        let mut cb = Clipboard::new().map_err(|e| ToolError::Message(format!("clipboard: {e}")))?;
+        let Ok(current) = cb.get_text() else {
+            return Ok(false);
+        };
+        if current != expected {
+            return Ok(false);
+        }
+
+        let _ = cb.clear();
+        #[cfg(windows)]
+        {
+            let seq = crate::tools::clipboard::win_files::clipboard_sequence_number();
+            if seq != 0 {
+                suppress_arc.lock().expect("suppress lock poisoned").clipboard_seq = Some(seq);
+            }
+        }
+        Ok(true)
+    })
+    .await
+    .map_err(|e| ToolError::Message(format!("clear clipboard join: {e}")))?
+}
+
+fn filter_pool(raw: &str, exclude_ambiguous: bool) -> Vec<char> {
+    let mut out: Vec<char> = Vec::new();
+    for c in raw.chars() {
+        if exclude_ambiguous && AMBIGUOUS.contains(&c) {
+            continue;
+        }
+        if !out.contains(&c) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn build_class_pools(opts: &PasswordOpts) -> Vec<Vec<char>> {
+    let mut pools = Vec::new();
+    if opts.upper {
+        pools.push(filter_pool(UPPER, opts.exclude_ambiguous));
+    }
+    if opts.lower {
+        pools.push(filter_pool(LOWER, opts.exclude_ambiguous));
+    }
+    if opts.digits {
+        pools.push(filter_pool(DIGITS, opts.exclude_ambiguous));
+    }
+    if opts.symbols {
+        pools.push(filter_pool(SYMBOLS, opts.exclude_ambiguous));
+    }
+    if !opts.extra_chars.is_empty() {
+        let extra = filter_pool(&opts.extra_chars, opts.exclude_ambiguous);
+        if !extra.is_empty() {
+            pools.push(extra);
+        }
+    }
+    pools
 }
 
 fn build_charset(opts: &PasswordOpts) -> Vec<char> {
@@ -267,5 +359,26 @@ mod tests {
             ..Default::default()
         })
         .is_err());
+    }
+
+    #[test]
+    fn random_password_includes_every_enabled_class() {
+        for _ in 0..50 {
+            let r = generate_password(PasswordOpts {
+                length: 8,
+                upper: true,
+                lower: true,
+                digits: true,
+                symbols: true,
+                extra_chars: String::new(),
+                exclude_ambiguous: false,
+            })
+            .expect("should generate");
+            assert_eq!(r.value.chars().count(), 8);
+            assert!(r.value.chars().any(|c| UPPER.contains(c)), "missing upper in {}", r.value);
+            assert!(r.value.chars().any(|c| LOWER.contains(c)), "missing lower in {}", r.value);
+            assert!(r.value.chars().any(|c| DIGITS.contains(c)), "missing digit in {}", r.value);
+            assert!(r.value.chars().any(|c| SYMBOLS.contains(c)), "missing symbol in {}", r.value);
+        }
     }
 }

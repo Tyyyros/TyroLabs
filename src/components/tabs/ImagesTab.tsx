@@ -83,10 +83,6 @@ export const ImagesTab = memo(function ImagesTab({
   );
 });
 
-function toTranslate(transform: { x: number; y: number } | null) {
-  return transform ? `translate3d(${transform.x}px, ${transform.y}px, 0)` : undefined;
-}
-
 const ImgRow = memo(function ImgRow({
   img,
   index,
@@ -107,7 +103,7 @@ const ImgRow = memo(function ImgRow({
   theme: Theme;
 }) {
   const [hov, setHov] = useState(false);
-  const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({
+  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
     id: img.id.toString(),
     data: { clipId: img.id, type: "image" },
   });
@@ -120,10 +116,9 @@ const ImgRow = memo(function ImgRow({
     outline: img.pinned ? `2px solid ${theme.accent}` : "none",
     outlineOffset: 1,
     borderRadius: 8,
-    transition: "opacity 0.12s",
-    transform: toTranslate(transform),
-    opacity: isDragging ? 0.5 : 1,
-    zIndex: isDragging ? 10 : 1,
+    transition: "opacity 0.14s ease, transform 0.14s ease",
+    opacity: isDragging ? 0.3 : 1,
+    transform: isDragging ? "scale(0.96)" : undefined,
     position: "relative" as const,
     minWidth: 0,
     contentVisibility: "auto" as const,
@@ -198,6 +193,30 @@ const ImgRow = memo(function ImgRow({
         >
           #{index + 1}
         </div>
+        {img.source_app && (
+          <div
+            style={{
+              position: "absolute",
+              bottom: 4,
+              right: 5,
+              fontSize: 8.5,
+              fontFamily: theme.fontMono,
+              color: "#fff",
+              background: "rgba(0,0,0,0.58)",
+              backdropFilter: "blur(4px)",
+              padding: "1px 5px",
+              borderRadius: 4,
+              maxWidth: 82,
+              whiteSpace: "nowrap",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              zIndex: 1,
+              pointerEvents: "none",
+            }}
+          >
+            {img.source_app}
+          </div>
+        )}
       </div>
       <div style={{ marginTop: 5, padding: "0 2px" }}>
         <div

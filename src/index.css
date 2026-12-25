@@ -68,89 +68,23 @@ button {
   }
 }
 
-/* ── TyroLabs Erlenmeyer flask pour & refill effects ─────────────────── */
+/* ── TyroLabs 3D horizontal spin logo ────────────────────────────────── */
 
-@keyframes tyro-flask-drop-1 {
-  0%, 24% {
-    opacity: 0;
-    transform: translate(0px, 0px) scale(0.5);
-  }
-  38% {
-    opacity: 0.95;
-    transform: translate(1px, 1.5px) scale(1);
-  }
-  90%, 100% {
-    opacity: 0;
-    transform: translate(2.5px, 9.5px) scale(0.45);
-  }
-}
-
-@keyframes tyro-flask-drop-2 {
-  0%, 42% {
-    opacity: 0;
-    transform: translate(0px, 0px) scale(0.5);
-  }
-  56% {
-    opacity: 0.9;
-    transform: translate(0.5px, 1.5px) scale(0.95);
-  }
-  100% {
-    opacity: 0;
-    transform: translate(2px, 9px) scale(0.4);
-  }
-}
-
-@keyframes tyro-flask-bubble-a {
+@keyframes tyro-star-spin-3d-slow {
   0% {
-    opacity: 0;
-    transform: translateY(3px) scale(0.7);
-  }
-  35% {
-    opacity: 0.85;
-    transform: translateY(0px) scale(1);
+    transform: rotateY(0deg);
   }
   100% {
-    opacity: 0;
-    transform: translateY(-4.5px) scale(0.8);
+    transform: rotateY(360deg);
   }
 }
 
-@keyframes tyro-flask-bubble-b {
-  0% {
-    opacity: 0;
-    transform: translateY(3px) scale(0.6);
-  }
-  40% {
-    opacity: 0.75;
-    transform: translateY(-0.5px) scale(1);
-  }
-  100% {
-    opacity: 0;
-    transform: translateY(-4px) scale(0.75);
-  }
-}
-
-@keyframes tyro-flask-idle-bubble {
-  0%, 100% {
-    opacity: 0;
-    transform: translateY(2.5px) scale(0.7);
-  }
-  35% {
-    opacity: 0.65;
-    transform: translateY(0px) scale(1);
-  }
-  75% {
-    opacity: 0;
-    transform: translateY(-3.5px) scale(0.8);
-  }
-}
-
-@keyframes tyro-flask-mix-pop {
+@keyframes tyro-star-pulse {
   0% {
     transform: scale(1);
   }
-  40% {
-    transform: scale(1.1);
+  42% {
+    transform: scale(1.14);
   }
   100% {
     transform: scale(1);

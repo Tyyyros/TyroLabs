@@ -8,7 +8,8 @@ use tauri::{Manager, PhysicalPosition, PhysicalSize, WindowEvent};
 use tauri_plugin_autostart::ManagerExt;
 
 use crate::services::app_settings;
-use crate::services::system;
+use crate::services::backup;
+use crate::services::system::{self, LastExternalWindow};
 use crate::services::tray;
 use crate::tools::capture::{self, CaptureState};
 use crate::tools::clipboard::storage::{
@@ -42,6 +43,8 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .manage(SuppressState(Arc::clone(&suppress)))
+        .manage(LastExternalWindow::default())
+        .manage(clipboard::EditorClipState::default())
         .invoke_handler(tauri::generate_handler![
             // services/system : primitives OS partagées
             system::is_production_build,
@@ -50,6 +53,11 @@ pub fn run() {
             system::open_in_paint,
             system::get_system_info,
             system::get_public_ip,
+            system::toggle_main_window,
+            system::paste_to_previous_window,
+            // services/backup : export/import complet .zip
+            backup::export_backup_zip,
+            backup::import_backup_zip,
             // services/app_settings : préférences transverses (langue)
             app_settings::get_app_settings,
             app_settings::set_app_settings,
@@ -67,6 +75,13 @@ pub fn run() {
             clipboard::get_images_dir,
             clipboard::copy_image_to_clipboard,
             clipboard::copy_images_to_clipboard,
+            clipboard::copy_png_bytes_to_clipboard,
+            clipboard::ocr_image_clip,
+            clipboard::save_edited_image,
+            clipboard::open_image_editor,
+            clipboard::get_editor_clip_id,
+            clipboard::read_clipboard_image_png,
+            clipboard::start_native_image_drag,
             clipboard::import_image_from_bytes,
             clipboard::import_image_from_url,
             clipboard::import_image_from_paths,
@@ -99,6 +114,7 @@ pub fn run() {
             // tools/password
             password::generate_password,
             password::generate_passphrase,
+            password::clear_clipboard_if_matches,
             // tools/translator
             translator::translate_text,
         ])

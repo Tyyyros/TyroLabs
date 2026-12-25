@@ -316,6 +316,7 @@ pub async fn save_capture_area(
         hue: Some(210),
         collection_id: None,
         sort_order: 0,
+        source_app: Some("Capture".to_string()),
     };
 
     {
@@ -444,7 +445,7 @@ pub async fn ocr_capture_area(
     }
 }
 
-fn run_winrt_ocr(rgba: image::RgbaImage) -> ToolResult<String> {
+pub(crate) fn run_winrt_ocr(rgba: image::RgbaImage) -> ToolResult<String> {
     let w = rgba.width() as i32;
     let h = rgba.height() as i32;
 

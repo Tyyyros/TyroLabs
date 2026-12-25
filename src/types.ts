@@ -44,6 +44,7 @@ export interface ClipboardSettings {
   capture_enabled: boolean;
   /** 0 = illimité, sinon [50..50000]. */
   max_history: number;
+  track_source_app: boolean;
 }
 
 interface BaseClip {
@@ -54,6 +55,7 @@ interface BaseClip {
   pinned: boolean;
   collection_id?: string | null;
   sort_order?: number;
+  source_app?: string;
 }
 
 export interface Collection {
@@ -72,6 +74,7 @@ export interface TextClip {
   pinned: BaseClip["pinned"];
   collection_id?: string | null;
   sort_order?: number;
+  source_app?: string;
 }
 
 export interface ImageClip {
@@ -86,6 +89,7 @@ export interface ImageClip {
   hue: number;
   collection_id?: string | null;
   sort_order?: number;
+  source_app?: string;
 }
 
 export type AnyClip = TextClip | ImageClip;
@@ -163,6 +167,10 @@ export interface AppSettings {
   always_on_top?: boolean;
   autostart_enabled?: boolean;
   window_bounds?: WindowBounds | null;
+  shortcut_toggle?: string;
+  shortcut_capture?: string;
+  shortcut_ocr?: string;
+  instant_paste?: boolean;
 }
 
 export interface AppSettingsPatch {
@@ -173,6 +181,17 @@ export interface AppSettingsPatch {
   always_on_top?: boolean;
   autostart_enabled?: boolean;
   window_bounds?: WindowBounds | null;
+  shortcut_toggle?: string;
+  shortcut_capture?: string;
+  shortcut_ocr?: string;
+  instant_paste?: boolean;
+}
+
+export interface BackupSummary {
+  clips_count: number;
+  notes_count: number;
+  images_count: number;
+  note_assets_count: number;
 }
 
 export interface TranslationResult {
