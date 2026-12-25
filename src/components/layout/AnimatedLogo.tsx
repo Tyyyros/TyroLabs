@@ -222,11 +222,11 @@ export function AnimatedLogo() {
     if (mixPulse === 0) return;
     // Combo cumulatif : plus l'utilisateur spam les copies, plus l'étoile accélère
     // vite et maintient sa vitesse longtemps avant de décélérer en douceur.
-    comboRef.current = Math.min(30, comboRef.current + 1);
+    comboRef.current = Math.min(20, comboRef.current + 1);
     const combo = comboRef.current;
-    const impulse = 5.4 + combo * 0.85;
-    boostVelRef.current = Math.min(42, boostVelRef.current + impulse);
-    boostHoldRef.current = Math.min(15, boostHoldRef.current + 0.55 + combo * 0.14);
+    const impulse = 1.15 + Math.min(combo, 10) * 0.14;
+    boostVelRef.current = Math.min(10, boostVelRef.current + impulse);
+    boostHoldRef.current = Math.min(12, boostHoldRef.current + 0.45 + combo * 0.1);
     setPulsing(true);
     if (pulseTimerRef.current) window.clearTimeout(pulseTimerRef.current);
     pulseTimerRef.current = window.setTimeout(() => {
@@ -427,7 +427,7 @@ export function AnimatedLogo() {
         if (boostHoldRef.current > 0) {
           boostHoldRef.current = Math.max(0, boostHoldRef.current - dt);
         } else if (boostVelRef.current > 0.02) {
-          const decayRate = Math.max(0.28, 1.0 - comboRef.current * 0.045);
+          const decayRate = Math.max(0.32, 0.95 - comboRef.current * 0.04);
           boostVelRef.current *= Math.exp(-dt * decayRate);
         } else {
           boostVelRef.current = 0;

@@ -222,7 +222,7 @@ const LinkRow = memo(function LinkRow({
       <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end" }}>
         {clip.source_app && (
           <span
-            title={clip.source_app}
+            title={isBlurred ? undefined : clip.source_app}
             style={{
               fontSize: 9,
               fontFamily: theme.fontMono,
@@ -231,10 +231,13 @@ const LinkRow = memo(function LinkRow({
               border: `1px solid ${C.borderDim}`,
               borderRadius: 4,
               padding: "1px 5px",
-              maxWidth: 76,
+              maxWidth: 104,
               whiteSpace: "nowrap",
               overflow: "hidden",
               textOverflow: "ellipsis",
+              filter: isBlurred ? "blur(5px)" : "none",
+              opacity: isBlurred ? 0.55 : 1,
+              transition: "filter 0.14s ease, opacity 0.14s ease",
             }}
           >
             {clip.source_app}

@@ -320,10 +320,77 @@ pub fn write_clipboard_image_files(paths: &[PathBuf]) -> Result<(), String> {
 pub struct ForegroundAppInfo {
     /// Nom d'exécutable normalisé en minuscules sans `.exe` (vide si accès refusé).
     pub exe_lower: String,
-    /// Nom lisible pour l'UI (ex. `"Chrome"`, `"VS Code"`).
+    /// Nom lisible pour l'UI (ex. `"Chrome"`, `"VS Code"`, `"Antigravity"`, `"TyroLabs"`).
     pub display_name: String,
+    /// Titre brut de la fenêtre (utile pour les hôtes UWP / `ApplicationFrameHost`).
+    pub title_raw: String,
     /// Titre de la fenêtre en minuscules (pour détecter les coffres web/extensions).
     pub title_lower: String,
+}
+
+/// Processus hôtes/runtime génériques (WebView2, UWP FrameHost, console host…)
+/// qui possèdent souvent le presse-papiers à la place de la vraie application parente.
+pub fn is_generic_host_process(exe_lower: &str) -> bool {
+    matches!(
+        exe_lower,
+        "msedgewebview2"
+            | "webview2"
+            | "applicationframehost"
+            | "conhost"
+            | "dllhost"
+            | "rundll32"
+            | "runtimebroker"
+            | "searchhost"
+            | "shellexperiencehost"
+            | "startmenuexperiencehost"
+            | "textinputhost"
+            | "electron"
+            | "cef"
+            | "cefsharp.browsersubprocess"
+            | "qtwebengineprocess"
+            | "wwahost"
+    )
+}
+
+/// Choisit le meilleur nom d'application source à afficher à partir du propriétaire
+/// du presse-papiers (`GetClipboardOwner`) et de la fenêtre au premier plan (`GetForegroundWindow`).
+pub fn resolve_source_app_display_name(
+    owner: Option<&ForegroundAppInfo>,
+    fg: Option<&ForegroundAppInfo>,
+) -> Option<String> {
+    let pick_concrete = |info: Option<&ForegroundAppInfo>| -> Option<String> {
+        let info = info?;
+        if info.display_name.is_empty() || is_generic_host_process(&info.exe_lower) {
+            return None;
+        }
+        Some(info.display_name.clone())
+    };
+
+    if let Some(name) = pick_concrete(owner) {
+        return Some(name);
+    }
+    if let Some(name) = pick_concrete(fg) {
+        return Some(name);
+    }
+
+    // Fallback UWP / hôte générique : extrait un nom propre depuis le titre de la fenêtre active
+    // (ex. "WhatsApp", "Calculatrice", "Document - AppName").
+    if let Some(fg_info) = fg {
+        let title = fg_info.title_raw.trim();
+        if !title.is_empty() {
+            let candidate = title
+                .rsplit(" - ")
+                .next()
+                .or_else(|| title.rsplit(" — ").next())
+                .unwrap_or(title)
+                .trim();
+            if !candidate.is_empty() && candidate.chars().count() <= 32 {
+                return Some(candidate.to_string());
+            }
+        }
+    }
+
+    None
 }
 
 /// Retourne `true` si le contenu du presse-papiers porte un marqueur standard
@@ -428,6 +495,8 @@ pub fn is_password_manager(info: &ForegroundAppInfo) -> bool {
 
 fn friendly_app_name(exe_stem: &str) -> String {
     match exe_stem.to_ascii_lowercase().as_str() {
+        "tyrolabs" | "tyrolabs-toolbox" => "TyroLabs".into(),
+        "antigravity" => "Antigravity".into(),
         "chrome" => "Chrome".into(),
         "msedge" => "Edge".into(),
         "firefox" => "Firefox".into(),
@@ -435,8 +504,13 @@ fn friendly_app_name(exe_stem: &str) -> String {
         "opera" | "opera_gx" => "Opera".into(),
         "vivaldi" => "Vivaldi".into(),
         "arc" => "Arc".into(),
+        "zen" => "Zen".into(),
         "code" | "code - insiders" => "VS Code".into(),
+        "vscodium" => "VSCodium".into(),
         "cursor" => "Cursor".into(),
+        "windsurf" => "Windsurf".into(),
+        "zed" => "Zed".into(),
+        "sublime_text" => "Sublime".into(),
         "discord" | "discordptb" | "discordcanary" => "Discord".into(),
         "slack" => "Slack".into(),
         "teams" | "ms-teams" => "Teams".into(),
@@ -444,30 +518,56 @@ fn friendly_app_name(exe_stem: &str) -> String {
         "windowsterminal" => "Terminal".into(),
         "powershell" | "pwsh" => "PowerShell".into(),
         "cmd" => "CMD".into(),
+        "mintty" | "git-bash" => "Git Bash".into(),
+        "alacritty" => "Alacritty".into(),
+        "wezterm-gui" => "WezTerm".into(),
         "notion" => "Notion".into(),
         "obsidian" => "Obsidian".into(),
         "winword" => "Word".into(),
         "excel" => "Excel".into(),
         "powerpnt" => "PowerPoint".into(),
         "outlook" | "olk" => "Outlook".into(),
+        "onenote" => "OneNote".into(),
+        "thunderbird" => "Thunderbird".into(),
         "notepad" => "Notepad".into(),
         "notepad++" => "Notepad++".into(),
         "figma" => "Figma".into(),
         "spotify" => "Spotify".into(),
         "whatsapp" => "WhatsApp".into(),
         "telegram" => "Telegram".into(),
+        "signal" => "Signal".into(),
+        "zoom" => "Zoom".into(),
+        "claude" => "Claude".into(),
+        "chatgpt" => "ChatGPT".into(),
         "mspaint" => "Paint".into(),
         "photoshop" => "Photoshop".into(),
+        "blender" => "Blender".into(),
+        "obs64" => "OBS".into(),
+        "vlc" => "VLC".into(),
+        "steam" | "steamwebhelper" => "Steam".into(),
         "screenpresso" => "Screenpresso".into(),
         "snippingtool" => "Snipping Tool".into(),
+        "sharex" => "ShareX".into(),
         "postman" => "Postman".into(),
+        "insomnia" => "Insomnia".into(),
+        "dbeaver" => "DBeaver".into(),
         "docker desktop" => "Docker".into(),
         "idea64" => "IntelliJ".into(),
         "pycharm64" => "PyCharm".into(),
         "webstorm64" => "WebStorm".into(),
         "rider64" => "Rider".into(),
         "rustrover64" => "RustRover".into(),
+        "clion64" => "CLion".into(),
+        "goland64" => "GoLand".into(),
+        "phpstorm64" => "PhpStorm".into(),
+        "datagrip64" => "DataGrip".into(),
+        "studio64" => "Android Studio".into(),
         "devenv" => "Visual Studio".into(),
+        "acrobat" | "acrord32" => "Acrobat".into(),
+        "7zfm" => "7-Zip".into(),
+        "winrar" => "WinRAR".into(),
+        "filezilla" => "FileZilla".into(),
+        "putty" => "PuTTY".into(),
         other => {
             let mut chars = other.chars();
             match chars.next() {
@@ -491,12 +591,13 @@ unsafe fn app_info_for_hwnd(hwnd: HWND) -> Option<ForegroundAppInfo> {
 
     let mut title_buf = [0u16; 256];
     let title_len = GetWindowTextW(hwnd, &mut title_buf);
-    let title_lower = if title_len > 0 {
+    let title_raw = if title_len > 0 {
         let len = (title_len as usize).min(title_buf.len());
-        String::from_utf16_lossy(&title_buf[..len]).to_lowercase()
+        String::from_utf16_lossy(&title_buf[..len])
     } else {
         String::new()
     };
+    let title_lower = title_raw.to_lowercase();
 
     // Même si `OpenProcess` échoue (processus élevé / protégé), on retourne
     // `title_lower` pour ne jamais contourner la détection par titre de fenêtre.
@@ -540,6 +641,7 @@ unsafe fn app_info_for_hwnd(hwnd: HWND) -> Option<ForegroundAppInfo> {
     Some(ForegroundAppInfo {
         exe_lower,
         display_name,
+        title_raw,
         title_lower,
     })
 }
@@ -555,5 +657,52 @@ pub fn get_clipboard_owner_app_info() -> Option<ForegroundAppInfo> {
     unsafe {
         let hwnd = GetClipboardOwner().ok()?;
         app_info_for_hwnd(hwnd)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skips_webview2_owner_and_resolves_parent_app_or_tyrolabs() {
+        let webview = ForegroundAppInfo {
+            exe_lower: "msedgewebview2".into(),
+            display_name: "Msedgewebview2".into(),
+            title_raw: String::new(),
+            title_lower: String::new(),
+        };
+        let antigravity = ForegroundAppInfo {
+            exe_lower: "antigravity".into(),
+            display_name: friendly_app_name("antigravity"),
+            title_raw: "TyroLabs - Antigravity".into(),
+            title_lower: "tyrolabs - antigravity".into(),
+        };
+        assert_eq!(
+            resolve_source_app_display_name(Some(&webview), Some(&antigravity)).as_deref(),
+            Some("Antigravity")
+        );
+
+        let tyrolabs = ForegroundAppInfo {
+            exe_lower: "tyrolabs-toolbox".into(),
+            display_name: friendly_app_name("tyrolabs-toolbox"),
+            title_raw: "TyroLabs".into(),
+            title_lower: "tyrolabs".into(),
+        };
+        assert_eq!(
+            resolve_source_app_display_name(Some(&webview), Some(&tyrolabs)).as_deref(),
+            Some("TyroLabs")
+        );
+
+        let uwp_host = ForegroundAppInfo {
+            exe_lower: "applicationframehost".into(),
+            display_name: "Applicationframehost".into(),
+            title_raw: "Photos".into(),
+            title_lower: "photos".into(),
+        };
+        assert_eq!(
+            resolve_source_app_display_name(Some(&uwp_host), Some(&uwp_host)).as_deref(),
+            Some("Photos")
+        );
     }
 }

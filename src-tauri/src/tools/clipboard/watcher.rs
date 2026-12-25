@@ -16,7 +16,7 @@ use crate::tools::clipboard::storage::{
 use crate::tools::clipboard::win_files::{
     clipboard_sequence_number, get_clipboard_image_bytes, get_clipboard_image_files,
     get_clipboard_owner_app_info, get_foreground_app_info, is_clipboard_excluded_by_format,
-    is_password_manager,
+    is_password_manager, resolve_source_app_display_name,
 };
 
 enum ClipboardSnapshot {
@@ -235,15 +235,8 @@ pub fn start_clipboard_watcher(
                         continue;
                     }
                     if settings_now.track_source_app {
-                        let source = owner
-                            .as_ref()
-                            .filter(|i| !i.display_name.is_empty())
-                            .or(fg.as_ref().filter(|i| !i.display_name.is_empty()));
-                        if let Some(info) = source {
-                            if !info.exe_lower.contains("tyrolabs") {
-                                detected_source_app = Some(info.display_name.clone());
-                            }
-                        }
+                        detected_source_app =
+                            resolve_source_app_display_name(owner.as_ref(), fg.as_ref());
                     }
                 }
 

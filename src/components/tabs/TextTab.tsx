@@ -178,7 +178,7 @@ const TextRow = memo(function TextRow({
       </span>
       {clip.source_app && (
         <span
-          title={clip.source_app}
+          title={isBlurred ? undefined : clip.source_app}
           style={{
             fontSize: 9,
             fontFamily: theme.fontMono,
@@ -187,11 +187,14 @@ const TextRow = memo(function TextRow({
             border: `1px solid ${C.borderDim}`,
             borderRadius: 4,
             padding: "1px 5px",
-            maxWidth: 84,
+            maxWidth: 112,
             whiteSpace: "nowrap",
             overflow: "hidden",
             textOverflow: "ellipsis",
             flexShrink: 0,
+            filter: isBlurred ? "blur(5px)" : "none",
+            opacity: isBlurred ? 0.55 : 1,
+            transition: "filter 0.14s ease, opacity 0.14s ease",
           }}
         >
           {clip.source_app}

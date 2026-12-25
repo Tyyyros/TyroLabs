@@ -305,12 +305,15 @@ const ImgRow = memo(function ImgRow({
               background: "rgba(10, 12, 18, 0.78)",
               padding: "1px 5px",
               borderRadius: 4,
-              maxWidth: 82,
+              maxWidth: 100,
               whiteSpace: "nowrap",
               overflow: "hidden",
               textOverflow: "ellipsis",
               zIndex: 1,
               pointerEvents: "none",
+              filter: isBlurred ? "blur(5px)" : "none",
+              opacity: isBlurred ? 0.5 : 1,
+              transition: "filter 0.14s ease, opacity 0.14s ease",
             }}
           >
             {img.source_app}
