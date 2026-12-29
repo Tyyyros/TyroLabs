@@ -42,6 +42,40 @@ fn default_shortcut_emoji() -> String {
     "Alt+.".into()
 }
 
+fn default_shortcut_paste_stack() -> String {
+    "Alt+Shift+V".into()
+}
+
+fn default_ui_mode() -> String {
+    "compact".into()
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct CustomTheme {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub light: bool,
+    pub accent: String,
+    pub bg: String,
+    pub sidebar: String,
+    pub surface2: String,
+    pub surface3: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Snippet {
+    pub id: String,
+    pub title: String,
+    pub body: String,
+    #[serde(default)]
+    pub keyword: String,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub updated_at: u64,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct WindowBounds {
     pub x: i32,
@@ -81,6 +115,9 @@ pub struct AppSettings {
     /// Raccourci global pour ouvrir directement l'onglet Emoji & Unicode.
     #[serde(default = "default_shortcut_emoji")]
     pub shortcut_emoji: String,
+    /// Raccourci global pour coller l'élément suivant de la file séquentielle (Paste Stack).
+    #[serde(default = "default_shortcut_paste_stack")]
+    pub shortcut_paste_stack: String,
     /// Collage automatique dans la fenêtre précédente lors d'une ouverture rapide.
     #[serde(default = "default_true")]
     pub instant_paste: bool,
@@ -105,6 +142,21 @@ pub struct AppSettings {
     /// Chiffrement transparent au repos via Windows DPAPI des stores sensibles.
     #[serde(default)]
     pub encrypt_at_rest: bool,
+    /// Laisse la fenêtre TyroLabs visible à l'écran lors d'une capture (image ou OCR).
+    #[serde(default)]
+    pub capture_keep_window_visible: bool,
+    /// Modèles / Snippets dynamiques utilisateur (`{date}`, `{time}`, `{clipboard}`, `{uuid}`).
+    #[serde(default)]
+    pub snippets: Vec<Snippet>,
+    /// Dossier local synchronisé (OneDrive, Google Drive, Syncthing, NAS) pour la synchro E2EE.
+    #[serde(default)]
+    pub sync_folder: String,
+    /// Thèmes personnalisés créés ou importés par l'utilisateur.
+    #[serde(default)]
+    pub custom_themes: Vec<CustomTheme>,
+    /// Mode d'affichage de l'interface : "compact" (essentiel) ou "advanced" (complet).
+    #[serde(default = "default_ui_mode")]
+    pub ui_mode: String,
 }
 
 impl Default for AppSettings {
@@ -121,6 +173,7 @@ impl Default for AppSettings {
             shortcut_capture: default_shortcut_capture(),
             shortcut_ocr: default_shortcut_ocr(),
             shortcut_emoji: default_shortcut_emoji(),
+            shortcut_paste_stack: default_shortcut_paste_stack(),
             instant_paste: true,
             emoji_favorites: Vec::new(),
             emoji_recents: Vec::new(),
@@ -129,6 +182,11 @@ impl Default for AppSettings {
             privacy_blur: false,
             privacy_peek_on_hover: true,
             encrypt_at_rest: false,
+            capture_keep_window_visible: false,
+            snippets: Vec::new(),
+            sync_folder: String::new(),
+            custom_themes: Vec::new(),
+            ui_mode: default_ui_mode(),
         }
     }
 }
@@ -156,6 +214,8 @@ pub struct AppSettingsPatch {
     #[serde(default)]
     pub shortcut_emoji: Option<String>,
     #[serde(default)]
+    pub shortcut_paste_stack: Option<String>,
+    #[serde(default)]
     pub instant_paste: Option<bool>,
     #[serde(default)]
     pub emoji_favorites: Option<Vec<String>>,
@@ -171,6 +231,16 @@ pub struct AppSettingsPatch {
     pub privacy_peek_on_hover: Option<bool>,
     #[serde(default)]
     pub encrypt_at_rest: Option<bool>,
+    #[serde(default)]
+    pub capture_keep_window_visible: Option<bool>,
+    #[serde(default)]
+    pub snippets: Option<Vec<Snippet>>,
+    #[serde(default)]
+    pub sync_folder: Option<String>,
+    #[serde(default)]
+    pub custom_themes: Option<Vec<CustomTheme>>,
+    #[serde(default)]
+    pub ui_mode: Option<String>,
 }
 
 pub fn load_app_settings(app: &AppHandle) -> AppSettings {
@@ -309,6 +379,9 @@ pub fn set_app_settings(
     if let Some(shortcut_emoji) = settings.shortcut_emoji {
         current.shortcut_emoji = validate_shortcut(&shortcut_emoji)?;
     }
+    if let Some(shortcut_paste_stack) = settings.shortcut_paste_stack {
+        current.shortcut_paste_stack = validate_shortcut(&shortcut_paste_stack)?;
+    }
     if let Some(instant_paste) = settings.instant_paste {
         current.instant_paste = instant_paste;
     }
@@ -342,10 +415,13 @@ pub fn set_app_settings(
     }
     if let Some(disabled_tabs) = settings.disabled_tabs {
         const OPTIONAL_TABS: &[&str] = &[
+            "snippets",
             "notes",
+            "graph",
             "password",
             "translation",
             "emoji",
+            "devutils",
             "system",
             "capture",
             "ocr",
@@ -369,6 +445,60 @@ pub fn set_app_settings(
             encrypt_changed = true;
         }
         current.encrypt_at_rest = encrypt;
+    }
+    if let Some(keep_visible) = settings.capture_keep_window_visible {
+        current.capture_keep_window_visible = keep_visible;
+    }
+    if let Some(snippets) = settings.snippets {
+        current.snippets = snippets
+            .into_iter()
+            .filter(|s| {
+                !s.id.trim().is_empty()
+                    && s.id.len() <= 64
+                    && s.title.len() <= 160
+                    && s.body.len() <= 50_000
+                    && s.keyword.len() <= 40
+            })
+            .take(500)
+            .collect();
+    }
+    if let Some(sync_folder) = settings.sync_folder {
+        let trimmed = sync_folder.trim();
+        if trimmed.len() <= 400 && !trimmed.chars().any(|c| c.is_control()) {
+            current.sync_folder = trimmed.to_string();
+        }
+    }
+    if let Some(custom_themes) = settings.custom_themes {
+        let valid_hex = |s: &str| {
+            s.len() == 7
+                && s.starts_with('#')
+                && s[1..].chars().all(|c| c.is_ascii_hexdigit())
+        };
+        current.custom_themes = custom_themes
+            .into_iter()
+            .filter(|ct| {
+                !ct.id.trim().is_empty()
+                    && ct.id.len() <= 32
+                    && ct
+                        .id
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                    && !ct.name.trim().is_empty()
+                    && ct.name.len() <= 40
+                    && valid_hex(&ct.accent)
+                    && valid_hex(&ct.bg)
+                    && valid_hex(&ct.sidebar)
+                    && valid_hex(&ct.surface2)
+                    && valid_hex(&ct.surface3)
+            })
+            .take(30)
+            .collect();
+    }
+    if let Some(ui_mode) = settings.ui_mode {
+        if ui_mode != "compact" && ui_mode != "advanced" {
+            return Err(ToolError::InvalidInput("mode d'interface invalide".into()));
+        }
+        current.ui_mode = ui_mode;
     }
 
     let store = app
@@ -421,5 +551,6 @@ mod tests {
         assert!(parsed.emoji_favorites.is_empty());
         assert!(parsed.emoji_recents.is_empty());
         assert_eq!(parsed.emoji_skin_tone, "");
+        assert_eq!(parsed.ui_mode, "compact");
     }
 }

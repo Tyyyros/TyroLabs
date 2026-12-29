@@ -39,9 +39,9 @@ import "@fontsource/ibm-plex-mono/latin-ext-500.css";
 import "@fontsource/ibm-plex-mono/latin-ext-600.css";
 
 import { I18nProvider } from "./lib/i18n";
-import { THEMES } from "./themes";
+import { resolveTheme } from "./themes";
 import type { Lang } from "./lib/strings";
-import type { AppSettings, ThemeId } from "./types";
+import type { AppSettings, CustomTheme, Snippet, ThemeId, UiMode } from "./types";
 import "./index.css";
 
 // Code-splitting par fenêtre : `/capture` et `/editor` ne chargent pas `App`, TipTap ni dnd-kit.
@@ -52,6 +52,16 @@ const LazyCaptureOverlay = lazy(() =>
 const LazyImageEditorWindowRoot = lazy(() =>
   import("./components/overlays/ImageEditorWindow").then((m) => ({
     default: m.ImageEditorWindowRoot,
+  })),
+);
+const LazyPinnedImageWindowRoot = lazy(() =>
+  import("./components/overlays/PinnedImageWindow").then((m) => ({
+    default: m.PinnedImageWindowRoot,
+  })),
+);
+const LazyStickyNoteWindowRoot = lazy(() =>
+  import("./components/overlays/StickyNoteWindow").then((m) => ({
+    default: m.StickyNoteWindowRoot,
   })),
 );
 
@@ -72,6 +82,18 @@ if (window.location.pathname === "/capture") {
       <LazyImageEditorWindowRoot />
     </Suspense>,
   );
+} else if (window.location.pathname === "/pin") {
+  ReactDOM.createRoot(root).render(
+    <Suspense fallback={null}>
+      <LazyPinnedImageWindowRoot />
+    </Suspense>,
+  );
+} else if (window.location.pathname === "/sticky") {
+  ReactDOM.createRoot(root).render(
+    <Suspense fallback={null}>
+      <LazyStickyNoteWindowRoot />
+    </Suspense>,
+  );
 } else {
   interface BootConfig {
     lang: Lang;
@@ -82,6 +104,7 @@ if (window.location.pathname === "/capture") {
     shortcutCapture: string;
     shortcutOcr: string;
     shortcutEmoji: string;
+    shortcutPasteStack: string;
     instantPaste: boolean;
     sidebarOrder: string[] | null;
     emojiFavorites: string[];
@@ -91,6 +114,11 @@ if (window.location.pathname === "/capture") {
     privacyBlur: boolean;
     privacyPeek: boolean;
     encryptAtRest: boolean;
+    captureKeepVisible: boolean;
+    snippets: Snippet[];
+    syncFolder: string;
+    customThemes: CustomTheme[];
+    uiMode: UiMode;
   }
 
   function Root() {
@@ -100,8 +128,8 @@ if (window.location.pathname === "/capture") {
       invoke<AppSettings>("get_app_settings")
         .then((s) => {
           const lang: Lang = s.language === "en" ? "en" : "fr";
-          const theme: ThemeId =
-            s.theme && s.theme in THEMES ? (s.theme as ThemeId) : "command";
+          const customThemes = s.custom_themes ?? [];
+          const theme: ThemeId = resolveTheme(s.theme ?? "command", customThemes).id;
           setConfig({
             lang,
             theme,
@@ -111,6 +139,7 @@ if (window.location.pathname === "/capture") {
             shortcutCapture: s.shortcut_capture ?? "Alt+C",
             shortcutOcr: s.shortcut_ocr ?? "Alt+Shift+C",
             shortcutEmoji: s.shortcut_emoji ?? "Alt+.",
+            shortcutPasteStack: s.shortcut_paste_stack ?? "Alt+Shift+V",
             instantPaste: s.instant_paste ?? true,
             sidebarOrder: s.sidebar_order ?? null,
             emojiFavorites: s.emoji_favorites ?? [],
@@ -120,6 +149,11 @@ if (window.location.pathname === "/capture") {
             privacyBlur: s.privacy_blur ?? false,
             privacyPeek: s.privacy_peek_on_hover ?? true,
             encryptAtRest: s.encrypt_at_rest ?? false,
+            captureKeepVisible: s.capture_keep_window_visible ?? false,
+            snippets: s.snippets ?? [],
+            syncFolder: s.sync_folder ?? "",
+            customThemes,
+            uiMode: s.ui_mode === "advanced" ? "advanced" : "compact",
           });
         })
         .catch(() => {
@@ -132,6 +166,7 @@ if (window.location.pathname === "/capture") {
             shortcutCapture: "Alt+C",
             shortcutOcr: "Alt+Shift+C",
             shortcutEmoji: "Alt+.",
+            shortcutPasteStack: "Alt+Shift+V",
             instantPaste: true,
             sidebarOrder: null,
             emojiFavorites: [],
@@ -141,6 +176,11 @@ if (window.location.pathname === "/capture") {
             privacyBlur: false,
             privacyPeek: true,
             encryptAtRest: false,
+            captureKeepVisible: false,
+            snippets: [],
+            syncFolder: "",
+            customThemes: [],
+            uiMode: "compact",
           });
         });
     }, []);
@@ -158,6 +198,7 @@ if (window.location.pathname === "/capture") {
             initialShortcutCapture={config.shortcutCapture}
             initialShortcutOcr={config.shortcutOcr}
             initialShortcutEmoji={config.shortcutEmoji}
+            initialShortcutPasteStack={config.shortcutPasteStack}
             initialInstantPaste={config.instantPaste}
             initialSidebarOrder={config.sidebarOrder}
             initialEmojiFavorites={config.emojiFavorites}
@@ -167,6 +208,11 @@ if (window.location.pathname === "/capture") {
             initialPrivacyBlur={config.privacyBlur}
             initialPrivacyPeek={config.privacyPeek}
             initialEncryptAtRest={config.encryptAtRest}
+            initialCaptureKeepVisible={config.captureKeepVisible}
+            initialSnippets={config.snippets}
+            initialSyncFolder={config.syncFolder}
+            initialCustomThemes={config.customThemes}
+            initialUiMode={config.uiMode}
           />
         </Suspense>
       </I18nProvider>

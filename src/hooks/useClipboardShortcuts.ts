@@ -15,6 +15,8 @@ export function useClipboardShortcuts({
   onCopy,
   onSelectAll,
   onFocusSearch,
+  onDailyNote,
+  onQuickJump,
   onArrowNavigate,
   onEnterActivate,
 }: {
@@ -24,6 +26,8 @@ export function useClipboardShortcuts({
   onCopy: () => void;
   onSelectAll?: () => void;
   onFocusSearch?: () => void;
+  onDailyNote?: () => void;
+  onQuickJump?: () => void;
   onArrowNavigate?: (direction: "up" | "down") => void;
   onEnterActivate?: () => void;
 }) {
@@ -31,10 +35,30 @@ export function useClipboardShortcuts({
     const handleKey = (event: KeyboardEvent) => {
       const mod = event.ctrlKey || event.metaKey;
 
-      // Ctrl+F focus la recherche même depuis un autre élément (sauf si un modal est ouvert).
-      if (!disabled && mod && event.key.toLowerCase() === "f" && onFocusSearch) {
+      // Raccourcis globaux internes (actifs même dans un champ ou TipTap, hors modal bloquant).
+      const lowerKey = event.key.toLowerCase();
+      if (!disabled && mod && (lowerKey === "f" || lowerKey === "k") && onFocusSearch) {
         event.preventDefault();
         onFocusSearch();
+        return;
+      }
+
+      if (!disabled && mod && !event.shiftKey && !event.altKey && lowerKey === "j" && onDailyNote) {
+        event.preventDefault();
+        onDailyNote();
+        return;
+      }
+
+      if (
+        !disabled &&
+        mod &&
+        !event.shiftKey &&
+        !event.altKey &&
+        (lowerKey === "p" || lowerKey === "o") &&
+        onQuickJump
+      ) {
+        event.preventDefault();
+        onQuickJump();
         return;
       }
 
@@ -85,9 +109,11 @@ export function useClipboardShortcuts({
     disabled,
     onArrowNavigate,
     onCopy,
+    onDailyNote,
     onDelete,
     onEnterActivate,
     onFocusSearch,
+    onQuickJump,
     onSelectAll,
     selectedCount,
   ]);

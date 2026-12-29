@@ -1,6 +1,12 @@
 import { useMemo } from "react";
 
 import type { Note } from "../types";
+import {
+  isQueryEmpty,
+  matchesNoteQuery,
+  parseSearchQuery,
+  type ParsedSearchQuery,
+} from "../lib/search-query";
 
 export interface NotesViewsArgs {
   notes: Note[];
@@ -11,6 +17,8 @@ export interface NotesViewsArgs {
 
 export interface NotesViews {
   filtered: Note[];
+  trashed: Note[];
+  activeCount: number;
   allTags: string[];
   collectionCounts: Record<string, number>;
 }
@@ -18,7 +26,7 @@ export interface NotesViews {
 const plainTextCache = new Map<string, string>();
 const MAX_PLAINTEXT_CACHE = 400;
 
-function plainText(body: string): string {
+export function notePlainText(body: string): string {
   if (!body) return "";
   const cached = plainTextCache.get(body);
   if (cached !== undefined) return cached;
@@ -45,11 +53,25 @@ function collectText(node: unknown): string[] {
   const out: string[] = [];
   const obj = node as Record<string, unknown>;
   if (typeof obj.text === "string") out.push(obj.text);
+  if (obj.type === "wikiLink" && obj.attrs && typeof obj.attrs === "object") {
+    const lbl = (obj.attrs as Record<string, unknown>).label;
+    if (typeof lbl === "string") out.push(lbl);
+  }
   const content = obj.content;
   if (Array.isArray(content)) {
     for (const child of content) out.push(...collectText(child));
   }
   return out;
+}
+
+export function countMatchingNotes(notes: Note[], parsed: ParsedSearchQuery): number {
+  const active = notes.filter((n) => !n.deleted_at);
+  if (isQueryEmpty(parsed)) return active.length;
+  let count = 0;
+  for (const n of active) {
+    if (matchesNoteQuery(n, notePlainText(n.body), parsed)) count += 1;
+  }
+  return count;
 }
 
 export function useNotesViews({
@@ -59,29 +81,35 @@ export function useNotesViews({
   activeTags,
 }: NotesViewsArgs): NotesViews {
   return useMemo(() => {
+    const activeNotes: Note[] = [];
+    const trashed: Note[] = [];
+    for (const n of notes) {
+      if (n.deleted_at) trashed.push(n);
+      else activeNotes.push(n);
+    }
+    trashed.sort((a, b) => (b.deleted_at ?? 0) - (a.deleted_at ?? 0));
+
     const allTagsSet = new Set<string>();
     const collectionCounts: Record<string, number> = {};
-    for (const n of notes) {
+    for (const n of activeNotes) {
       n.tags.forEach((t) => allTagsSet.add(t));
       if (n.collection_id) {
         collectionCounts[n.collection_id] = (collectionCounts[n.collection_id] ?? 0) + 1;
       }
     }
 
-    let visible = notes;
-    if (activeCollectionId) {
+    const parsed = parseSearchQuery(search);
+    const empty = isQueryEmpty(parsed);
+
+    let visible = activeNotes;
+    if (activeCollectionId && !parsed.allCollections) {
       visible = visible.filter((n) => n.collection_id === activeCollectionId);
     }
     if (activeTags.length) {
       visible = visible.filter((n) => activeTags.every((t) => n.tags.includes(t)));
     }
-    if (search.trim()) {
-      const q = search.trim().toLowerCase();
-      visible = visible.filter((n) => {
-        if (n.title.toLowerCase().includes(q)) return true;
-        if (n.tags.some((t) => t.toLowerCase().includes(q))) return true;
-        return plainText(n.body).toLowerCase().includes(q);
-      });
+    if (!empty) {
+      visible = visible.filter((n) => matchesNoteQuery(n, notePlainText(n.body), parsed));
     }
 
     const sorted = [...visible].sort((a, b) => {
@@ -91,6 +119,8 @@ export function useNotesViews({
 
     return {
       filtered: sorted,
+      trashed,
+      activeCount: activeNotes.length,
       allTags: Array.from(allTagsSet).sort(),
       collectionCounts,
     };
@@ -98,7 +128,7 @@ export function useNotesViews({
 }
 
 export function noteExcerpt(note: Note, maxChars = 220): string {
-  const raw = plainText(note.body).replace(/\s+/g, " ").trim();
+  const raw = notePlainText(note.body).replace(/\s+/g, " ").trim();
   if (raw.length <= maxChars) return raw;
   return raw.slice(0, maxChars).trimEnd() + "…";
 }

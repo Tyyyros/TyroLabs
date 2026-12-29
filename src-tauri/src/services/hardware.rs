@@ -100,6 +100,8 @@ pub struct GpuReport {
 #[derive(Serialize, Clone, Debug)]
 pub struct MonitorInfo {
     pub index: u32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
     pub width: u32,
     pub height: u32,
     pub scale_factor: f32,
@@ -192,6 +194,10 @@ pub struct SystemLiveMetrics {
     pub cpu_total_percent: f32,
     pub cpu_per_core_percent: Vec<f32>,
     pub cpu_freq_mhz: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu_temp_c: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live_ping_ms: Option<u32>,
     pub ram_used_gb: f64,
     pub ram_total_gb: f64,
     pub ram_percent: f32,
@@ -208,6 +214,8 @@ pub struct SystemLiveState {
     prev_times: Mutex<Option<(u64, u64, u64)>>,
     #[cfg(not(windows))]
     sys: Mutex<Option<System>>,
+    last_cpu_temp: Mutex<Option<(std::time::Instant, Option<f32>)>>,
+    last_ping: Mutex<Option<(std::time::Instant, Option<u32>)>>,
 }
 
 impl Default for SystemLiveState {
@@ -217,6 +225,8 @@ impl Default for SystemLiveState {
             prev_times: Mutex::new(None),
             #[cfg(not(windows))]
             sys: Mutex::new(None),
+            last_cpu_temp: Mutex::new(None),
+            last_ping: Mutex::new(None),
         }
     }
 }
@@ -380,10 +390,53 @@ pub async fn get_system_live_metrics(
         .await
         .unwrap_or_default();
 
+    // Température CPU (sonde sans UAC mise en cache 6 s si dispo, 60 s si non exposée)
+    let cached_temp = {
+        let g = live.last_cpu_temp.lock().unwrap_or_else(|e| e.into_inner());
+        g.as_ref()
+            .filter(|(ts, val)| {
+                let ttl = if val.is_some() { 6 } else { 60 };
+                ts.elapsed() < std::time::Duration::from_secs(ttl)
+            })
+            .map(|(_, v)| *v)
+    };
+    let cpu_temp_c = match cached_temp {
+        Some(val) => val,
+        None => {
+            let probed = tauri::async_runtime::spawn_blocking(probe_cpu_temperature_c)
+                .await
+                .unwrap_or(None);
+            *live.last_cpu_temp.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some((std::time::Instant::now(), probed));
+            probed
+        }
+    };
+
+    // Latence réseau live (TCP handshake léger vers 1.1.1.1:443, mis en cache 5 s)
+    let cached_ping = {
+        let g = live.last_ping.lock().unwrap_or_else(|e| e.into_inner());
+        g.as_ref()
+            .filter(|(ts, _)| ts.elapsed() < std::time::Duration::from_secs(5))
+            .map(|(_, v)| *v)
+    };
+    let live_ping_ms = match cached_ping {
+        Some(val) => val,
+        None => {
+            let probed = tauri::async_runtime::spawn_blocking(probe_live_ping_ms)
+                .await
+                .unwrap_or(None);
+            *live.last_ping.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some((std::time::Instant::now(), probed));
+            probed
+        }
+    };
+
     Ok(SystemLiveMetrics {
         cpu_total_percent: cpu_total,
         cpu_per_core_percent: Vec::new(),
         cpu_freq_mhz: 0,
+        cpu_temp_c,
+        live_ping_ms,
         ram_used_gb: ram_used,
         ram_total_gb: ram_total,
         ram_percent,
@@ -1180,14 +1233,115 @@ fn detect_cpu_instructions() -> Vec<String> {
 }
 
 fn collect_monitors() -> Vec<MonitorInfo> {
-    let Ok(screens) = screenshots::Screen::all() else {
-        return Vec::new();
-    };
-    screens
+    let screenshot_screens = screenshots::Screen::all().unwrap_or_default();
+
+    #[cfg(windows)]
+    {
+        use windows::core::PCWSTR;
+        use windows::Win32::Graphics::Gdi::{
+            EnumDisplayDevicesW, EnumDisplaySettingsW, DEVMODEW, DISPLAY_DEVICEW,
+            DISPLAY_DEVICE_ACTIVE, DISPLAY_DEVICE_PRIMARY_DEVICE, ENUM_CURRENT_SETTINGS,
+        };
+
+        let mut monitors = Vec::new();
+        let mut dev_idx: u32 = 0;
+
+        loop {
+            let mut dd = DISPLAY_DEVICEW {
+                cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32,
+                ..Default::default()
+            };
+            let ok = unsafe { EnumDisplayDevicesW(PCWSTR::null(), dev_idx, &mut dd, 0) };
+            if !ok.as_bool() {
+                break;
+            }
+            dev_idx += 1;
+
+            if (dd.StateFlags & DISPLAY_DEVICE_ACTIVE).0 == 0 {
+                continue;
+            }
+
+            let mut dm = DEVMODEW {
+                dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+                ..Default::default()
+            };
+            let settings_ok = unsafe {
+                EnumDisplaySettingsW(
+                    PCWSTR(dd.DeviceName.as_ptr()),
+                    ENUM_CURRENT_SETTINGS,
+                    &mut dm,
+                )
+            };
+            if !settings_ok.as_bool() || dm.dmPelsWidth == 0 || dm.dmPelsHeight == 0 {
+                continue;
+            }
+
+            // Récupère le nom lisible du moniteur attaché si exposé
+            let mut mon_dev = DISPLAY_DEVICEW {
+                cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32,
+                ..Default::default()
+            };
+            let mon_name = if unsafe {
+                EnumDisplayDevicesW(PCWSTR(dd.DeviceName.as_ptr()), 0, &mut mon_dev, 0)
+            }
+            .as_bool()
+            {
+                let end = mon_dev
+                    .DeviceString
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(mon_dev.DeviceString.len());
+                String::from_utf16_lossy(&mon_dev.DeviceString[..end])
+                    .trim()
+                    .to_string()
+            } else {
+                String::new()
+            };
+
+            let is_primary = (dd.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE).0 != 0;
+            let width = dm.dmPelsWidth;
+            let height = dm.dmPelsHeight;
+            let refresh_hz = dm.dmDisplayFrequency as f32;
+
+            // Associe le scale_factor depuis screenshots si un écran correspond
+            let matched = screenshot_screens.iter().find(|s| {
+                s.display_info.is_primary == is_primary
+                    || (s.display_info.width == width && s.display_info.height == height)
+            });
+            let scale_factor = matched.map(|s| s.display_info.scale_factor).unwrap_or(1.0);
+            let final_hz = if refresh_hz > 1.0 {
+                refresh_hz
+            } else {
+                matched.map(|s| s.display_info.frequency).unwrap_or(0.0)
+            };
+
+            monitors.push(MonitorInfo {
+                index: (monitors.len() + 1) as u32,
+                name: mon_name,
+                width,
+                height,
+                scale_factor,
+                refresh_hz: final_hz,
+                is_primary,
+            });
+        }
+
+        if !monitors.is_empty() {
+            // Place l'écran principal en premier
+            monitors.sort_by_key(|m| (!m.is_primary, m.index));
+            for (i, m) in monitors.iter_mut().enumerate() {
+                m.index = (i + 1) as u32;
+            }
+            return monitors;
+        }
+    }
+
+    screenshot_screens
         .into_iter()
         .enumerate()
         .map(|(i, s)| MonitorInfo {
             index: (i + 1) as u32,
+            name: String::new(),
             width: s.display_info.width,
             height: s.display_info.height,
             scale_factor: s.display_info.scale_factor,
@@ -1195,6 +1349,85 @@ fn collect_monitors() -> Vec<MonitorInfo> {
             is_primary: s.display_info.is_primary,
         })
         .collect()
+}
+
+/// Mesure une latence réseau réelle légère (handshake TCP vers 1.1.1.1:443 puis 8.8.8.8:53).
+fn probe_live_ping_ms() -> Option<u32> {
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
+    use std::time::{Duration, Instant};
+
+    let targets = [
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 443),
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8)), 53),
+    ];
+    for addr in targets {
+        let t0 = Instant::now();
+        if TcpStream::connect_timeout(&addr, Duration::from_millis(1200)).is_ok() {
+            let ms = t0.elapsed().as_millis().max(1) as u32;
+            return Some(ms);
+        }
+    }
+    None
+}
+
+/// Lit la température CPU (°C) sans UAC via les sources Windows compatibles :
+/// 1) `root\LibreHardwareMonitor` / `root\OpenHardwareMonitor` (si actif en tâche de fond)
+/// 2) `Win32_PerfFormattedData_Counters_ThermalZoneInformation` (sans élévation)
+/// 3) `root\wmi` `MSAcpi_ThermalZoneTemperature` (si autorisé)
+fn probe_cpu_temperature_c() -> Option<f32> {
+    #[cfg(windows)]
+    {
+        const SCRIPT: &str = r#"
+$ErrorActionPreference = 'SilentlyContinue'
+$val = $null
+foreach ($ns in @('root\LibreHardwareMonitor', 'root\OpenHardwareMonitor')) {
+  $sensors = Get-CimInstance -Namespace $ns -ClassName Sensor -Filter "SensorType='Temperature'"
+  if ($sensors) {
+    $pick = $sensors | Where-Object { $_.Name -match 'Package|Tctl|Tdie|CPU Core|Core Average|Core Max' } | Select-Object -First 1
+    if (-not $pick) { $pick = $sensors | Where-Object { $_.Identifier -match 'cpu' } | Select-Object -First 1 }
+    if ($pick -and $pick.Value -gt 5 -and $pick.Value -lt 125) { $val = [double]$pick.Value; break }
+  }
+}
+if ($null -eq $val) {
+  $tz = Get-CimInstance -ClassName Win32_PerfFormattedData_Counters_ThermalZoneInformation
+  if ($tz) {
+    $best = $tz | Where-Object { $_.HighPrecisionTemperature -gt 2732 -or $_.Temperature -gt 273 } | Select-Object -First 1
+    if ($best) {
+      if ($best.HighPrecisionTemperature -gt 2732) { $val = ($best.HighPrecisionTemperature / 10.0) - 273.15 }
+      elseif ($best.Temperature -gt 273) { $val = $best.Temperature - 273.15 }
+    }
+  }
+}
+if ($null -eq $val) {
+  $acpi = Get-CimInstance -Namespace root\wmi -ClassName MSAcpi_ThermalZoneTemperature | Select-Object -First 1
+  if ($acpi -and $acpi.CurrentTemperature -gt 2732) {
+    $val = ($acpi.CurrentTemperature / 10.0) - 273.15
+  }
+}
+if ($null -ne $val -and $val -gt 5 -and $val -lt 125) { [math]::Round($val, 1) }
+"#;
+        let ps = windows_system_binary(r"WindowsPowerShell\v1.0\powershell.exe");
+        let output = hidden_command(ps)
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                SCRIPT,
+            ])
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let s = String::from_utf8_lossy(&output.stdout).trim().replace(',', ".");
+        s.parse::<f32>().ok().filter(|&v| v > 5.0 && v < 125.0)
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
 }
 
 // ─────────────────────────── Sondes live NVIDIA NVML ─────────────────────────
@@ -1547,4 +1780,208 @@ mod tests {
         assert_eq!(merged[0].resolution, "2560×1440");
         assert_eq!(merged[0].refresh_hz, Some(165));
     }
+
+    #[test]
+    fn validates_diagnostic_hosts_strictly() {
+        assert!(validate_diag_host("1.1.1.1").is_ok());
+        assert!(validate_diag_host("github.com").is_ok());
+        assert!(validate_diag_host("sub.domain-1.example.org").is_ok());
+        assert!(validate_diag_host("2606:4700:4700::1111").is_ok());
+        assert!(validate_diag_host("").is_err());
+        assert!(validate_diag_host("-n 100").is_err());
+        assert!(validate_diag_host("google.com && calc").is_err());
+        assert!(validate_diag_host("host;rm -rf /").is_err());
+    }
+}
+
+// ───────────────────── Diagnostics réseau à la demande ─────────────────────
+
+#[derive(Clone, Debug, Serialize)]
+pub struct DnsLookupResult {
+    pub host: String,
+    pub addresses: Vec<String>,
+    pub elapsed_ms: u64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct TcpCheckResult {
+    pub host: String,
+    pub port: u16,
+    pub reachable: bool,
+    pub resolved_ip: Option<String>,
+    pub latency_ms: u64,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct PingResult {
+    pub host: String,
+    pub reachable: bool,
+    pub avg_ms: Option<u64>,
+    pub summary: String,
+}
+
+fn validate_diag_host(raw: &str) -> ToolResult<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 {
+        return Err(ToolError::InvalidInput("hôte invalide".into()));
+    }
+    if trimmed.starts_with('-') {
+        return Err(ToolError::InvalidInput("hôte invalide".into()));
+    }
+    if !trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':'))
+    {
+        return Err(ToolError::InvalidInput(
+            "caractères non autorisés dans l'hôte".into(),
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+#[tauri::command]
+pub async fn net_dns_lookup(host: String) -> ToolResult<DnsLookupResult> {
+    let clean = validate_diag_host(&host)?;
+    tauri::async_runtime::spawn_blocking(move || -> ToolResult<DnsLookupResult> {
+        use std::net::ToSocketAddrs;
+        let t0 = std::time::Instant::now();
+        let addrs_iter = (clean.as_str(), 80u16)
+            .to_socket_addrs()
+            .map_err(|e| ToolError::Message(format!("DNS: {e}")))?;
+        let mut unique: Vec<String> = Vec::new();
+        for sa in addrs_iter {
+            let ip = sa.ip().to_string();
+            if !unique.contains(&ip) {
+                unique.push(ip);
+            }
+        }
+        Ok(DnsLookupResult {
+            host: clean,
+            addresses: unique,
+            elapsed_ms: t0.elapsed().as_millis() as u64,
+        })
+    })
+    .await
+    .map_err(|e| ToolError::Message(format!("dns join: {e}")))?
+}
+
+#[tauri::command]
+pub async fn net_tcp_check(host: String, port: u16) -> ToolResult<TcpCheckResult> {
+    let clean = validate_diag_host(&host)?;
+    if port == 0 {
+        return Err(ToolError::InvalidInput("port invalide (1–65535)".into()));
+    }
+    tauri::async_runtime::spawn_blocking(move || -> ToolResult<TcpCheckResult> {
+        use std::net::{TcpStream, ToSocketAddrs};
+        use std::time::Duration;
+
+        let t0 = std::time::Instant::now();
+        let mut addrs = match (clean.as_str(), port).to_socket_addrs() {
+            Ok(it) => it,
+            Err(e) => {
+                return Ok(TcpCheckResult {
+                    host: clean,
+                    port,
+                    reachable: false,
+                    resolved_ip: None,
+                    latency_ms: t0.elapsed().as_millis() as u64,
+                    error: Some(format!("DNS: {e}")),
+                });
+            }
+        };
+        let Some(first) = addrs.next() else {
+            return Ok(TcpCheckResult {
+                host: clean,
+                port,
+                reachable: false,
+                resolved_ip: None,
+                latency_ms: t0.elapsed().as_millis() as u64,
+                error: Some("aucune adresse résolue".into()),
+            });
+        };
+
+        let resolved_ip = Some(first.ip().to_string());
+        match TcpStream::connect_timeout(&first, Duration::from_millis(2500)) {
+            Ok(_) => Ok(TcpCheckResult {
+                host: clean,
+                port,
+                reachable: true,
+                resolved_ip,
+                latency_ms: t0.elapsed().as_millis() as u64,
+                error: None,
+            }),
+            Err(e) => Ok(TcpCheckResult {
+                host: clean,
+                port,
+                reachable: false,
+                resolved_ip,
+                latency_ms: t0.elapsed().as_millis() as u64,
+                error: Some(e.to_string()),
+            }),
+        }
+    })
+    .await
+    .map_err(|e| ToolError::Message(format!("tcp join: {e}")))?
+}
+
+#[tauri::command]
+pub async fn net_ping_host(host: String) -> ToolResult<PingResult> {
+    let clean = validate_diag_host(&host)?;
+    tauri::async_runtime::spawn_blocking(move || -> ToolResult<PingResult> {
+        let mut cmd = std::process::Command::new("ping");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            cmd.args(["-n", "3", "-w", "1500", &clean]);
+        }
+        #[cfg(not(windows))]
+        {
+            cmd.args(["-c", "3", "-W", "2", &clean]);
+        }
+        let output = cmd
+            .output()
+            .map_err(|e| ToolError::Message(format!("ping: {e}")))?;
+        let text = String::from_utf8_lossy(&output.stdout).to_string();
+        let mut samples_ms: Vec<u64> = Vec::new();
+        for token in text.split_whitespace() {
+            let low = token.to_ascii_lowercase();
+            let stripped = low
+                .strip_prefix("temps=")
+                .or_else(|| low.strip_prefix("temps<"))
+                .or_else(|| low.strip_prefix("time="))
+                .or_else(|| low.strip_prefix("time<"));
+            if let Some(rest) = stripped {
+                let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+                if let Ok(ms) = digits.parse::<u64>() {
+                    samples_ms.push(ms);
+                }
+            }
+        }
+        let avg_ms = if samples_ms.is_empty() {
+            None
+        } else {
+            Some(samples_ms.iter().sum::<u64>() / samples_ms.len() as u64)
+        };
+        let reachable = output.status.success() && !samples_ms.is_empty();
+        let summary = if reachable {
+            format!(
+                "{}/3 paquets reçus · moy. {} ms",
+                samples_ms.len().min(3),
+                avg_ms.unwrap_or(0)
+            )
+        } else {
+            "Hôte injoignable ou délai dépassé".into()
+        };
+        Ok(PingResult {
+            host: clean,
+            reachable,
+            avg_ms,
+            summary,
+        })
+    })
+    .await
+    .map_err(|e| ToolError::Message(format!("ping join: {e}")))?
 }

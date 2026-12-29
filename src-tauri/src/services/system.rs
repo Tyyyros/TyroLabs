@@ -178,10 +178,43 @@ fn is_expected_foreground(raw: isize, expected_pid: u32) -> bool {
 }
 
 #[cfg(windows)]
-fn send_ctrl_v() {
+pub(crate) fn wait_for_hotkey_release(max_wait_ms: u64) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_MENU, VK_RCONTROL,
+        VK_RMENU, VK_RSHIFT, VK_SHIFT, VK_V,
+    };
+
+    let keys = [
+        VK_MENU,
+        VK_LMENU,
+        VK_RMENU,
+        VK_SHIFT,
+        VK_LSHIFT,
+        VK_RSHIFT,
+        VK_CONTROL,
+        VK_LCONTROL,
+        VK_RCONTROL,
+        VK_V,
+    ];
+
+    let start = std::time::Instant::now();
+    let deadline = Duration::from_millis(max_wait_ms);
+    while start.elapsed() < deadline {
+        let any_down = keys
+            .iter()
+            .any(|vk| (unsafe { GetAsyncKeyState(vk.0 as i32) } as u16 & 0x8000) != 0);
+        if !any_down {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(12));
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn send_ctrl_v() {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY,
-        VK_CONTROL, VK_MENU, VK_SHIFT, VK_V,
+        VK_CONTROL, VK_LMENU, VK_LSHIFT, VK_RMENU, VK_RSHIFT, VK_V,
     };
 
     let make_key = |vk: VIRTUAL_KEY, key_up: bool| INPUT {
@@ -201,18 +234,44 @@ fn send_ctrl_v() {
         },
     };
 
-    let inputs = [
-        make_key(VK_MENU, true),
-        make_key(VK_SHIFT, true),
-        make_key(VK_CONTROL, false),
-        make_key(VK_V, false),
-        make_key(VK_V, true),
-        make_key(VK_CONTROL, true),
-    ];
+    let send_one = |input: INPUT| unsafe {
+        SendInput(&[input], std::mem::size_of::<INPUT>() as i32);
+    };
 
+    // Relâche explicitement Alt/Maj résiduels avant de synthétiser Ctrl+V.
+    let release_mods = [
+        make_key(VK_LMENU, true),
+        make_key(VK_RMENU, true),
+        make_key(VK_LSHIFT, true),
+        make_key(VK_RSHIFT, true),
+    ];
     unsafe {
-        SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+        SendInput(&release_mods, std::mem::size_of::<INPUT>() as i32);
     }
+    std::thread::sleep(Duration::from_millis(15));
+
+    // Envoie Ctrl+V séquentiellement pour une compatibilité fiable (Notepad, Chrome, Discord, VS Code…).
+    send_one(make_key(VK_CONTROL, false));
+    std::thread::sleep(Duration::from_millis(15));
+    send_one(make_key(VK_V, false));
+    std::thread::sleep(Duration::from_millis(15));
+    send_one(make_key(VK_V, true));
+    std::thread::sleep(Duration::from_millis(15));
+    send_one(make_key(VK_CONTROL, true));
+}
+
+#[cfg(windows)]
+pub(crate) fn focus_last_external_window(last_ext: &LastExternalWindow) -> bool {
+    let target_hwnd = last_ext.hwnd.load(Ordering::SeqCst);
+    let target_pid = last_ext.pid.load(Ordering::SeqCst);
+    if target_hwnd == 0 || target_pid == 0 {
+        return false;
+    }
+    if !restore_hwnd(target_hwnd, target_pid) {
+        return false;
+    }
+    std::thread::sleep(Duration::from_millis(55));
+    is_expected_foreground(target_hwnd, target_pid)
 }
 
 const MAX_NETWORK_ITEMS: usize = 2;

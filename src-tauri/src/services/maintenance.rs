@@ -47,6 +47,8 @@ pub struct UpdateCheckResult {
     pub update_available: bool,
     pub release_url: String,
     pub published_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub installer_url: Option<String>,
 }
 
 fn file_size_or_zero(path: &Path) -> u64 {
@@ -137,9 +139,17 @@ pub async fn purge_old_images(
         let mut removed_hashes = Vec::new();
         let before = clips.len();
 
+        let protected_origins: HashSet<u64> =
+            clips.iter().filter_map(|c| c.origin_clip_id).collect();
+
         clips.retain(|c| {
             let is_image = c.clip_type == "image";
-            if !is_image || c.pinned || c.collection_id.is_some() {
+            if !is_image
+                || c.pinned
+                || c.collection_id.is_some()
+                || !c.linked_note_ids.is_empty()
+                || protected_origins.contains(&c.id)
+            {
                 return true;
             }
             let Some(date) = parse_clip_date(&c.date) else {
@@ -337,11 +347,25 @@ pub async fn cleanup_orphan_media(
 static UPDATE_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
 
 #[derive(Deserialize)]
+struct GithubReleaseAsset {
+    name: String,
+    browser_download_url: String,
+}
+
+#[derive(Deserialize)]
 struct GithubLatestRelease {
     tag_name: String,
     html_url: String,
     #[serde(default)]
     published_at: String,
+    #[serde(default)]
+    assets: Vec<GithubReleaseAsset>,
+}
+
+fn is_allowed_installer_url(url: &str) -> bool {
+    let low = url.to_ascii_lowercase();
+    low.starts_with("https://github.com/tyyyros/tyrolabs/releases/download/")
+        && low.ends_with(".exe")
 }
 
 fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
@@ -393,16 +417,90 @@ pub async fn check_for_updates() -> ToolResult<UpdateCheckResult> {
             "https://github.com/Tyyyros/tyrolabs/releases".into()
         };
 
+        let installer_url = release
+            .assets
+            .into_iter()
+            .find(|a| {
+                let n = a.name.to_ascii_lowercase();
+                n.ends_with(".exe") && is_allowed_installer_url(&a.browser_download_url)
+            })
+            .map(|a| a.browser_download_url);
+
         Ok(UpdateCheckResult {
             update_available: is_newer_version(&current, &latest),
             current_version: current,
             latest_version: latest,
             release_url: safe_url,
             published_at: release.published_at,
+            installer_url,
         })
     })
     .await
     .map_err(|e| ToolError::Message(format!("update join: {e}")))?
+}
+
+/// Télécharge l'installeur officiel Windows depuis GitHub Releases (URL strictement vérifiée)
+/// dans `%TEMP%` et le lance pour mettre à jour TyroLabs en 1 clic.
+#[tauri::command]
+pub async fn download_and_install_update(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    installer_url: String,
+) -> ToolResult<()> {
+    if window.label() != "main" {
+        return Err(ToolError::InvalidInput("fenêtre non autorisée".into()));
+    }
+    if !is_allowed_installer_url(&installer_url) {
+        return Err(ToolError::InvalidInput(
+            "URL d'installeur non autorisée".into(),
+        ));
+    }
+
+    let dest = std::env::temp_dir().join("TyroLabs_Update_Setup.exe");
+    let dest_clone = dest.clone();
+
+    tauri::async_runtime::spawn_blocking(move || -> ToolResult<()> {
+        use std::io::{Read, Write};
+
+        let agent = ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(90))
+            .redirects(4)
+            .build();
+        let resp = agent
+            .get(&installer_url)
+            .set("User-Agent", concat!("TyroLabs/", env!("CARGO_PKG_VERSION")))
+            .call()
+            .map_err(|e| ToolError::Message(format!("téléchargement MAJ échoué: {e}")))?;
+
+        const MAX_INSTALLER_BYTES: u64 = 150 * 1024 * 1024; // 150 MiB
+        let mut reader = resp.into_reader().take(MAX_INSTALLER_BYTES + 1);
+        let mut file = std::fs::File::create(&dest_clone)?;
+        let mut buf = [0u8; 64 * 1024];
+        let mut written = 0u64;
+        loop {
+            let n = reader.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            written = written.saturating_add(n as u64);
+            if written > MAX_INSTALLER_BYTES {
+                let _ = std::fs::remove_file(&dest_clone);
+                return Err(ToolError::InvalidInput("installeur trop volumineux".into()));
+            }
+            file.write_all(&buf[..n])?;
+        }
+        file.flush()?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| ToolError::Message(format!("update download join: {e}")))??;
+
+    // Lance l'installeur NSIS et quitte proprement TyroLabs pour laisser la MAJ s'appliquer.
+    std::process::Command::new(&dest)
+        .spawn()
+        .map_err(|e| ToolError::Message(format!("lancement installeur échoué: {e}")))?;
+    app.exit(0);
+    Ok(())
 }
 
 #[cfg(test)]

@@ -4,13 +4,16 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   BackupSummary,
   ClipboardSettings,
+  CustomTheme,
   PurgeResult,
   StorageStats,
+  SyncSummary,
   Theme,
   ThemeId,
+  UiMode,
   UpdateCheckResult,
 } from "../../types";
-import { THEMES } from "../../themes";
+import { customThemeToTheme, THEMES } from "../../themes";
 import { useTheme } from "../../lib/theme";
 import { useI18n } from "../../lib/i18n";
 import type { Lang, StringKey } from "../../lib/strings";
@@ -19,11 +22,16 @@ import { Ic } from "../icons";
 import { WinBtn } from "../layout/WinBtn";
 import { Toggle } from "../ui/Toggle";
 import { AutostartToggle } from "../settings/AutostartToggle";
+import { ThemeEditorModal } from "./ThemeEditorModal";
 
 interface Props {
   onClose: () => void;
   themeName: ThemeId;
   onThemeChange: (id: ThemeId) => void;
+  customThemes: CustomTheme[];
+  onCustomThemesChange: (next: CustomTheme[]) => void;
+  syncFolder: string;
+  onSyncFolderChange: (folder: string) => void;
   ambientEffects: boolean;
   onAmbientEffectsChange: (enabled: boolean) => void;
   clipboardSettings: ClipboardSettings;
@@ -32,29 +40,39 @@ interface Props {
   shortcutCapture: string;
   shortcutOcr: string;
   shortcutEmoji: string;
+  shortcutPasteStack: string;
   instantPaste: boolean;
   onShortcutsChange: (patch: {
     shortcut_toggle?: string;
     shortcut_capture?: string;
     shortcut_ocr?: string;
     shortcut_emoji?: string;
+    shortcut_paste_stack?: string;
     instant_paste?: boolean;
   }) => void;
+  sourceApps?: string[];
+  uiMode: UiMode;
+  onUiModeChange: (next: UiMode) => void;
   disabledTabs: string[];
   onDisabledTabsChange: (next: string[]) => void;
   privacyPeek: boolean;
   onPrivacyPeekChange: (enabled: boolean) => void;
   encryptAtRest: boolean;
   onEncryptAtRestChange: (enabled: boolean) => void;
+  captureKeepVisible: boolean;
+  onCaptureKeepVisibleChange: (enabled: boolean) => void;
   onUpdateFound?: (info: { version: string; url: string }) => void;
   fire: (msg: string) => void;
 }
 
 const OPTIONAL_MODULES: Array<{ id: string; labelKey: StringKey }> = [
+  { id: "snippets", labelKey: "nav.snippets" },
   { id: "notes", labelKey: "nav.notes" },
+  { id: "graph", labelKey: "nav.graph" },
   { id: "password", labelKey: "nav.password" },
   { id: "translation", labelKey: "nav.translation" },
   { id: "emoji", labelKey: "nav.emoji" },
+  { id: "devutils", labelKey: "nav.devutils" },
   { id: "system", labelKey: "nav.system" },
   { id: "capture", labelKey: "nav.capture.normal" },
   { id: "ocr", labelKey: "nav.capture.ocr" },
@@ -82,6 +100,10 @@ export function Settings({
   onClose,
   themeName,
   onThemeChange,
+  customThemes,
+  onCustomThemesChange,
+  syncFolder,
+  onSyncFolderChange,
   ambientEffects,
   onAmbientEffectsChange,
   clipboardSettings,
@@ -90,14 +112,20 @@ export function Settings({
   shortcutCapture,
   shortcutOcr,
   shortcutEmoji,
+  shortcutPasteStack,
   instantPaste,
   onShortcutsChange,
+  sourceApps = [],
+  uiMode,
+  onUiModeChange,
   disabledTabs,
   onDisabledTabsChange,
   privacyPeek,
   onPrivacyPeekChange,
   encryptAtRest,
   onEncryptAtRestChange,
+  captureKeepVisible,
+  onCaptureKeepVisibleChange,
   onUpdateFound,
   fire,
 }: Props) {
@@ -112,7 +140,13 @@ export function Settings({
   const [storageStats, setStorageStats] = useState<StorageStats | null>(null);
   const [maintBusy, setMaintBusy] = useState(false);
   const [updateBusy, setUpdateBusy] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
   const [updateState, setUpdateState] = useState<UpdateCheckResult | null>(null);
+  const [themeEditorOpen, setThemeEditorOpen] = useState(false);
+  const [editingCustomTheme, setEditingCustomTheme] = useState<CustomTheme | null>(null);
+  const [syncPassword, setSyncPassword] = useState("");
+  const [syncBusy, setSyncBusy] = useState(false);
+  const [excludedAppDraft, setExcludedAppDraft] = useState("");
 
   const loadStorageStats = () => {
     invoke<StorageStats>("get_storage_stats")
@@ -233,6 +267,75 @@ export function Settings({
     }
   };
 
+  const handleInstallUpdate = async () => {
+    if (!updateState?.installer_url || installingUpdate) return;
+    setInstallingUpdate(true);
+    try {
+      await invoke("download_and_install_update", {
+        installerUrl: updateState.installer_url,
+      });
+    } catch (e) {
+      console.error("[download_and_install_update] failed:", e);
+      fire(t("update.installFailed"));
+      setInstallingUpdate(false);
+    }
+  };
+
+  const handlePickSyncFolder = async () => {
+    try {
+      const picked = await invoke<string | null>("select_sync_folder");
+      if (picked) onSyncFolderChange(picked);
+    } catch (e) {
+      console.error("[select_sync_folder] failed:", e);
+    }
+  };
+
+  const handleSyncNow = async () => {
+    if (syncBusy || !syncFolder.trim()) return;
+    if (syncPassword.length < 6) {
+      fire(t("toast.backup.passwordShort"));
+      return;
+    }
+    setSyncBusy(true);
+    try {
+      const res = await invoke<SyncSummary>("sync_folder_now", {
+        folder: syncFolder,
+        password: syncPassword,
+      });
+      fire(
+        t("settings.sync.done", {
+          clips: res.clips_total,
+          notes: res.notes_total,
+          snippets: res.snippets_total,
+        }),
+      );
+    } catch (e) {
+      console.error("[sync_folder_now] failed:", e);
+      fire(t("settings.sync.failed"));
+    } finally {
+      setSyncBusy(false);
+    }
+  };
+
+  const handleSaveCustomTheme = (ct: CustomTheme) => {
+    const exists = customThemes.some((x) => x.id === ct.id);
+    const next = exists
+      ? customThemes.map((x) => (x.id === ct.id ? ct : x))
+      : [...customThemes, ct];
+    onCustomThemesChange(next);
+    onThemeChange(ct.id);
+    setThemeEditorOpen(false);
+    setEditingCustomTheme(null);
+    fire(t("themes.custom.saved"));
+  };
+
+  const handleDeleteCustomTheme = (id: string) => {
+    const next = customThemes.filter((x) => x.id !== id);
+    onCustomThemesChange(next);
+    if (themeName === id) onThemeChange("command");
+    fire(t("themes.custom.deleted"));
+  };
+
   const toggleModule = (id: string) => {
     const isDisabled = disabledTabs.includes(id);
     const next = isDisabled
@@ -257,6 +360,24 @@ export function Settings({
     clipboardDraftRef.current = next;
     setClipboardDraft(next);
     onClipboardSettingsChange(next);
+  };
+
+  const excludedApps = clipboardDraft.excluded_apps ?? [];
+
+  const handleAddExcludedApp = (rawName?: string) => {
+    const cleaned = (rawName ?? excludedAppDraft).trim();
+    if (!cleaned) return;
+    const exists = excludedApps.some((a) => a.toLowerCase() === cleaned.toLowerCase());
+    if (!exists) {
+      updateClipboardSetting({ excluded_apps: [...excludedApps, cleaned] });
+    }
+    if (!rawName) setExcludedAppDraft("");
+  };
+
+  const handleRemoveExcludedApp = (name: string) => {
+    updateClipboardSetting({
+      excluded_apps: excludedApps.filter((a) => a.toLowerCase() !== name.toLowerCase()),
+    });
   };
 
   return (
@@ -319,6 +440,93 @@ export function Settings({
             minHeight: 0,
           }}
         >
+          {/* Sélecteur Mode Compact / Mode Avancé */}
+          <div style={{ marginBottom: 18 }}>
+            <div style={sectionHeaderStyle}>
+              <Ic.Sliders width={13} height={13} strokeWidth={theme.iconStroke} />
+              <span>{t("settings.uiMode.title")}</span>
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+              {(
+                [
+                  {
+                    id: "compact" as UiMode,
+                    title: t("uiMode.compact"),
+                    desc: t("settings.uiMode.compact.desc"),
+                    icon: <Ic.Sliders width={14} height={14} strokeWidth={2} />,
+                  },
+                  {
+                    id: "advanced" as UiMode,
+                    title: t("uiMode.advanced"),
+                    desc: t("settings.uiMode.advanced.desc"),
+                    icon: <Ic.Sparkles width={14} height={14} strokeWidth={2} />,
+                  },
+                ]
+              ).map((opt) => {
+                const active = uiMode === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => onUiModeChange(opt.id)}
+                    style={{
+                      textAlign: "left",
+                      padding: "10px 11px",
+                      borderRadius: 10,
+                      border: `1.5px solid ${active ? theme.accent : C.border}`,
+                      background: active ? hexToRgba(theme.accent, 0.12) : C.surface2,
+                      color: C.t1,
+                      cursor: "pointer",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 4,
+                      transition: "all 0.14s ease",
+                      boxShadow: active ? `0 0 0 2px ${hexToRgba(theme.accent, 0.16)}` : "none",
+                    }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+                      <span
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 6,
+                          fontSize: 12.5,
+                          fontWeight: 700,
+                          color: active ? theme.accent : C.t1,
+                        }}
+                      >
+                        {opt.icon}
+                        <span>{opt.title}</span>
+                      </span>
+                      {active && (
+                        <span
+                          style={{
+                            width: 15,
+                            height: 15,
+                            borderRadius: "50%",
+                            background: theme.accent,
+                            color: "#fff",
+                            display: "inline-flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            flexShrink: 0,
+                          }}
+                        >
+                          <Ic.Check width={9} height={9} strokeWidth={3} />
+                        </span>
+                      )}
+                    </div>
+                    <span style={{ fontSize: 10.5, color: C.t3, lineHeight: 1.38 }}>
+                      {opt.desc}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div style={{ height: 1, background: C.border, marginBottom: 14 }} />
+
           {/* Theme picker */}
           <div style={{ marginBottom: 18 }}>
             <div style={sectionHeaderStyle}>
@@ -368,6 +576,108 @@ export function Settings({
                   />
                 ))}
             </div>
+
+            {/* Thèmes personnalisés */}
+            <div style={{ ...sectionHeaderStyle, marginTop: 16, justifyContent: "space-between" }}>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
+                <Ic.Sparkles width={13} height={13} strokeWidth={theme.iconStroke} />
+                <span>{t("settings.themes.custom")}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingCustomTheme(null);
+                  setThemeEditorOpen(true);
+                }}
+                style={{
+                  height: 22,
+                  padding: "0 8px",
+                  borderRadius: 6,
+                  border: `1px solid ${hexToRgba(theme.accent, 0.45)}`,
+                  background: hexToRgba(theme.accent, 0.14),
+                  color: theme.accent,
+                  fontSize: 10.5,
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 4,
+                  textTransform: "none",
+                  letterSpacing: 0,
+                }}
+              >
+                <Ic.Plus width={11} height={11} strokeWidth={2.4} />
+                <span>{t("themes.custom.new")}</span>
+              </button>
+            </div>
+            {customThemes.length > 0 && (
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fill, minmax(88px, 1fr))",
+                  gap: 8,
+                }}
+              >
+                {customThemes.map((ct) => {
+                  const built = customThemeToTheme(ct);
+                  return (
+                    <div key={ct.id} style={{ position: "relative" }}>
+                      <ThemeCard
+                        th={built}
+                        desc={ct.light ? t("themes.custom.light") : t("themes.custom.dark")}
+                        active={themeName === ct.id}
+                        onClick={() => onThemeChange(ct.id)}
+                      />
+                      <div style={{ position: "absolute", top: 4, left: 4, display: "flex", gap: 2 }}>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setEditingCustomTheme(ct);
+                            setThemeEditorOpen(true);
+                          }}
+                          style={{
+                            width: 17,
+                            height: 17,
+                            borderRadius: 4,
+                            border: "none",
+                            background: "rgba(0,0,0,0.55)",
+                            color: "#fff",
+                            cursor: "pointer",
+                            display: "inline-flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                          }}
+                        >
+                          <Ic.Edit width={9} height={9} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleDeleteCustomTheme(ct.id);
+                          }}
+                          style={{
+                            width: 17,
+                            height: 17,
+                            borderRadius: 4,
+                            border: "none",
+                            background: "rgba(239,68,68,0.8)",
+                            color: "#fff",
+                            cursor: "pointer",
+                            display: "inline-flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                          }}
+                        >
+                          <Ic.X width={9} height={9} />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           <div style={{ height: 1, background: C.border, marginBottom: 6 }} />
@@ -398,9 +708,151 @@ export function Settings({
             />
           </Row>
 
+          {/* Applications exclues du watcher (Phase 5.1) */}
+          <div style={{ padding: "12px 0", borderBottom: `1px solid ${C.borderDim}` }}>
+            <div style={sectionHeaderStyle}>
+              <Ic.ShieldOff width={13} height={13} strokeWidth={theme.iconStroke} />
+              <span>{t("settings.excludedApps.title")}</span>
+            </div>
+            <div style={{ fontSize: 11, color: C.t3, lineHeight: "15px", marginBottom: 8 }}>
+              {t("settings.excludedApps.desc")}
+            </div>
+            <div style={{ display: "flex", gap: 6, marginBottom: 8 }}>
+              <input
+                value={excludedAppDraft}
+                onChange={(e) => setExcludedAppDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    handleAddExcludedApp();
+                  }
+                }}
+                placeholder={t("settings.excludedApps.placeholder")}
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  height: 30,
+                  padding: "0 10px",
+                  borderRadius: 7,
+                  border: `1px solid ${C.border}`,
+                  background: C.surface2,
+                  color: C.t1,
+                  fontSize: 11.5,
+                  fontFamily: theme.fontMono,
+                  outline: "none",
+                }}
+              />
+              <button
+                type="button"
+                disabled={!excludedAppDraft.trim()}
+                onClick={() => handleAddExcludedApp()}
+                style={{
+                  height: 30,
+                  padding: "0 11px",
+                  borderRadius: 7,
+                  border: `1px solid ${excludedAppDraft.trim() ? theme.accent : C.border}`,
+                  background: excludedAppDraft.trim() ? hexToRgba(theme.accent, 0.14) : C.surface2,
+                  color: excludedAppDraft.trim() ? theme.accent : C.t3,
+                  fontSize: 11.5,
+                  fontWeight: 600,
+                  cursor: excludedAppDraft.trim() ? "pointer" : "not-allowed",
+                }}
+              >
+                {t("settings.excludedApps.add")}
+              </button>
+            </div>
+            {excludedApps.length > 0 && (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 5, marginBottom: 6 }}>
+                {excludedApps.map((app) => (
+                  <span
+                    key={app}
+                    style={{
+                      height: 23,
+                      padding: "0 5px 0 8px",
+                      borderRadius: 6,
+                      border: `1px solid ${hexToRgba(C.amber, 0.45)}`,
+                      background: hexToRgba(C.amber, 0.12),
+                      color: C.amber,
+                      fontSize: 11,
+                      fontFamily: theme.fontMono,
+                      fontWeight: 600,
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 5,
+                    }}
+                  >
+                    <span>{app}</span>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveExcludedApp(app)}
+                      style={{
+                        background: "transparent",
+                        border: "none",
+                        color: "inherit",
+                        cursor: "pointer",
+                        padding: 2,
+                        display: "inline-flex",
+                      }}
+                    >
+                      <Ic.X width={11} height={11} strokeWidth={2.4} />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+            {sourceApps.filter(
+              (a) =>
+                a !== "OCR" &&
+                a !== "Capture" &&
+                !excludedApps.some((e) => e.toLowerCase() === a.toLowerCase()),
+            ).length > 0 && (
+              <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 5, marginTop: 4 }}>
+                <span style={{ fontSize: 10, color: C.t3 }}>
+                  {t("settings.excludedApps.suggestions")}
+                </span>
+                {sourceApps
+                  .filter(
+                    (a) =>
+                      a !== "OCR" &&
+                      a !== "Capture" &&
+                      !excludedApps.some((e) => e.toLowerCase() === a.toLowerCase()),
+                  )
+                  .slice(0, 5)
+                  .map((app) => (
+                    <button
+                      key={app}
+                      type="button"
+                      onClick={() => handleAddExcludedApp(app)}
+                      style={{
+                        height: 21,
+                        padding: "0 7px",
+                        borderRadius: 5,
+                        border: `1px solid ${C.borderDim}`,
+                        background: C.surface2,
+                        color: C.t2,
+                        fontSize: 10,
+                        fontFamily: theme.fontMono,
+                        cursor: "pointer",
+                      }}
+                    >
+                      + {app}
+                    </button>
+                  ))}
+              </div>
+            )}
+          </div>
+
           {/* Privacy Peek on hover */}
           <Row label={t("settings.privacyPeek.label")} description={t("settings.privacyPeek.desc")}>
             <Toggle value={privacyPeek} onChange={onPrivacyPeekChange} />
+          </Row>
+
+          {/* Keep TyroLabs visible during screen & OCR capture */}
+          <Row
+            label={t("settings.captureKeepVisible.label")}
+            description={t("settings.captureKeepVisible.desc")}
+          >
+            <Toggle value={captureKeepVisible} onChange={onCaptureKeepVisibleChange} />
           </Row>
 
           {/* Local DPAPI Encryption at rest */}
@@ -551,6 +1003,12 @@ export function Settings({
               value={shortcutEmoji}
               defaultValue="Alt+."
               onChange={(v) => onShortcutsChange({ shortcut_emoji: v })}
+            />
+            <ShortcutRow
+              label={t("settings.shortcut.pasteStack")}
+              value={shortcutPasteStack}
+              defaultValue="Alt+Shift+V"
+              onChange={(v) => onShortcutsChange({ shortcut_paste_stack: v })}
             />
           </div>
 
@@ -710,6 +1168,85 @@ export function Settings({
             </div>
           </div>
 
+          {/* Synchronisation chiffrée par dossier (OneDrive, Drive, Syncthing, NAS) */}
+          <div style={{ marginTop: 18, paddingTop: 14, borderTop: `1px solid ${C.border}` }}>
+            <div style={sectionHeaderStyle}>
+              <Ic.Cloud width={13} height={13} strokeWidth={theme.iconStroke} />
+              <span>{t("settings.sync.title")}</span>
+            </div>
+            <div style={{ fontSize: 11, color: C.t3, lineHeight: 1.45, marginBottom: 10 }}>
+              {t("settings.sync.desc")}
+            </div>
+            <div style={{ display: "flex", gap: 6, alignItems: "center", marginBottom: 8 }}>
+              <div
+                title={syncFolder || t("settings.sync.noFolder")}
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  height: 30,
+                  padding: "0 10px",
+                  borderRadius: 7,
+                  border: `1px solid ${C.border}`,
+                  background: C.surface2,
+                  color: syncFolder ? C.t1 : C.t3,
+                  fontSize: 11.5,
+                  fontFamily: theme.fontMono,
+                  display: "flex",
+                  alignItems: "center",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {syncFolder || t("settings.sync.noFolder")}
+              </div>
+              <button type="button" onClick={handlePickSyncFolder} style={maintBtnStyle}>
+                {t("settings.sync.pickFolder")}
+              </button>
+            </div>
+            <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+              <input
+                type="password"
+                value={syncPassword}
+                onChange={(e) => setSyncPassword(e.target.value)}
+                placeholder={t("settings.sync.passwordPlaceholder")}
+                style={{
+                  flex: "1 1 180px",
+                  height: 30,
+                  padding: "0 10px",
+                  borderRadius: 7,
+                  border: `1px solid ${C.border}`,
+                  background: C.surface2,
+                  color: C.t1,
+                  fontSize: 11.5,
+                  outline: "none",
+                }}
+              />
+              <button
+                type="button"
+                disabled={syncBusy || !syncFolder}
+                onClick={handleSyncNow}
+                style={{
+                  height: 30,
+                  padding: "0 12px",
+                  borderRadius: 7,
+                  border: `1px solid ${syncFolder ? theme.accent : C.border}`,
+                  background: syncFolder ? hexToRgba(theme.accent, 0.16) : C.surface2,
+                  color: syncFolder ? theme.accent : C.t3,
+                  fontSize: 11.5,
+                  fontWeight: 600,
+                  cursor: syncBusy || !syncFolder ? "not-allowed" : "pointer",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 6,
+                }}
+              >
+                <Ic.RefreshCw width={12} height={12} />
+                <span>{syncBusy ? t("settings.sync.syncing") : t("settings.sync.now")}</span>
+              </button>
+            </div>
+          </div>
+
           <div style={{ marginTop: 16, display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
             <div>
               <div style={{ fontSize: 11, color: C.t2, fontFamily: theme.fontMono }}>
@@ -720,25 +1257,49 @@ export function Settings({
               </div>
             </div>
 
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
               {updateState?.update_available ? (
-                <button
-                  type="button"
-                  onClick={() => invoke("open_file_or_url", { path: updateState.release_url }).catch(console.error)}
-                  style={{
-                    height: 28,
-                    padding: "0 10px",
-                    borderRadius: 7,
-                    border: `1px solid ${theme.accent}`,
-                    background: hexToRgba(theme.accent, 0.16),
-                    color: theme.accent,
-                    fontSize: 11.5,
-                    fontWeight: 600,
-                    cursor: "pointer",
-                  }}
-                >
-                  {t("update.download", { version: updateState.latest_version })}
-                </button>
+                <>
+                  {updateState.installer_url && (
+                    <button
+                      type="button"
+                      disabled={installingUpdate}
+                      onClick={handleInstallUpdate}
+                      style={{
+                        height: 28,
+                        padding: "0 11px",
+                        borderRadius: 7,
+                        border: "none",
+                        background: theme.accent,
+                        color: "#fff",
+                        fontSize: 11.5,
+                        fontWeight: 600,
+                        cursor: installingUpdate ? "wait" : "pointer",
+                      }}
+                    >
+                      {installingUpdate
+                        ? t("update.installing")
+                        : t("update.installNow", { version: updateState.latest_version })}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => invoke("open_file_or_url", { path: updateState.release_url }).catch(console.error)}
+                    style={{
+                      height: 28,
+                      padding: "0 10px",
+                      borderRadius: 7,
+                      border: `1px solid ${theme.accent}`,
+                      background: hexToRgba(theme.accent, 0.16),
+                      color: theme.accent,
+                      fontSize: 11.5,
+                      fontWeight: 600,
+                      cursor: "pointer",
+                    }}
+                  >
+                    {t("update.download", { version: updateState.latest_version })}
+                  </button>
+                </>
               ) : (
                 <button
                   type="button"
@@ -757,6 +1318,18 @@ export function Settings({
           </div>
         </div>
       </div>
+
+      {themeEditorOpen && (
+        <ThemeEditorModal
+          initial={editingCustomTheme}
+          onSave={handleSaveCustomTheme}
+          onClose={() => {
+            setThemeEditorOpen(false);
+            setEditingCustomTheme(null);
+          }}
+          fire={fire}
+        />
+      )}
     </div>
   );
 }

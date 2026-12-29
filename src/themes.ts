@@ -1,6 +1,18 @@
-import type { Theme, ThemeId } from "./types";
+import type { CustomTheme, Theme } from "./types";
 
-export const THEMES: Record<ThemeId, Theme> = {
+export type BuiltinThemeId =
+  | "command"
+  | "neon"
+  | "obsidian"
+  | "arctic"
+  | "carbon"
+  | "daylight"
+  | "cream"
+  | "sakura"
+  | "mint"
+  | "cloud";
+
+export const THEMES: Record<BuiltinThemeId, Theme> = {
   // ──── Dark themes ────────────────────────────────────────
   command: {
     id: "command",
@@ -220,3 +232,49 @@ export const THEMES: Record<ThemeId, Theme> = {
     pattern: "dots",
   },
 };
+
+function hexToRgbTriplet(hex: string): string {
+  const clean = hex.replace("#", "");
+  if (clean.length !== 6) return "59,130,246";
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return "59,130,246";
+  return `${r},${g},${b}`;
+}
+
+export function customThemeToTheme(ct: CustomTheme): Theme {
+  const rgb = hexToRgbTriplet(ct.accent);
+  const isLight = Boolean(ct.light);
+  return {
+    id: ct.id,
+    name: ct.name,
+    accent: ct.accent,
+    accentRGB: rgb,
+    accentSecondary: ct.accent,
+    fontUI: "'Space Grotesk', system-ui, sans-serif",
+    fontMono: "'JetBrains Mono', monospace",
+    iconStroke: 1.6,
+    bg: ct.bg,
+    sidebar: ct.sidebar,
+    surface2: ct.surface2,
+    surface3: ct.surface3,
+    light: isLight,
+    t1: isLight ? "#0F172A" : "#F4F5F8",
+    t2: isLight ? "#475569" : "#A0A6B8",
+    t3: isLight ? "#64748B" : "#6E7488",
+    border: isLight ? "rgba(15,23,42,0.11)" : "rgba(255,255,255,0.1)",
+    borderDim: isLight ? "rgba(15,23,42,0.06)" : "rgba(255,255,255,0.055)",
+    rowHov: `rgba(${rgb}, ${isLight ? 0.06 : 0.07})`,
+    pattern: "dots",
+  };
+}
+
+export function resolveTheme(themeId: string, customThemes: CustomTheme[] = []): Theme {
+  if (themeId in THEMES) {
+    return THEMES[themeId as BuiltinThemeId];
+  }
+  const found = customThemes.find((c) => c.id === themeId);
+  if (found) return customThemeToTheme(found);
+  return THEMES.command;
+}

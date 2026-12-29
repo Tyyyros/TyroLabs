@@ -36,6 +36,8 @@ interface PassphraseOpts {
 
 interface Props {
   fire: (msg: string) => void;
+  privacyBlur?: boolean;
+  privacyPeek?: boolean;
 }
 
 const STRENGTH_COLORS = ["#EF4444", "#F59E0B", "#FACC15", "#84CC16", "#22C55E"];
@@ -47,7 +49,7 @@ const STRENGTH_KEYS: StringKey[] = [
   "password.strength.4",
 ];
 
-export function PasswordPanel({ fire }: Props) {
+export function PasswordPanel({ fire, privacyBlur = false, privacyPeek = true }: Props) {
   const theme = useTheme();
   const { t } = useI18n();
   const { triggerCopyToFlask } = useFlaskActions();
@@ -183,7 +185,14 @@ export function PasswordPanel({ fire }: Props) {
 
       <ModeToggle mode={mode} setMode={setMode} />
 
-      <Output result={result} running={running} onCopy={copyValue} onRegen={generate} />
+      <Output
+        result={result}
+        running={running}
+        onCopy={copyValue}
+        onRegen={generate}
+        privacyBlur={privacyBlur}
+        privacyPeek={privacyPeek}
+      />
 
       {mode === "random" ? (
         <RandomConfig opts={random} setOpts={setRandom} />
@@ -289,49 +298,14 @@ export function PasswordPanel({ fire }: Props) {
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
             {sessionHistory.map((item, i) => (
-              <div
+              <PasswordHistoryRow
                 key={`${i}-${item.slice(0, 8)}`}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 8,
-                  padding: "5px 8px",
-                  borderRadius: 6,
-                  background: C.bg,
-                  border: `1px solid ${C.borderDim}`,
-                }}
-              >
-                <span
-                  style={{
-                    flex: 1,
-                    minWidth: 0,
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                    whiteSpace: "nowrap",
-                    fontFamily: theme.fontMono,
-                    fontSize: 11.5,
-                    color: C.t2,
-                  }}
-                >
-                  {showHistory ? item : "•".repeat(Math.min(20, Math.max(8, item.length)))}
-                </span>
-                <button
-                  onClick={(e) => copySecret(item, e.currentTarget)}
-                  title={t("password.copy")}
-                  style={{
-                    background: "transparent",
-                    border: "none",
-                    color: C.t3,
-                    cursor: "pointer",
-                    padding: 4,
-                    display: "flex",
-                    borderRadius: 4,
-                    flexShrink: 0,
-                  }}
-                >
-                  <Ic.Copy width={13} height={13} strokeWidth={2} />
-                </button>
-              </div>
+                item={item}
+                showHistory={showHistory}
+                privacyBlur={privacyBlur}
+                privacyPeek={privacyPeek}
+                onCopy={(e) => copySecret(item, e.currentTarget)}
+              />
             ))}
           </div>
         </Section>
@@ -390,22 +364,98 @@ function ModeToggle({ mode, setMode }: { mode: Mode; setMode: (m: Mode) => void 
   );
 }
 
+function PasswordHistoryRow({
+  item,
+  showHistory,
+  privacyBlur,
+  privacyPeek,
+  onCopy,
+}: {
+  item: string;
+  showHistory: boolean;
+  privacyBlur: boolean;
+  privacyPeek: boolean;
+  onCopy: (e: React.MouseEvent<HTMLButtonElement>) => void;
+}) {
+  const theme = useTheme();
+  const { t } = useI18n();
+  const [hov, setHov] = useState(false);
+  const isBlurred = privacyBlur && !(privacyPeek && hov);
+  return (
+    <div
+      onMouseEnter={() => setHov(true)}
+      onMouseLeave={() => setHov(false)}
+      style={{
+        display: "flex",
+        alignItems: "center",
+        gap: 8,
+        padding: "5px 8px",
+        borderRadius: 6,
+        background: C.bg,
+        border: `1px solid ${C.borderDim}`,
+      }}
+    >
+      <span
+        style={{
+          flex: 1,
+          minWidth: 0,
+          overflow: "hidden",
+          textOverflow: "ellipsis",
+          whiteSpace: "nowrap",
+          fontFamily: theme.fontMono,
+          fontSize: 11.5,
+          color: C.t2,
+          filter: isBlurred ? "blur(6px)" : "none",
+          opacity: isBlurred ? 0.6 : 1,
+          transition: "filter 0.14s ease, opacity 0.14s ease",
+        }}
+      >
+        {showHistory ? item : "•".repeat(Math.min(20, Math.max(8, item.length)))}
+      </span>
+      <button
+        onClick={onCopy}
+        title={t("password.copy")}
+        style={{
+          background: "transparent",
+          border: "none",
+          color: C.t3,
+          cursor: "pointer",
+          padding: 4,
+          display: "flex",
+          borderRadius: 4,
+          flexShrink: 0,
+        }}
+      >
+        <Ic.Copy width={13} height={13} strokeWidth={2} />
+      </button>
+    </div>
+  );
+}
+
 function Output({
   result,
   running,
   onCopy,
   onRegen,
+  privacyBlur,
+  privacyPeek,
 }: {
   result: PasswordResult | null;
   running: boolean;
   onCopy: (e: React.MouseEvent<HTMLButtonElement>) => void;
   onRegen: () => void;
+  privacyBlur: boolean;
+  privacyPeek: boolean;
 }) {
   const theme = useTheme();
   const { t } = useI18n();
+  const [hov, setHov] = useState(false);
+  const isBlurred = privacyBlur && !(privacyPeek && hov);
   const score = result?.score ?? 0;
   return (
     <div
+      onMouseEnter={() => setHov(true)}
+      onMouseLeave={() => setHov(false)}
       style={{
         display: "flex",
         flexDirection: "column",
@@ -431,6 +481,9 @@ function Output({
             fontFamily: theme.fontMono,
             padding: "10px 12px",
             outline: "none",
+            filter: isBlurred ? "blur(7px)" : "none",
+            opacity: isBlurred ? 0.65 : 1,
+            transition: "filter 0.14s ease, opacity 0.14s ease",
           }}
         />
         <button

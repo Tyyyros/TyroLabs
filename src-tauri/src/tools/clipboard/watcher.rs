@@ -16,7 +16,7 @@ use crate::tools::clipboard::storage::{
 use crate::tools::clipboard::win_files::{
     clipboard_sequence_number, get_clipboard_image_bytes, get_clipboard_image_files,
     get_clipboard_owner_app_info, get_foreground_app_info, is_clipboard_excluded_by_format,
-    is_password_manager, resolve_source_app_display_name,
+    is_custom_excluded_app, is_password_manager, resolve_source_app_display_name,
 };
 
 enum ClipboardSnapshot {
@@ -98,6 +98,8 @@ fn process_image_clip(
         collection_id: None,
         sort_order: 0,
         source_app,
+        linked_note_ids: Vec::new(),
+        origin_clip_id: None,
     };
 
     let state = app.state::<ClipboardState>();
@@ -195,6 +197,29 @@ pub fn start_clipboard_watcher(
                 continue;
             }
 
+            // Mémorise la dernière fenêtre externe active (hors TyroLabs) afin que le bouton
+            // « Coller le suivant » de la file de collage sache toujours où recoller.
+            #[cfg(windows)]
+            {
+                use std::sync::atomic::Ordering;
+                use windows::Win32::UI::WindowsAndMessaging::{
+                    GetForegroundWindow, GetWindowThreadProcessId,
+                };
+                let fg = unsafe { GetForegroundWindow() };
+                let fg_ptr = fg.0 as isize;
+                if fg_ptr != 0 {
+                    let mut pid: u32 = 0;
+                    unsafe {
+                        GetWindowThreadProcessId(fg, Some(&mut pid));
+                    }
+                    if pid != 0 && pid != std::process::id() {
+                        let last_ext = app.state::<crate::services::system::LastExternalWindow>();
+                        last_ext.hwnd.store(fg_ptr, Ordering::SeqCst);
+                        last_ext.pid.store(pid, Ordering::SeqCst);
+                    }
+                }
+            }
+
             // Phase critique courte : on ne tient `clipboard_io_lock()` QUE le temps
             // de lire le presse-papiers OS, puis on le relâche avant décodage/encodage/IO disque.
             let mut detected_source_app: Option<String> = None;
@@ -231,6 +256,12 @@ pub fn start_clipboard_watcher(
                     let fg = get_foreground_app_info();
                     if owner.as_ref().is_some_and(is_password_manager)
                         || fg.as_ref().is_some_and(is_password_manager)
+                        || owner
+                            .as_ref()
+                            .is_some_and(|i| is_custom_excluded_app(i, &settings_now.excluded_apps))
+                        || fg
+                            .as_ref()
+                            .is_some_and(|i| is_custom_excluded_app(i, &settings_now.excluded_apps))
                     {
                         continue;
                     }
@@ -374,6 +405,8 @@ pub fn start_clipboard_watcher(
                         collection_id: None,
                         sort_order: 0,
                         source_app: detected_source_app,
+                        linked_note_ids: Vec::new(),
+                        origin_clip_id: None,
                     };
 
                     let state = app.state::<ClipboardState>();

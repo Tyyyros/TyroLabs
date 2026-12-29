@@ -1,8 +1,9 @@
-import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useRef, useState } from "react";
+import { useCallback, lazy, Suspense, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent } from "react";
 import { DndContext, DragOverlay, PointerSensor, pointerWithin, useSensor, useSensors } from "@dnd-kit/core";
 import type { DragEndEvent, DragStartEvent, Modifier } from "@dnd-kit/core";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 
 import { Ic } from "./components/icons";
 import { CollectionBar } from "./components/groups/CollectionBar";
@@ -12,9 +13,15 @@ import { Sidebar } from "./components/layout/Sidebar";
 import { StatusBar } from "./components/layout/StatusBar";
 import { TitleBar } from "./components/layout/TitleBar";
 import { CtxMenu, type CtxHandlers } from "./components/overlays/CtxMenu";
+import {
+  CaptureCountdownOverlay,
+  type CaptureCountdownState,
+} from "./components/overlays/CaptureCountdownOverlay";
 import { NotePickerModal } from "./components/overlays/NotePickerModal";
+import { PasteStackBar } from "./components/overlays/PasteStackBar";
 import { ImagesTab } from "./components/tabs/ImagesTab";
 import { LinksTab } from "./components/tabs/LinksTab";
+import { OcrTab } from "./components/tabs/OcrTab";
 import { TextTab } from "./components/tabs/TextTab";
 import { Toast } from "./components/ui/Toast";
 
@@ -34,11 +41,26 @@ const TranslationTab = lazy(() =>
 const EmojiTab = lazy(() =>
   import("./components/tabs/EmojiTab").then((m) => ({ default: m.EmojiTab })),
 );
+const DevUtilsTab = lazy(() =>
+  import("./components/tabs/DevUtilsTab").then((m) => ({ default: m.DevUtilsTab })),
+);
+const SnippetsTab = lazy(() =>
+  import("./components/tabs/SnippetsTab").then((m) => ({ default: m.SnippetsTab })),
+);
 const NotesPanel = lazy(() =>
   import("./components/tools/notes/NotesPanel").then((m) => ({ default: m.NotesPanel })),
 );
 const PasswordPanel = lazy(() =>
   import("./components/tools/password/PasswordPanel").then((m) => ({ default: m.PasswordPanel })),
+);
+const QrCodeModal = lazy(() =>
+  import("./components/overlays/QrCodeModal").then((m) => ({ default: m.QrCodeModal })),
+);
+const GraphTab = lazy(() =>
+  import("./components/tabs/GraphTab").then((m) => ({ default: m.GraphTab })),
+);
+const QuickJumpModal = lazy(() =>
+  import("./components/overlays/QuickJumpModal").then((m) => ({ default: m.QuickJumpModal })),
 );
 import { useAppShellEvents, useGlobalShortcuts, useTauriAppEvents } from "./hooks/useAppEvents";
 import { useClipboardSelection } from "./hooks/useClipboardSelection";
@@ -47,15 +69,40 @@ import { useClipboardViews } from "./hooks/useClipboardViews";
 import { setInternalNativeDragActive, useExternalImageDrop } from "./hooks/useExternalImageDrop";
 import { useNoteAppend } from "./hooks/useNoteAppend";
 import { useNotesStore } from "./hooks/useNotesStore";
+import { countMatchingNotes } from "./hooks/useNotesViews";
 import { useToast } from "./hooks/useToast";
 import { hexToRgba, C } from "./lib/colors";
 import { copyTextSilently, useClipboardStore } from "./lib/clipboard-store";
 import { FlaskProvider, getElementCenter, useFlaskActions, type CopyOrigin } from "./lib/flask-fx";
 import { resolveImageAsset } from "./lib/image-assets";
+import { isLinkText } from "./lib/clips";
+import {
+  appendWikiLinkToNoteBody,
+  graphClipNodeId,
+  graphNoteNodeId,
+} from "./lib/knowledge-graph";
+import { matchesSnippetQuery, resolveSnippetTemplate } from "./lib/snippets";
+import { computeEffectiveDisabledTabs, isAdvancedOnlyTab } from "./lib/ui-mode";
 import { ThemeProvider, useTheme } from "./lib/theme";
 import { useI18n } from "./lib/i18n";
-import { THEMES } from "./themes";
-import type { AnyClip, AppSettings, ClipboardSettings, ImageClip, ItemType, TabId, TextClip, ThemeId, UpdateCheckResult } from "./types";
+import { resolveTheme } from "./themes";
+import type {
+  AnyClip,
+  AppSettings,
+  ClipboardSettings,
+  CustomTheme,
+  ImageClip,
+  ItemType,
+  LinkedClipRef,
+  PasteStackItem,
+  Snippet,
+  TabId,
+  TextClip,
+  ThemeId,
+  UiMode,
+  UpdateCheckResult,
+} from "./types";
+import { isImageClip } from "./types";
 
 function getEventClientPoint(event: Event | null) {
   if (event instanceof MouseEvent || event instanceof PointerEvent) {
@@ -96,6 +143,7 @@ interface AppProps {
   initialShortcutCapture?: string;
   initialShortcutOcr?: string;
   initialShortcutEmoji?: string;
+  initialShortcutPasteStack?: string;
   initialInstantPaste?: boolean;
   initialSidebarOrder?: string[] | null;
   initialEmojiFavorites?: string[];
@@ -105,14 +153,24 @@ interface AppProps {
   initialPrivacyBlur?: boolean;
   initialPrivacyPeek?: boolean;
   initialEncryptAtRest?: boolean;
+  initialCaptureKeepVisible?: boolean;
+  initialSnippets?: Snippet[];
+  initialSyncFolder?: string;
+  initialCustomThemes?: CustomTheme[];
+  initialUiMode?: UiMode;
 }
 
 export default function App(props: AppProps) {
   const [themeName, setThemeName] = useState<ThemeId>(props.initialTheme ?? "command");
+  const [customThemes, setCustomThemes] = useState<CustomTheme[]>(props.initialCustomThemes ?? []);
 
   useEffect(() => {
     if (props.initialTheme) setThemeName(props.initialTheme);
   }, [props.initialTheme]);
+
+  useEffect(() => {
+    if (props.initialCustomThemes) setCustomThemes(props.initialCustomThemes);
+  }, [props.initialCustomThemes]);
 
   const handleThemeChange = useCallback((next: ThemeId) => {
     setThemeName(next);
@@ -121,7 +179,14 @@ export default function App(props: AppProps) {
     });
   }, []);
 
-  const theme = THEMES[themeName];
+  const handleCustomThemesChange = useCallback((next: CustomTheme[]) => {
+    setCustomThemes(next);
+    invoke("set_app_settings", { settings: { custom_themes: next } }).catch((error) => {
+      console.error("[set_app_settings] custom_themes failed:", error);
+    });
+  }, []);
+
+  const theme = useMemo(() => resolveTheme(themeName, customThemes), [themeName, customThemes]);
 
   return (
     <ThemeProvider theme={theme}>
@@ -130,6 +195,8 @@ export default function App(props: AppProps) {
           {...props}
           themeName={themeName}
           onThemeChange={handleThemeChange}
+          customThemes={customThemes}
+          onCustomThemesChange={handleCustomThemesChange}
         />
       </FlaskProvider>
     </ThemeProvider>
@@ -143,6 +210,7 @@ function AppShell({
   initialShortcutCapture = "Alt+C",
   initialShortcutOcr = "Alt+Shift+C",
   initialShortcutEmoji = "Alt+.",
+  initialShortcutPasteStack = "Alt+Shift+V",
   initialInstantPaste = true,
   initialSidebarOrder = null,
   initialEmojiFavorites = [],
@@ -152,11 +220,19 @@ function AppShell({
   initialPrivacyBlur = false,
   initialPrivacyPeek = true,
   initialEncryptAtRest = false,
+  initialCaptureKeepVisible = false,
+  initialSnippets = [],
+  initialSyncFolder = "",
+  initialUiMode = "compact",
   themeName,
   onThemeChange,
+  customThemes,
+  onCustomThemesChange,
 }: AppProps & {
   themeName: ThemeId;
   onThemeChange: (next: ThemeId) => void;
+  customThemes: CustomTheme[];
+  onCustomThemesChange: (next: CustomTheme[]) => void;
 }) {
   const [activeTab, setActiveTab] = useState<TabId>("text");
   const activeTabRef = useRef<TabId>(activeTab);
@@ -164,26 +240,48 @@ function AppShell({
   const [visitedPassword, setVisitedPassword] = useState(false);
   const [visitedTranslation, setVisitedTranslation] = useState(false);
   const [visitedEmoji, setVisitedEmoji] = useState(false);
+  const [visitedDevUtils, setVisitedDevUtils] = useState(false);
   const [visitedSystem, setVisitedSystem] = useState(false);
+  const [visitedSnippets, setVisitedSnippets] = useState(false);
   const [search, setSearch] = useState("");
   const deferredSearch = useDeferredValue(search);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [ctx, setCtx] = useState<{ x: number; y: number; item: AnyClip; itemType: ItemType } | null>(null);
+  const [qrModalText, setQrModalText] = useState<string | null>(null);
   const [ambientEffects, setAmbientEffects] = useState<boolean>(initialAmbientEffects);
   const [alwaysOnTop, setAlwaysOnTop] = useState<boolean>(initialAlwaysOnTop);
   const [shortcutToggle, setShortcutToggle] = useState<string>(initialShortcutToggle);
   const [shortcutCapture, setShortcutCapture] = useState<string>(initialShortcutCapture);
   const [shortcutOcr, setShortcutOcr] = useState<string>(initialShortcutOcr);
   const [shortcutEmoji, setShortcutEmoji] = useState<string>(initialShortcutEmoji);
+  const [shortcutPasteStack, setShortcutPasteStack] = useState<string>(initialShortcutPasteStack);
   const [instantPaste, setInstantPaste] = useState<boolean>(initialInstantPaste);
   const [sidebarOrder, setSidebarOrder] = useState<string[] | null>(initialSidebarOrder);
   const [emojiFavorites, setEmojiFavorites] = useState<string[]>(initialEmojiFavorites);
   const [emojiRecents, setEmojiRecents] = useState<string[]>(initialEmojiRecents);
   const [emojiSkinTone, setEmojiSkinTone] = useState<string>(initialEmojiSkinTone);
   const [disabledTabs, setDisabledTabs] = useState<string[]>(initialDisabledTabs);
+  const [uiMode, setUiMode] = useState<UiMode>(initialUiMode);
+  const isAdvanced = uiMode === "advanced";
+  const effectiveDisabledTabs = useMemo(
+    () => computeEffectiveDisabledTabs(uiMode, disabledTabs),
+    [uiMode, disabledTabs],
+  );
   const [privacyBlur, setPrivacyBlur] = useState<boolean>(initialPrivacyBlur);
   const [privacyPeek, setPrivacyPeek] = useState<boolean>(initialPrivacyPeek);
   const [encryptAtRest, setEncryptAtRest] = useState<boolean>(initialEncryptAtRest);
+  const [captureKeepVisible, setCaptureKeepVisible] = useState<boolean>(initialCaptureKeepVisible);
+  const [snippets, setSnippets] = useState<Snippet[]>(initialSnippets);
+  const [syncFolder, setSyncFolder] = useState<string>(initialSyncFolder);
+  const [pendingSnippetDraft, setPendingSnippetDraft] = useState<string | null>(null);
+  const [pasteStackItems, setPasteStackItems] = useState<PasteStackItem[]>([]);
+  const [pasteStackRecording, setPasteStackRecording] = useState<boolean>(false);
+  const [pasteStackLifo, setPasteStackLifo] = useState<boolean>(false);
+  const pasteStackRef = useRef<{ items: PasteStackItem[]; lifo: boolean }>({
+    items: [],
+    lifo: false,
+  });
+  pasteStackRef.current = { items: pasteStackItems, lifo: pasteStackLifo };
   const [updateAvailable, setUpdateAvailable] = useState<{ version: string; url: string } | null>(null);
   const quickPasteSessionRef = useRef<boolean>(false);
   const nativeDragFiredRef = useRef<boolean>(false);
@@ -193,8 +291,42 @@ function AppShell({
     if (activeTab === "password") setVisitedPassword(true);
     else if (activeTab === "translation") setVisitedTranslation(true);
     else if (activeTab === "emoji") setVisitedEmoji(true);
+    else if (activeTab === "devutils") setVisitedDevUtils(true);
     else if (activeTab === "system") setVisitedSystem(true);
+    else if (activeTab === "snippets") setVisitedSnippets(true);
   }, [activeTab]);
+
+  // Enregistrement automatique dans la file séquentielle (Paste Stack) lorsque le mode est actif.
+  useEffect(() => {
+    if (!pasteStackRecording) return;
+    let alive = true;
+    let unlisten: (() => void) | undefined;
+    listen<AnyClip>("clipboard://new-item", (event) => {
+      if (!alive) return;
+      const clip = event.payload;
+      const item: PasteStackItem = isImageClip(clip)
+        ? {
+            uid: `stk_${clip.id}_${Date.now()}`,
+            clip_type: "image",
+            text: clip.text || "",
+            hash: clip.hash,
+            dims: clip.dims,
+          }
+        : {
+            uid: `stk_${clip.id}_${Date.now()}`,
+            clip_type: "text",
+            text: clip.text,
+          };
+      setPasteStackItems((prev) => [...prev, item].slice(-50));
+    }).then((fn) => {
+      if (alive) unlisten = fn;
+      else fn();
+    });
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+  }, [pasteStackRecording]);
 
   // Vérification silencieuse des mises à jour GitHub Releases 4 s après le démarrage
   useEffect(() => {
@@ -220,6 +352,19 @@ function AppShell({
     });
   }, []);
 
+  const handleUiModeChange = useCallback((next: UiMode) => {
+    setUiMode(next);
+    if (next === "compact") {
+      if (isAdvancedOnlyTab(activeTabRef.current)) {
+        setActiveTab("text");
+      }
+      setPasteStackRecording(false);
+    }
+    invoke("set_app_settings", { settings: { ui_mode: next } }).catch((err) => {
+      console.error("[set_app_settings] ui_mode failed:", err);
+    });
+  }, []);
+
   const handleTogglePrivacyBlur = useCallback(() => {
     setPrivacyBlur((prev) => {
       const next = !prev;
@@ -241,6 +386,23 @@ function AppShell({
     setEncryptAtRest(enabled);
     invoke("set_app_settings", { settings: { encrypt_at_rest: enabled } }).catch((err) => {
       console.error("[set_app_settings] encrypt_at_rest failed:", err);
+    });
+  }, []);
+
+  const handleCaptureKeepVisibleChange = useCallback((enabled: boolean) => {
+    setCaptureKeepVisible(enabled);
+    invoke("set_app_settings", { settings: { capture_keep_window_visible: enabled } }).catch((err) => {
+      console.error("[set_app_settings] capture_keep_window_visible failed:", err);
+    });
+  }, []);
+
+  const handleToggleCaptureKeepVisible = useCallback(() => {
+    setCaptureKeepVisible((prev) => {
+      const next = !prev;
+      invoke("set_app_settings", { settings: { capture_keep_window_visible: next } }).catch((err) => {
+        console.error("[set_app_settings] capture_keep_window_visible failed:", err);
+      });
+      return next;
     });
   }, []);
 
@@ -272,18 +434,29 @@ function AppShell({
     });
   }, []);
 
+  const handleSaveSnippets = useCallback((next: Snippet[]) => {
+    setSnippets(next);
+    invoke("set_app_settings", { settings: { snippets: next } }).catch((err) => {
+      console.error("[set_app_settings] snippets failed:", err);
+    });
+  }, []);
+
   const handleShortcutsChange = useCallback(
     (patch: {
       shortcut_toggle?: string;
       shortcut_capture?: string;
       shortcut_ocr?: string;
       shortcut_emoji?: string;
+      shortcut_paste_stack?: string;
       instant_paste?: boolean;
     }) => {
       if (patch.shortcut_toggle !== undefined) setShortcutToggle(patch.shortcut_toggle);
       if (patch.shortcut_capture !== undefined) setShortcutCapture(patch.shortcut_capture);
       if (patch.shortcut_ocr !== undefined) setShortcutOcr(patch.shortcut_ocr);
       if (patch.shortcut_emoji !== undefined) setShortcutEmoji(patch.shortcut_emoji);
+      if (patch.shortcut_paste_stack !== undefined) {
+        setShortcutPasteStack(patch.shortcut_paste_stack);
+      }
       if (patch.instant_paste !== undefined) setInstantPaste(patch.instant_paste);
       invoke("set_app_settings", { settings: patch }).catch((error) => {
         console.error("[set_app_settings] shortcuts failed:", error);
@@ -293,18 +466,27 @@ function AppShell({
   );
 
   const [settOpen, setSettOpen] = useState(false);
+  const [quickJumpOpen, setQuickJumpOpen] = useState(false);
+  const [pendingGraphFocusNode, setPendingGraphFocusNode] = useState<string | null>(null);
+  const [graphNodeCount, setGraphNodeCount] = useState<number>(0);
+  const [linkSourceNoteId, setLinkSourceNoteId] = useState<string | null>(null);
   const [activeCollectionId, setActiveCollectionId] = useState<string | null>(null);
   const [createCollectionOpen, setCreateCollectionOpen] = useState(false);
   type DragItem = { id: number | string; type: ItemType | "note" };
   const [activeDragItem, setActiveDragItem] = useState<DragItem | null>(null);
   const [editingItem, setEditingItem] = useState<{ item: AnyClip; type: ItemType } | null>(null);
-  const [notePickerClip, setNotePickerClip] = useState<{ items: AnyClip[]; type: ItemType } | null>(null);
+  const [notePickerClip, setNotePickerClip] = useState<{
+    items: AnyClip[];
+    type: ItemType;
+    mode?: "append" | "link";
+    skipLink?: boolean;
+  } | null>(null);
   const [pendingOpenNoteId, setPendingOpenNoteId] = useState<string | null>(null);
   const [pendingTranslateText, setPendingTranslateText] = useState<string | null>(null);
 
-  const theme = THEMES[themeName];
+  const theme = useTheme();
   const { toast, fire } = useToast();
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const {
     selectedId,
     selection,
@@ -354,9 +536,60 @@ function AppShell({
     filteredText,
     filteredImages,
     filteredLinks,
+    filteredOcr,
     activeCollectionName,
     statusCount,
+    parsedSearch,
+    sourceApps,
+    crossTabCounts,
   } = views;
+
+  const activeNoteIds = useMemo(
+    () => new Set(notesStore.notes.filter((n) => !n.deleted_at).map((n) => n.id)),
+    [notesStore.notes],
+  );
+
+  const notesMatchCount = useMemo(
+    () => countMatchingNotes(notesStore.notes, parsedSearch),
+    [notesStore.notes, parsedSearch],
+  );
+
+  const snippetsMatchCount = useMemo(
+    () => snippets.filter((s) => matchesSnippetQuery(s, parsedSearch)).length,
+    [snippets, parsedSearch],
+  );
+
+  const searchCrossTabCounts = useMemo(
+    () => ({
+      text: crossTabCounts.text,
+      links: crossTabCounts.links,
+      images: crossTabCounts.images,
+      ocr: crossTabCounts.ocr,
+      snippets: snippetsMatchCount,
+      notes: notesMatchCount,
+    }),
+    [crossTabCounts, snippetsMatchCount, notesMatchCount],
+  );
+
+  const activeSearchMatchCount = useMemo(() => {
+    if (activeTab === "text") return filteredText.length;
+    if (activeTab === "links") return filteredLinks.length;
+    if (activeTab === "images") return filteredImages.length;
+    if (activeTab === "ocr") return filteredOcr.length;
+    if (activeTab === "snippets") return snippetsMatchCount;
+    if (activeTab === "notes") return notesMatchCount;
+    if (activeTab === "graph") return graphNodeCount;
+    return undefined;
+  }, [
+    activeTab,
+    filteredText.length,
+    filteredLinks.length,
+    filteredImages.length,
+    filteredOcr.length,
+    snippetsMatchCount,
+    notesMatchCount,
+    graphNodeCount,
+  ]);
 
   useEffect(() => {
     setActiveCollectionId(null);
@@ -368,10 +601,45 @@ function AppShell({
     clearSelection();
   }, [clearSelection]);
 
+  const [countdown, setCountdown] = useState<CaptureCountdownState | null>(null);
+  const countdownTimerRef = useRef<number | null>(null);
+
+  const cancelCountdown = useCallback(() => {
+    if (countdownTimerRef.current !== null) {
+      window.clearInterval(countdownTimerRef.current);
+      countdownTimerRef.current = null;
+    }
+    setCountdown(null);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (countdownTimerRef.current !== null) {
+        window.clearInterval(countdownTimerRef.current);
+      }
+    };
+  }, []);
+
   // Pile Escape hiérarchique : ferme toujours l'overlay/modal le plus au-dessus d'abord.
   const handleEscape = useCallback(() => {
+    if (countdown) {
+      cancelCountdown();
+      return;
+    }
     if (ctx) {
       setCtx(null);
+      return;
+    }
+    if (quickJumpOpen) {
+      setQuickJumpOpen(false);
+      return;
+    }
+    if (linkSourceNoteId) {
+      setLinkSourceNoteId(null);
+      return;
+    }
+    if (qrModalText !== null) {
+      setQrModalText(null);
       return;
     }
     if (notePickerClip) {
@@ -392,7 +660,7 @@ function AppShell({
     }
     quickPasteSessionRef.current = false;
     clearSelection();
-  }, [clearSelection, createCollectionOpen, ctx, editingItem, notePickerClip, settOpen]);
+  }, [cancelCountdown, clearSelection, countdown, createCollectionOpen, ctx, editingItem, linkSourceNoteId, notePickerClip, qrModalText, quickJumpOpen, settOpen]);
 
   useAppShellEvents({ onDismiss: dismissMenus, onEscape: handleEscape });
 
@@ -406,8 +674,6 @@ function AppShell({
     document.addEventListener("mousedown", closeOnOutside);
     return () => document.removeEventListener("mousedown", closeOnOutside);
   }, [ctx]);
-
-  const [delayedCaptureTrigger, setDelayedCaptureTrigger] = useState(0);
 
   const handleCapture = useCallback(() => {
     invoke("prepare_capture", { mode: "image" }).catch((error) => {
@@ -423,6 +689,52 @@ function AppShell({
     });
   }, [fire, t]);
 
+  const handleEyedropper = useCallback(() => {
+    invoke("prepare_capture", { mode: "eyedropper" }).catch((error) => {
+      console.error(error);
+      fire(t("capture.prepare.failed"));
+    });
+  }, [fire, t]);
+
+  const handleCopyPickedColor = useCallback(
+    (hex: string) => {
+      copyTextSilently(hex)
+        .then(() => {
+          triggerCopyToFlask(null, "text");
+          fire(t("toast.colorPicked", { color: hex }));
+        })
+        .catch(() => fire(t("toast.copy.failed")));
+    },
+    [fire, t, triggerCopyToFlask],
+  );
+
+  const startDelayedCapture = useCallback(
+    (mode: "image" | "ocr") => {
+      cancelCountdown();
+      const total = 5;
+      setCountdown({ mode, remaining: total, total });
+      countdownTimerRef.current = window.setInterval(() => {
+        setCountdown((prev) => {
+          if (!prev) return null;
+          if (prev.remaining > 1) {
+            return { ...prev, remaining: prev.remaining - 1 };
+          }
+          if (countdownTimerRef.current !== null) {
+            window.clearInterval(countdownTimerRef.current);
+            countdownTimerRef.current = null;
+          }
+          // Déclenche la capture juste après le retrait de l'overlay de décompte
+          window.setTimeout(() => {
+            if (mode === "ocr") handleOcrCapture();
+            else handleCapture();
+          }, 40);
+          return null;
+        });
+      }, 1000);
+    },
+    [cancelCountdown, handleCapture, handleOcrCapture],
+  );
+
   useTauriAppEvents({
     onOpenSettings: useCallback(() => setSettOpen(true), []),
     onCaptureDone: useCallback(() => {
@@ -430,8 +742,15 @@ function AppShell({
       fire(t("capture.save.success"));
     }, [fire, t]),
     onOcrDone: useCallback(
-      (count: number) => fire(t("capture.ocr.success", { count })),
-      [fire, t],
+      (count: number, clipId?: number) => {
+        setActiveTab("ocr");
+        setActiveCollectionId(null);
+        if (typeof clipId === "number") {
+          window.setTimeout(() => selectOnly(clipId), 40);
+        }
+        fire(t("capture.ocr.success", { count }));
+      },
+      [fire, selectOnly, t],
     ),
     onOcrError: useCallback(
       (kind: "empty" | "failed", message?: string) => {
@@ -443,23 +762,33 @@ function AppShell({
       },
       [fire, t],
     ),
+    onColorPicked: useCallback(
+      (color: string) => {
+        fire(t("toast.colorPicked", { color }));
+      },
+      [fire, t],
+    ),
     onTrayCaptureNormal: handleCapture,
     onTrayCaptureDelayed: useCallback(() => {
-      setDelayedCaptureTrigger((n) => n + 1);
-    }, []),
+      startDelayedCapture("image");
+    }, [startDelayedCapture]),
     onTrayCaptureOcr: handleOcrCapture,
     onBackupRestored: useCallback(() => {
       reloadClipboardAll();
       notesStore.reloadAll();
       invoke<AppSettings>("get_app_settings")
         .then((s) => {
-          if (s.theme && s.theme in THEMES) onThemeChange(s.theme as ThemeId);
+          const nextCustom = s.custom_themes ?? customThemes;
+          if (s.custom_themes !== undefined) onCustomThemesChange(s.custom_themes);
+          if (s.theme) onThemeChange(resolveTheme(s.theme, nextCustom).id);
+          if (s.sync_folder !== undefined) setSyncFolder(s.sync_folder);
           if (s.ambient_effects !== undefined) setAmbientEffects(s.ambient_effects);
           if (s.always_on_top !== undefined) setAlwaysOnTop(s.always_on_top);
           if (s.shortcut_toggle !== undefined) setShortcutToggle(s.shortcut_toggle);
           if (s.shortcut_capture !== undefined) setShortcutCapture(s.shortcut_capture);
           if (s.shortcut_ocr !== undefined) setShortcutOcr(s.shortcut_ocr);
           if (s.shortcut_emoji !== undefined) setShortcutEmoji(s.shortcut_emoji);
+          if (s.shortcut_paste_stack !== undefined) setShortcutPasteStack(s.shortcut_paste_stack);
           if (s.instant_paste !== undefined) setInstantPaste(s.instant_paste);
           if (s.sidebar_order !== undefined) setSidebarOrder(s.sidebar_order ?? null);
           if (s.emoji_favorites !== undefined) setEmojiFavorites(s.emoji_favorites);
@@ -469,9 +798,33 @@ function AppShell({
           if (s.privacy_blur !== undefined) setPrivacyBlur(s.privacy_blur);
           if (s.privacy_peek_on_hover !== undefined) setPrivacyPeek(s.privacy_peek_on_hover);
           if (s.encrypt_at_rest !== undefined) setEncryptAtRest(s.encrypt_at_rest);
+          if (s.capture_keep_window_visible !== undefined) {
+            setCaptureKeepVisible(s.capture_keep_window_visible);
+          }
+          if (s.snippets !== undefined) setSnippets(s.snippets);
+          if (s.ui_mode === "compact" || s.ui_mode === "advanced") {
+            setUiMode(s.ui_mode);
+          }
         })
         .catch(() => {});
-    }, [notesStore, onThemeChange, reloadClipboardAll]),
+    }, [customThemes, notesStore, onCustomThemesChange, onThemeChange, reloadClipboardAll]),
+    onEditorSendToNote: useCallback(
+      (clipId: number) => {
+        const local = imageClips.find((c) => c.id === clipId);
+        if (local) {
+          setNotePickerClip({ items: [local], type: "image", mode: "append" });
+          return;
+        }
+        invoke<AnyClip>("get_clip", { id: clipId })
+          .then((clip) => {
+            if (isImageClip(clip)) {
+              setNotePickerClip({ items: [clip], type: "image", mode: "append" });
+            }
+          })
+          .catch((e) => console.error("[editor://send-to-note] get_clip failed:", e));
+      },
+      [imageClips],
+    ),
   });
 
   const handleToggleWindow = useCallback(() => {
@@ -515,15 +868,61 @@ function AppShell({
       .catch((error) => console.error("[toggle_main_window] emoji failed:", error));
   }, []);
 
+  const pasteStackBusyRef = useRef<boolean>(false);
+
+  const handlePasteStackNext = useCallback(
+    (fromUi = false) => {
+      if (pasteStackBusyRef.current) return;
+      const { items, lifo } = pasteStackRef.current;
+      if (items.length === 0) return;
+      pasteStackBusyRef.current = true;
+      const nextItem = lifo ? items[items.length - 1] : items[0];
+      invoke("paste_stack_paste_item", {
+        clipType: nextItem.clip_type,
+        text: nextItem.clip_type === "text" ? nextItem.text : null,
+        hash: nextItem.clip_type === "image" ? nextItem.hash ?? null : null,
+        fromUi,
+      })
+        .then(() => {
+          setPasteStackItems((prev) => {
+            const idx = prev.findIndex((x) => x.uid === nextItem.uid);
+            const remaining =
+              idx === -1 ? prev : [...prev.slice(0, idx), ...prev.slice(idx + 1)];
+            if (remaining.length === 0) {
+              setPasteStackRecording(false);
+              fire(t("stack.done"));
+            }
+            return remaining;
+          });
+        })
+        .catch((err) => {
+          console.error("[paste_stack_paste_item] failed:", err);
+          fire(t("toast.copy.failed"));
+        })
+        .finally(() => {
+          pasteStackBusyRef.current = false;
+        });
+    },
+    [fire, t],
+  );
+
+  const handleTogglePasteStack = useCallback(() => {
+    setPasteStackRecording((prev) => !prev);
+  }, []);
+
   const capturePulse = useGlobalShortcuts({
     toggleShortcut: shortcutToggle,
     captureShortcut: shortcutCapture,
     ocrShortcut: shortcutOcr,
     emojiShortcut: shortcutEmoji,
+    pasteStackShortcut: shortcutPasteStack,
     onToggleWindow: handleToggleWindow,
     onCapture: handleCapture,
     onOcrCapture: handleOcrCapture,
     onEmojiShortcut: handleEmojiShortcut,
+    onPasteStackNext: () => {
+      if (isAdvanced) handlePasteStackNext(false);
+    },
   });
 
   useEffect(() => {
@@ -540,13 +939,19 @@ function AppShell({
     if (activeTab === "text") return filteredText;
     if (activeTab === "images") return filteredImages;
     if (activeTab === "links") return filteredLinks;
+    if (activeTab === "ocr") return filteredOcr;
     return [];
-  }, [activeTab, filteredImages, filteredLinks, filteredText]);
+  }, [activeTab, filteredImages, filteredLinks, filteredOcr, filteredText]);
 
   const selectedTextItems = useCallback(() => {
-    const source = activeTab === "links" ? filteredLinks : filteredText;
+    const source =
+      activeTab === "links"
+        ? filteredLinks
+        : activeTab === "ocr"
+          ? filteredOcr
+          : filteredText;
     return source.filter((clip) => selection.has(clip.id));
-  }, [activeTab, filteredLinks, filteredText, selection]);
+  }, [activeTab, filteredLinks, filteredOcr, filteredText, selection]);
 
   const selectedImageItems = useCallback(() => {
     const source = activeTab === "images" ? filteredImages : [];
@@ -685,11 +1090,82 @@ function AppShell({
     if (selectedId === null) return;
     if (activeTab === "images") handleDoubleClick(selectedId, "image");
     else if (activeTab === "links") handleDoubleClick(selectedId, "link");
-    else if (activeTab === "text") handleDoubleClick(selectedId, "text");
+    else if (activeTab === "text" || activeTab === "ocr") handleDoubleClick(selectedId, "text");
   }, [activeTab, handleDoubleClick, selectedId]);
 
   const anyModalOpen = Boolean(
-    settOpen || createCollectionOpen || notePickerClip || editingItem,
+    settOpen || createCollectionOpen || notePickerClip || editingItem || quickJumpOpen || linkSourceNoteId,
+  );
+
+  const handleOpenDailyNote = useCallback(async () => {
+    try {
+      const dateStr = new Date().toLocaleDateString(lang === "fr" ? "fr-FR" : "en-US");
+      const daily = await notesStore.openDailyNote({
+        title: t("notes.daily.titleFormat", { date: dateStr }),
+      });
+      setActiveTab("notes");
+      setPendingOpenNoteId(daily.id);
+    } catch (e) {
+      console.error("[openDailyNote] failed:", e);
+      fire(t("notes.create.failed"));
+    }
+  }, [fire, lang, notesStore, t]);
+
+  const handleOpenNoteInGraph = useCallback((noteId: string) => {
+    setPendingGraphFocusNode(graphNoteNodeId(noteId));
+    setActiveTab("graph");
+  }, []);
+
+  const handleJumpToClip = useCallback(
+    (clip: AnyClip) => {
+      if (isImageClip(clip)) {
+        setActiveTab("images");
+      } else if (clip.source_app?.toLowerCase() === "ocr") {
+        setActiveTab("ocr");
+      } else if (isLinkText(clip.text)) {
+        setActiveTab("links");
+      } else {
+        setActiveTab("text");
+      }
+      setActiveCollectionId(null);
+      window.setTimeout(() => selectOnly(clip.id), 40);
+    },
+    [selectOnly],
+  );
+
+  const handleCopyLinkedClipRef = useCallback(
+    (ref: LinkedClipRef) => {
+      const found =
+        ref.clip_kind === "image"
+          ? imageClips.find((c) => c.id === ref.clip_id)
+          : textClips.find((c) => c.id === ref.clip_id);
+      if (!found) {
+        fire(t("notes.links.unavailable"));
+        return;
+      }
+      const itemType: ItemType = isImageClip(found)
+        ? "image"
+        : isLinkText(found.text)
+          ? "link"
+          : "text";
+      handleDoubleClick(found.id, itemType);
+    },
+    [fire, handleDoubleClick, imageClips, t, textClips],
+  );
+
+  const handleJumpToLinkedClipRef = useCallback(
+    (ref: LinkedClipRef) => {
+      const found =
+        ref.clip_kind === "image"
+          ? imageClips.find((c) => c.id === ref.clip_id)
+          : textClips.find((c) => c.id === ref.clip_id);
+      if (!found) {
+        fire(t("notes.links.unavailable"));
+        return;
+      }
+      handleJumpToClip(found);
+    },
+    [fire, handleJumpToClip, imageClips, t, textClips],
   );
 
   const openImageEditorWindow = useCallback(
@@ -784,15 +1260,18 @@ function AppShell({
     };
   }, [activeDragItem, filteredImages, selection]);
 
+  const isClipListTab = activeSilo !== null || activeTab === "ocr";
   useClipboardShortcuts({
     selectedCount: selection.size,
-    disabled: anyModalOpen,
+    disabled: anyModalOpen || countdown !== null,
     onDelete: handleBatchDelete,
     onCopy: handleBatchCopy,
-    onSelectAll: activeSilo ? handleSelectAll : undefined,
+    onSelectAll: isClipListTab ? handleSelectAll : undefined,
     onFocusSearch: handleFocusSearch,
-    onArrowNavigate: activeSilo ? handleArrowNavigate : undefined,
-    onEnterActivate: activeSilo ? handleEnterActivate : undefined,
+    onDailyNote: isAdvanced ? handleOpenDailyNote : undefined,
+    onQuickJump: () => setQuickJumpOpen(true),
+    onArrowNavigate: isClipListTab ? handleArrowNavigate : undefined,
+    onEnterActivate: isClipListTab ? handleEnterActivate : undefined,
   });
 
   const handleDragStart = (event: DragStartEvent) => {
@@ -896,7 +1375,12 @@ function AppShell({
           }
         }
         if (isTextual && selection.has(item.id)) {
-          const source = type === "link" ? filteredLinks : filteredText;
+          const source =
+            type === "link"
+              ? filteredLinks
+              : activeTab === "ocr"
+                ? filteredOcr
+                : filteredText;
           const selectedBatch = source.filter((c) => selection.has(c.id));
           if (selectedBatch.length > 1) {
             const origin = ctxOrigin ?? getClipOrigin(item.id);
@@ -948,6 +1432,63 @@ function AppShell({
               });
           }
         : undefined,
+      copySmartValue: isTextual
+        ? (value: string) => {
+            setCtx(null);
+            const origin = ctxOrigin ?? getClipOrigin(item.id);
+            copyPlainText(value)
+              .then(() => {
+                triggerCopyToFlask(origin, type);
+                fire(t("toast.copied"));
+              })
+              .catch((error) => {
+                console.error("[copy_smart] failed:", error);
+                fire(t("toast.copy.failed"));
+              });
+          }
+        : undefined,
+      saveAsSnippet:
+        isAdvanced && isTextual
+          ? () => {
+              setCtx(null);
+              const txt = (item as TextClip).text;
+              if (!txt.trim()) return;
+              setPendingSnippetDraft(txt);
+              setActiveTab("snippets");
+            }
+          : undefined,
+      addToPasteStack: isAdvanced
+        ? () => {
+            setCtx(null);
+            const source =
+              type === "image"
+                ? filteredImages
+                : type === "link"
+                  ? filteredLinks
+                  : activeTab === "ocr"
+                    ? filteredOcr
+                    : filteredText;
+            const selectedSameType = source.filter((c) => selection.has(c.id));
+            const batch = selectedSameType.length > 0 ? selectedSameType : [item];
+            const newItems: PasteStackItem[] = batch.map((c, idx) =>
+              isImageClip(c)
+                ? {
+                    uid: `stk_${c.id}_${Date.now()}_${idx}`,
+                    clip_type: "image",
+                    text: c.text || "",
+                    hash: c.hash,
+                    dims: c.dims,
+                  }
+                : {
+                    uid: `stk_${c.id}_${Date.now()}_${idx}`,
+                    clip_type: "text",
+                    text: c.text,
+                  },
+            );
+            setPasteStackItems((prev) => [...prev, ...newItems].slice(-50));
+            fire(t("stack.added", { n: newItems.length }));
+          }
+        : undefined,
       translate: isTextual
         ? () => {
             setCtx(null);
@@ -976,12 +1517,56 @@ function AppShell({
               openImageEditorWindow(item.id);
             }
           : undefined,
+      pinToScreen:
+        type === "image"
+          ? () => {
+              setCtx(null);
+              invoke("open_pinned_image", { clipId: item.id }).catch((err) => {
+                console.error("[open_pinned_image] failed:", err);
+              });
+            }
+          : undefined,
+      decodeQr:
+        isAdvanced && type === "image"
+          ? () => {
+              setCtx(null);
+              invoke<string[]>("decode_qr_from_clip", { clipId: item.id })
+                .then(async (codes) => {
+                  if (!codes || codes.length === 0) {
+                    fire(t("qr.notFound"));
+                    return;
+                  }
+                  const joined = codes.join("\n");
+                  await copyPlainText(joined);
+                  triggerCopyToFlask(ctxOrigin ?? getClipOrigin(item.id), "text");
+                  const short = joined.length > 48 ? `${joined.slice(0, 48)}…` : joined;
+                  fire(t("qr.decoded", { text: short }));
+                })
+                .catch((err) => {
+                  console.error("[decode_qr_from_clip] failed:", err);
+                  fire(t("qr.notFound"));
+                });
+            }
+          : undefined,
+      generateQr:
+        isAdvanced && isTextual
+          ? () => {
+              setCtx(null);
+              const txt = (item as TextClip).text?.trim();
+              if (!txt) return;
+              setQrModalText(txt);
+            }
+          : undefined,
       ocrImage:
         type === "image"
           ? () => {
               setCtx(null);
               const imgItem = item as ImageClip;
-              invoke<string>("ocr_image_clip", { hash: imgItem.hash })
+              invoke<string>("ocr_image_clip", {
+                hash: imgItem.hash,
+                sourceClipId: imgItem.id,
+                saveToHistory: true,
+              })
                 .then(async (text) => {
                   if (!text || !text.trim()) {
                     fire(t("capture.ocr.empty"));
@@ -1004,11 +1589,66 @@ function AppShell({
             ? filteredImages
             : type === "link"
               ? filteredLinks
-              : filteredText;
+              : activeTab === "ocr"
+                ? filteredOcr
+                : filteredText;
         const selectedSameType = source.filter((c) => selection.has(c.id));
         const batch = selectedSameType.length > 0 ? selectedSameType : [item];
-        setNotePickerClip({ items: batch, type });
+        setNotePickerClip({ items: batch, type, mode: "append" });
       },
+      addToDailyNote: isAdvanced
+        ? () => {
+            setCtx(null);
+            const source =
+              type === "image"
+                ? filteredImages
+                : type === "link"
+                  ? filteredLinks
+                  : activeTab === "ocr"
+                    ? filteredOcr
+                    : filteredText;
+            const selectedSameType = source.filter((c) => selection.has(c.id));
+            const batch = selectedSameType.length > 0 ? selectedSameType : [item];
+            appendClipsToDailyNote(batch, type);
+          }
+        : undefined,
+      linkToNote: isAdvanced
+        ? () => {
+            setCtx(null);
+            const source =
+              type === "image"
+                ? filteredImages
+                : type === "link"
+                  ? filteredLinks
+                  : activeTab === "ocr"
+                    ? filteredOcr
+                    : filteredText;
+            const selectedSameType = source.filter((c) => selection.has(c.id));
+            const batch = selectedSameType.length > 0 ? selectedSameType : [item];
+            setNotePickerClip({ items: batch, type, mode: "link" });
+          }
+        : undefined,
+      linkedNotes: isAdvanced
+        ? (item.linked_note_ids ?? [])
+            .map((nid) => notesStore.notes.find((n) => n.id === nid && !n.deleted_at))
+            .filter((n): n is NonNullable<typeof n> => Boolean(n))
+            .map((n) => ({ id: n.id, title: n.title || t("notes.untitled") }))
+        : undefined,
+      onOpenLinkedNote: isAdvanced
+        ? (noteId: string) => {
+            setCtx(null);
+            setActiveTab("notes");
+            setPendingOpenNoteId(noteId);
+          }
+        : undefined,
+      viewConnections:
+        isAdvanced && !effectiveDisabledTabs.includes("graph")
+          ? () => {
+              setCtx(null);
+              setPendingGraphFocusNode(graphClipNodeId(item.id));
+              setActiveTab("graph");
+            }
+          : undefined,
     };
   };
 
@@ -1089,7 +1729,7 @@ function AppShell({
       type: "text",
       pinned: false,
     };
-    setNotePickerClip({ items: [syntheticClip], type: "text" });
+    setNotePickerClip({ items: [syntheticClip], type: "text", mode: "append", skipLink: true });
   }, []);
 
   const onNavigate = useCallback((noteId: string) => {
@@ -1097,7 +1737,12 @@ function AppShell({
     setPendingOpenNoteId(noteId);
   }, []);
 
-  const { appendClipsToNote, createNoteAndAppend } = useNoteAppend({
+  const {
+    appendClipsToNote,
+    linkClipsOnlyToNote,
+    appendClipsToDailyNote,
+    createNoteAndAppend,
+  } = useNoteAppend({
     notesStore,
     fire,
     t,
@@ -1137,6 +1782,9 @@ function AppShell({
         }}
       >
         <TitleBar
+          activeTab={activeTab}
+          onSelectTab={setActiveTab}
+          disabledTabs={effectiveDisabledTabs}
           privacyBlur={privacyBlur}
           onTogglePrivacyBlur={handleTogglePrivacyBlur}
           paused={!clipboardSettings.capture_enabled}
@@ -1145,7 +1793,11 @@ function AppShell({
           onPin={handleToggleAlwaysOnTop}
           search={search}
           onSearch={setSearch}
+          matchCount={activeSearchMatchCount}
+          crossTabCounts={searchCrossTabCounts}
+          sourceApps={sourceApps}
           onSettings={() => setSettOpen(true)}
+          onQuickJump={() => setQuickJumpOpen(true)}
           updateAvailable={updateAvailable}
           onOpenUpdate={handleOpenUpdate}
           searchInputRef={searchInputRef}
@@ -1155,12 +1807,21 @@ function AppShell({
             activeTab={activeTab}
             onTab={setActiveTab}
             onCapture={handleCapture}
+            onStartDelayedCapture={() => startDelayedCapture("image")}
+            onEyedropper={handleEyedropper}
+            onCopyPickedColor={handleCopyPickedColor}
             onOcrCapture={handleOcrCapture}
+            onStartDelayedOcr={() => startDelayedCapture("ocr")}
+            onCancelCountdown={cancelCountdown}
+            countdownMode={countdown?.mode ?? null}
+            countdownRemaining={countdown?.remaining ?? null}
             capturePulse={capturePulse}
-            delayedCaptureTrigger={delayedCaptureTrigger}
             shortcutCapture={shortcutCapture}
+            shortcutOcr={shortcutOcr}
+            captureKeepVisible={captureKeepVisible}
+            onToggleCaptureKeepVisible={handleToggleCaptureKeepVisible}
             initialOrder={sidebarOrder}
-            disabledTabs={disabledTabs}
+            disabledTabs={effectiveDisabledTabs}
           />
           <main
             style={{
@@ -1219,8 +1880,10 @@ function AppShell({
                       onDoubleClick={handleDoubleClick}
                       selection={selection}
                       onSelect={handleSelect}
+                      activeNoteIds={isAdvanced ? activeNoteIds : undefined}
                       privacyBlur={privacyBlur}
                       privacyPeek={privacyPeek}
+                      highlightTerms={parsedSearch.terms}
                     />
                   )}
                   {activeTab === "images" && (
@@ -1230,6 +1893,7 @@ function AppShell({
                       onDoubleClick={handleDoubleClick}
                       selection={selection}
                       onSelect={handleSelect}
+                      activeNoteIds={isAdvanced ? activeNoteIds : undefined}
                       privacyBlur={privacyBlur}
                       privacyPeek={privacyPeek}
                     />
@@ -1241,23 +1905,127 @@ function AppShell({
                       onDoubleClick={handleDoubleClick}
                       selection={selection}
                       onSelect={handleSelect}
+                      activeNoteIds={isAdvanced ? activeNoteIds : undefined}
                       privacyBlur={privacyBlur}
                       privacyPeek={privacyPeek}
+                      highlightTerms={parsedSearch.terms}
+                    />
+                  )}
+                  {activeTab === "ocr" && (
+                    <OcrTab
+                      clips={filteredOcr}
+                      onCtx={handleCtx}
+                      onDoubleClick={handleDoubleClick}
+                      selection={selection}
+                      onSelect={handleSelect}
+                      onCaptureOcr={handleOcrCapture}
+                      shortcutOcr={shortcutOcr}
+                      onSendToNote={(clip) =>
+                        setNotePickerClip({ items: [clip], type: "text", mode: "append" })
+                      }
+                      activeNoteIds={isAdvanced ? activeNoteIds : undefined}
+                      privacyBlur={privacyBlur}
+                      privacyPeek={privacyPeek}
+                      highlightTerms={parsedSearch.terms}
                     />
                   )}
                   {activeTab === "notes" && (
                     <Suspense fallback={null}>
                       <NotesPanel
                         store={notesStore}
+                        snippets={isAdvanced ? snippets : []}
                         search={deferredSearch}
                         fire={fire}
                         pendingOpenNoteId={pendingOpenNoteId}
                         onPendingOpenConsumed={() => setPendingOpenNoteId(null)}
+                        onOpenNoteInGraph={
+                          isAdvanced && !effectiveDisabledTabs.includes("graph")
+                            ? handleOpenNoteInGraph
+                            : undefined
+                        }
+                        onCopyLinkedClip={handleCopyLinkedClipRef}
+                        onJumpToLinkedClip={handleJumpToLinkedClipRef}
+                        advancedMode={isAdvanced}
+                        privacyBlur={privacyBlur}
+                        privacyPeek={privacyPeek}
+                      />
+                    </Suspense>
+                  )}
+                  {activeTab === "graph" && (
+                    <Suspense fallback={null}>
+                      <GraphTab
+                        notes={notesStore.notes}
+                        noteCollections={notesStore.collections}
+                        textClips={textClips}
+                        imageClips={imageClips}
+                        textCollections={textCollections}
+                        linkCollections={linkCollections}
+                        imageCollections={imageCollections}
+                        search={deferredSearch}
+                        focusNodeId={pendingGraphFocusNode}
+                        onFocusConsumed={() => setPendingGraphFocusNode(null)}
+                        onOpenNote={(noteId) => {
+                          setActiveTab("notes");
+                          setPendingOpenNoteId(noteId);
+                        }}
+                        onOpenSticky={(noteId) =>
+                          notesStore.openStickyNote(noteId).catch(console.error)
+                        }
+                        onLinkNoteToAnother={(sourceId) => setLinkSourceNoteId(sourceId)}
+                        onCopyClip={(clip, itemType) => handleDoubleClick(clip.id, itemType)}
+                        onJumpToClip={handleJumpToClip}
+                        onOpenImageEditor={openImageEditorWindow}
+                        onAddClipToNote={(clip, itemType) =>
+                          setNotePickerClip({ items: [clip], type: itemType, mode: "append" })
+                        }
+                        onCtxClip={(e, clip, itemType) => handleCtx({ e, item: clip, itemType })}
+                        onNodeCountChange={setGraphNodeCount}
+                        privacyBlur={privacyBlur}
+                        privacyPeek={privacyPeek}
                       />
                     </Suspense>
                   )}
 
                   {/* Montés paresseusement au premier accès, puis gardés montés pour préserver l'état */}
+                  {visitedSnippets && (
+                    <div
+                      style={{
+                        flex: 1,
+                        minHeight: 0,
+                        minWidth: 0,
+                        display: activeTab === "snippets" ? "flex" : "none",
+                        flexDirection: "column",
+                      }}
+                    >
+                      <Suspense fallback={null}>
+                        <SnippetsTab
+                          snippets={snippets}
+                          search={deferredSearch}
+                          onSaveSnippets={handleSaveSnippets}
+                          onCopyResolved={(resolvedText, origin) => {
+                            const shouldInstantPaste =
+                              quickPasteSessionRef.current && instantPaste;
+                            copyTextSilently(resolvedText)
+                              .then(() => {
+                                triggerCopyToFlask(origin ?? null, "text");
+                                if (shouldInstantPaste) {
+                                  quickPasteSessionRef.current = false;
+                                  invoke("paste_to_previous_window").catch(console.error);
+                                } else {
+                                  fire(t("snippets.copied"));
+                                }
+                              })
+                              .catch(() => fire(t("toast.copy.failed")));
+                          }}
+                          pendingDraftBody={pendingSnippetDraft}
+                          onPendingDraftConsumed={() => setPendingSnippetDraft(null)}
+                          privacyBlur={privacyBlur}
+                          privacyPeek={privacyPeek}
+                          fire={fire}
+                        />
+                      </Suspense>
+                    </div>
+                  )}
                   {visitedPassword && (
                     <div
                       style={{
@@ -1269,7 +2037,11 @@ function AppShell({
                       }}
                     >
                       <Suspense fallback={null}>
-                        <PasswordPanel fire={fire} />
+                        <PasswordPanel
+                          fire={fire}
+                          privacyBlur={privacyBlur}
+                          privacyPeek={privacyPeek}
+                        />
                       </Suspense>
                     </div>
                   )}
@@ -1287,6 +2059,8 @@ function AppShell({
                         <TranslationTab
                           pendingText={pendingTranslateText}
                           onPendingConsumed={() => setPendingTranslateText(null)}
+                          privacyBlur={privacyBlur}
+                          privacyPeek={privacyPeek}
                         />
                       </Suspense>
                     </div>
@@ -1303,7 +2077,7 @@ function AppShell({
                     >
                       <Suspense fallback={null}>
                         <EmojiTab
-                          search={deferredSearch}
+                          search={parsedSearch.freeText}
                           favorites={emojiFavorites}
                           recents={emojiRecents}
                           skinTone={emojiSkinTone}
@@ -1311,6 +2085,25 @@ function AppShell({
                           onToggleFavorite={handleToggleEmojiFavorite}
                           onSkinToneChange={handleEmojiSkinToneChange}
                           onAddToNote={handleEmojiAddToNote}
+                          fire={fire}
+                        />
+                      </Suspense>
+                    </div>
+                  )}
+                  {visitedDevUtils && (
+                    <div
+                      style={{
+                        flex: 1,
+                        minHeight: 0,
+                        minWidth: 0,
+                        display: activeTab === "devutils" ? "flex" : "none",
+                        flexDirection: "column",
+                      }}
+                    >
+                      <Suspense fallback={null}>
+                        <DevUtilsTab
+                          privacyBlur={privacyBlur}
+                          privacyPeek={privacyPeek}
                           fire={fire}
                         />
                       </Suspense>
@@ -1327,7 +2120,12 @@ function AppShell({
                       }}
                     >
                       <Suspense fallback={null}>
-                        <SystemTab active={activeTab === "system"} fire={fire} />
+                        <SystemTab
+                          active={activeTab === "system"}
+                          fire={fire}
+                          privacyBlur={privacyBlur}
+                          privacyPeek={privacyPeek}
+                        />
                       </Suspense>
                     </div>
                   )}
@@ -1379,13 +2177,49 @@ function AppShell({
                 )}
               </DndContext>
             </div>
+            {isAdvanced && (pasteStackRecording || pasteStackItems.length > 0) && (
+              <PasteStackBar
+                items={pasteStackItems}
+                recording={pasteStackRecording}
+                lifo={pasteStackLifo}
+                shortcut={shortcutPasteStack}
+                privacyBlur={privacyBlur}
+                onToggleRecording={handleTogglePasteStack}
+                onToggleOrder={() => setPasteStackLifo((v) => !v)}
+                onPasteNext={() => handlePasteStackNext(true)}
+                onRemoveItem={(uid) =>
+                  setPasteStackItems((prev) => prev.filter((item) => item.uid !== uid))
+                }
+                onClear={() => setPasteStackItems([])}
+                onClose={() => {
+                  setPasteStackRecording(false);
+                  setPasteStackItems([]);
+                }}
+              />
+            )}
           </main>
         </div>
         <StatusBar
           tab={activeTab}
-          visibleCount={activeTab === "notes" ? notesStore.notes.length : statusCount}
-          selectedCount={activeTab === "notes" || !activeSilo ? 0 : selection.size}
+          visibleCount={
+            activeTab === "notes"
+              ? notesStore.notes.filter((n) => !n.deleted_at).length
+              : activeTab === "graph"
+                ? graphNodeCount
+                : activeTab === "snippets"
+                  ? snippetsMatchCount
+                  : statusCount
+          }
+          selectedCount={activeTab === "notes" || !isClipListTab ? 0 : selection.size}
           collectionName={activeTab === "notes" ? null : activeCollectionName}
+          pasteStackCount={pasteStackItems.length}
+          pasteStackRecording={pasteStackRecording}
+          onTogglePasteStack={isAdvanced ? handleTogglePasteStack : undefined}
+          uiMode={uiMode}
+          onUiModeChange={(next) => {
+            handleUiModeChange(next);
+            fire(t(next === "advanced" ? "uiMode.toast.advanced" : "uiMode.toast.compact"));
+          }}
         />
         {ctx && (
           <CtxMenu
@@ -1393,13 +2227,16 @@ function AppShell({
             y={ctx.y}
             item={ctx.item}
             itemType={ctx.itemType}
+            advancedMode={isAdvanced}
             selectedCount={
               selection.has(ctx.item.id)
                 ? ctx.itemType === "image"
                   ? filteredImages.filter((c) => selection.has(c.id)).length
                   : ctx.itemType === "link"
                     ? filteredLinks.filter((c) => selection.has(c.id)).length
-                    : filteredText.filter((c) => selection.has(c.id)).length
+                    : activeTab === "ocr"
+                      ? filteredOcr.filter((c) => selection.has(c.id)).length
+                      : filteredText.filter((c) => selection.has(c.id)).length
                 : 1
             }
             handlers={getHandlers(ctx.item, ctx.itemType, { x: ctx.x, y: ctx.y })}
@@ -1411,6 +2248,13 @@ function AppShell({
               onClose={() => setSettOpen(false)}
               themeName={themeName}
               onThemeChange={handleThemeChange}
+              customThemes={customThemes}
+              onCustomThemesChange={onCustomThemesChange}
+              syncFolder={syncFolder}
+              onSyncFolderChange={(folder) => {
+                setSyncFolder(folder);
+                invoke("set_app_settings", { settings: { sync_folder: folder } }).catch(() => {});
+              }}
               ambientEffects={ambientEffects}
               onAmbientEffectsChange={handleAmbientEffectsChange}
               clipboardSettings={clipboardSettings}
@@ -1419,14 +2263,23 @@ function AppShell({
               shortcutCapture={shortcutCapture}
               shortcutOcr={shortcutOcr}
               shortcutEmoji={shortcutEmoji}
+              shortcutPasteStack={shortcutPasteStack}
               instantPaste={instantPaste}
               onShortcutsChange={handleShortcutsChange}
+              sourceApps={sourceApps}
+              uiMode={uiMode}
+              onUiModeChange={(next) => {
+                handleUiModeChange(next);
+                fire(t(next === "advanced" ? "uiMode.toast.advanced" : "uiMode.toast.compact"));
+              }}
               disabledTabs={disabledTabs}
               onDisabledTabsChange={handleDisabledTabsChange}
               privacyPeek={privacyPeek}
               onPrivacyPeekChange={handlePrivacyPeekChange}
               encryptAtRest={encryptAtRest}
               onEncryptAtRestChange={handleEncryptAtRestChange}
+              captureKeepVisible={captureKeepVisible}
+              onCaptureKeepVisibleChange={handleCaptureKeepVisibleChange}
               onUpdateFound={(info) => setUpdateAvailable(info)}
               fire={fire}
             />
@@ -1443,18 +2296,149 @@ function AppShell({
         {notePickerClip && (
           <NotePickerModal
             onClose={() => setNotePickerClip(null)}
-            notes={notesStore.notes}
+            notes={notesStore.notes.filter((n) => !n.deleted_at)}
+            titleOverride={
+              notePickerClip.mode === "link" ? t("notePicker.linkTitle") : undefined
+            }
             onPick={(id) => {
               const target = notePickerClip;
               setNotePickerClip(null);
-              appendClipsToNote(id, target.items, target.type);
+              if (target.mode === "link") {
+                linkClipsOnlyToNote(id, target.items);
+              } else {
+                appendClipsToNote(id, target.items, target.type, {
+                  skipLink: target.skipLink,
+                });
+              }
             }}
-            onCreate={() => {
-              const target = notePickerClip;
-              setNotePickerClip(null);
-              createNoteAndAppend(target.items, target.type);
+            onPickDaily={
+              isAdvanced
+                ? () => {
+                    const target = notePickerClip;
+                    setNotePickerClip(null);
+                    if (target.mode === "link") {
+                      const dateStr = new Date().toLocaleDateString(
+                        lang === "fr" ? "fr-FR" : "en-US",
+                      );
+                      notesStore
+                        .openDailyNote({
+                          title: t("notes.daily.titleFormat", { date: dateStr }),
+                        })
+                        .then((daily) => linkClipsOnlyToNote(daily.id, target.items))
+                        .catch(console.error);
+                    } else {
+                      appendClipsToDailyNote(target.items, target.type, {
+                        skipLink: target.skipLink,
+                      });
+                    }
+                  }
+                : undefined
+            }
+            onCreate={
+              notePickerClip.mode === "link"
+                ? undefined
+                : () => {
+                    const target = notePickerClip;
+                    setNotePickerClip(null);
+                    createNoteAndAppend(target.items, target.type, {
+                      skipLink: target.skipLink,
+                    });
+                  }
+            }
+          />
+        )}
+        {linkSourceNoteId && (
+          <NotePickerModal
+            onClose={() => setLinkSourceNoteId(null)}
+            titleOverride={t("graph.ctx.linkNote")}
+            notes={notesStore.notes.filter((n) => !n.deleted_at && n.id !== linkSourceNoteId)}
+            onPick={(targetId) => {
+              const srcId = linkSourceNoteId;
+              setLinkSourceNoteId(null);
+              const srcNote = notesStore.notes.find((n) => n.id === srcId);
+              const tgtNote = notesStore.notes.find((n) => n.id === targetId);
+              if (!srcNote || !tgtNote) return;
+              const tgtTitle = tgtNote.title || t("notes.untitled");
+              const nextBody = appendWikiLinkToNoteBody(srcNote.body, tgtNote.id, tgtTitle);
+              notesStore
+                .updateNote(srcNote.id, { body: nextBody })
+                .then(() => fire(t("notes.links.linkedSuccess", { title: tgtTitle })))
+                .catch(console.error);
             }}
           />
+        )}
+        {quickJumpOpen && (
+          <Suspense fallback={null}>
+            <QuickJumpModal
+              notes={notesStore.notes}
+              textClips={textClips}
+              imageClips={imageClips}
+              snippets={isAdvanced ? snippets : []}
+              advancedMode={isAdvanced}
+              privacyBlur={privacyBlur}
+              privacyPeek={privacyPeek}
+              onClose={() => setQuickJumpOpen(false)}
+              onOpenNote={(noteId, asSticky) => {
+                if (asSticky) {
+                  notesStore.openStickyNote(noteId).catch(console.error);
+                } else {
+                  setActiveTab("notes");
+                  setPendingOpenNoteId(noteId);
+                }
+              }}
+              onActivateClip={(clip) => {
+                const itemType: ItemType = isImageClip(clip)
+                  ? "image"
+                  : isLinkText(clip.text)
+                    ? "link"
+                    : "text";
+                handleDoubleClick(clip.id, itemType);
+              }}
+              onActivateSnippet={(sn) => {
+                invoke<string>("read_clipboard_text")
+                  .catch(() => "")
+                  .then((cb) => {
+                    const resolved = resolveSnippetTemplate(sn.body, {
+                      lang,
+                      clipboard: cb || "",
+                    });
+                    return copyTextSilently(resolved);
+                  })
+                  .then(() => {
+                    triggerCopyToFlask(null, "text");
+                    fire(t("snippets.copied"));
+                  })
+                  .catch(() => fire(t("toast.copy.failed")));
+              }}
+              onOpenDailyNote={isAdvanced ? handleOpenDailyNote : undefined}
+              onNewNote={() => {
+                notesStore
+                  .createNote({ title: t("notes.untitled"), format: "richtext" })
+                  .then((n) => {
+                    setActiveTab("notes");
+                    setPendingOpenNoteId(n.id);
+                  })
+                  .catch(() => fire(t("notes.create.failed")));
+              }}
+              onOpenGraph={
+                isAdvanced && !effectiveDisabledTabs.includes("graph")
+                  ? () => setActiveTab("graph")
+                  : undefined
+              }
+              onStartOcr={handleOcrCapture}
+              onTogglePrivacy={handleTogglePrivacyBlur}
+              onOpenSettings={() => setSettOpen(true)}
+            />
+          </Suspense>
+        )}
+        {qrModalText !== null && (
+          <Suspense fallback={null}>
+            <QrCodeModal
+              initialText={qrModalText}
+              onClose={() => setQrModalText(null)}
+              fire={fire}
+            />
+          </Suspense>
         )}
         {(isDraggingExternal || importingImage) && (
           <div
@@ -1511,6 +2495,9 @@ function AppShell({
               </div>
             </div>
           </div>
+        )}
+        {countdown && (
+          <CaptureCountdownOverlay countdown={countdown} onCancel={cancelCountdown} />
         )}
         {toast && <Toast msg={toast} />}
       </div>

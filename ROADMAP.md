@@ -112,4 +112,104 @@ TyroLabs évolue vers une **boîte à outils power-user modulaire** centrée sur
 
 ### 4.6 Polish visuel — Étoile 3D TyroLabs (`AnimatedLogo`) — **[Fait]**
 - **Rendu mat sans reflets** : éclairage Lambert diffus pur sans reflets spéculaires ni point brillant interne pour une finition mate uniforme.
-- **Boost de rotation à l'impact** : impulsion angulaire fluide à 60 FPS quand la particule de copie atteint l'étoile, puis décélération exponentielle douce sur ~3,5 s vers la rotation lente normale.
+- **Boost de rotation à l'impact** : impulsion angulaire fluide à 60 FPS (accélération et durée progressives en combo) quand la particule de copie atteint l'étoile, puis décélération exponentielle douce vers la rotation lente normale.
+
+---
+
+## Stabilisation `v1.0.1` → `v1.0.5` · Qualité, Capture/OCR Pro, Recherche & Confidentialité globale *(livrée)*
+
+- [x] **Identité & Icône unifiée** (`v1.0.3` / `v1.0.4`) : étoile 8 branches épaisse haute lisibilité unifiée sur l'icône Windows, le tray, la barre des tâches (`window.set_icon`) et le logo 3D `AnimatedLogo`.
+- [x] **Système simplifié & fiable** (`v1.0.4`) : vue d'ensemble unique en 6 cartes (zéro sous-onglet superflu) et télémétrie CPU/RAM native Win32 (`GetSystemTimes` + `GlobalMemoryStatusEx`) alignée sur le Gestionnaire des tâches et OCCT.
+- [x] **Capture & OCR perfectionnés** (`v1.0.5`) :
+  - Correction du décalage vers la droite de l'overlay (`.shadow(false)` + `SetWindowPos` physique synchrone `HWND_TOPMOST` + suivi live du viewport).
+  - Option persistée **« Garder TyroLabs visible pendant la capture »** dans les menus Capture/OCR et Réglages.
+  - Pipeline **OCR multi-passes adaptatif** (upscaling bicubique, auto-inversion dark mode, séparation par distance couleur perceptuelle pour texte stylisé/coloré, seuillage doux d'Otsu, préservation des sauts de ligne via `OcrResult.Lines()`).
+  - **Onglet dédié « Historique OCR »** séparé de l'onglet Texte, bascule automatique après capture OCR, **flèches split 34×15 px** sur Capture et OCR, et **grand décompte 5s centré** (`CaptureCountdownOverlay`) avec anneau SVG animé.
+- [x] **Barre de recherche intelligente** (`v1.0.5`) : popover interactif sans lag de focus, filtres rapides (`is:pinned`, `date:today` / `7d` / `30d`, `in:all` toutes collections, puces `app:<nom>`), résultats inter-onglets cliquables (Texte / Liens / Images / OCR / Notes), recherches récentes, syntaxe `"phrase"` & `-exclure`, et surlignage inline.
+- [x] **Confidentialité étendue à 100 % des onglets** (`v1.0.5`) : floutage (avec aperçu au survol optionnel) sur Texte, Liens, Images, Historique OCR, Notes (cartes & éditeur), Mot de passe (sortie & historique), Traduction, Système (hostname & cartes), tags d'applis sources et aperçus drag-and-drop ; icônes Confidentialité et Pause agrandies et alignées (`34×34`, `18×18`).
+
+---
+
+## Roadmap v2 — Évolutions validées (`v1.1` → `v2.0`)
+
+### Phase 5 — `v1.1` · Presse-papiers *Power-User* & Automatisation *(livrée)*
+
+**Objectif** : Enrichir le cœur presse-papiers avec des actions contextuelles automatiques, des modèles réutilisables et un contrôle fin du flux de copie/collage.
+
+- [x] **Détecteurs intelligents inline (Smart Clips)** (`src/lib/smart-clips.ts`, `TextTab.tsx`, `CtxMenu.tsx`) :
+  - Couleurs (`#HEX`, `rgb(...)`, `hsl(...)`) → pastille couleur directe sur la ligne + conversion rapide `HEX` / `RGB` / `HSL` au clic droit.
+  - Timestamps Unix → aperçu de la date lisible + copie date locale / ISO 8601.
+  - JSON / JWT / UUID / Base64 → badge discret (dont alerte JWT expiré) + actions rapides (formater/minifier JSON, décoder Base64, inspecter payload JWT, casse UUID).
+- [x] **Snippets / Modèles dynamiques** (`src/lib/snippets.ts`, `SnippetsTab.tsx`, `app_settings.rs`) :
+  - Onglet dédié (lazy-loaded & désactivable dans Réglages) avec variables résolues à la volée lors de la copie/collage (`{date}`, `{date:iso}`, `{time}`, `{datetime}`, `{clipboard}`, `{uuid}` via `read_clipboard_text`).
+  - Création/édition avec aperçu résolu en direct, insertion de variables 1-clic, mots-clés, épinglage, recherche unifiée, floutage confidentialité et action clic droit *« Enregistrer comme snippet »*.
+- [x] **File de collage séquentiel (*Paste Stack*)** (`PasteStackBar.tsx`, `paste_stack_paste_item`, `StatusBar.tsx`) :
+  - Mode *Pile* activable depuis la barre d'état ou via clic droit *« Ajouter à la file de collage »* : empile automatiquement les copies consécutives (`1 → 2 → 3…`), bascule FIFO/LIFO, et colle l'élément suivant directement dans la fenêtre active via le raccourci global `Alt+Shift+V` (configurable dans Réglages).
+- [x] **Liste personnalisable d'applications exclues** (`ClipboardSettings.excluded_apps`, `win_files.rs`, `watcher.rs`, `Settings.tsx`) :
+  - Interface dans Réglages pour ajouter/retirer librement tout processus ou nom d'application (avec suggestions 1-clic depuis les applications récemment détectées) ignoré par le watcher, en plus des gestionnaires de mots de passe filtrés automatiquement.
+
+---
+
+### Phase 6 — `v1.2` · Outils Visuels & Capture Pro *(livrée)*
+
+**Objectif** : Étendre la suite capture/image pour couvrir les usages visuels quotidiens sans outil tiers.
+
+- [x] **Pipette couleur plein écran (Eyedropper)** (`CaptureOverlay.tsx`, `complete_eyedropper`) : loupe `×8` pixel-par-pixel sous le curseur, copie instantanée en `HEX` / `RGB` / `HSL` / `OKLCH` (touches `1`–`4`) et mini historique des couleurs prélevées dans le menu Capture.
+- [x] **Épingler à l'écran (*Pin to Screen*, façon Snipaste)** (`PinnedImageWindow.tsx`, `open_pinned_image`, `/pin`) : transforme toute image de l'historique ou de l'éditeur en fenêtre flottante sans bordure toujours au premier plan (zoom molette, transparence `Alt+molette`, déplacement libre, fermeture `Échap`).
+- [x] **Générateur & lecteur de QR Code (100 % hors-ligne)** (`QrCodeModal.tsx`, `generate_qr_png`, `decode_qr_from_clip` via `qrcode` + `rqrr`) :
+  - Générer un QR Code depuis n'importe quel lien/texte (clic droit) avec copie PNG ou ajout dans Images.
+  - Décoder automatiquement un QR Code depuis une image ou capture (clic droit *Lire le QR Code*).
+- [x] **Éditeur d'images v2** (`/editor`, `ImageEditorWindow.tsx`) :
+  - Étapes & flèches numérotées (`① ② ③`) pour annotations de tutoriels / rapports de bug.
+  - Caviardage 1-clic (masque noir opaque).
+  - Mise en valeur pour partage (fond dégradé/uni, marge, coins arrondis, ombre portée) + bouton *Épingler à l'écran*.
+
+---
+
+### Phase 7 — `v1.3` · Notes v2 *(livrée)*
+
+**Objectif** : Rendre le module Notes plus riche, plus sûr contre les suppressions accidentelles et mieux adapté aux workflows quotidiens.
+
+- [x] **Blocs enrichis** (`RichTextEditor.tsx`, `CodeBlockCopy.tsx`) : listes à cocher interactives (`@tiptap/extension-task-list`/`task-item`), tableaux simples (`@tiptap/extension-table*`) et blocs de code avec sélecteur de langage + bouton *Copier* 1-clic intégré.
+- [x] **Corbeille 30 jours & historique de versions** (`tools/notes/commands.rs`, `NotesPanel.tsx`, `NoteEditor.tsx`) : suppression douce avec rétention 30 jours (restauration, suppression définitive, vidage corbeille) et jusqu'à 15 snapshots automatiques par note avec restauration 1-clic.
+- [x] **Liens internes `[[Note]]`** (`WikiLink.ts`) : autocomplétion en tapant `[[` et navigation en 1 clic entre notes liées.
+- [x] **Export PDF / HTML** (`notes-conversion.ts`, `export_note_to_html_file`, `printNoteAsPdf`) : export `.html` autonome via dialogue natif Rust et impression / enregistrement PDF propre (en complément de `.md`).
+- [x] **Notes flottantes (*Post-it*)** (`StickyNoteWindow.tsx`, `open_sticky_note`, `/sticky`) : détache n'importe quelle note dans une fenêtre compacte toujours au premier plan, teintable et synchronisée en direct.
+
+---
+
+### Phase 8 — `v1.4` · Boîte à outils Dev & Diagnostics Réseau *(livrée)*
+
+**Objectif** : Ajouter une boîte à outils technique optionnelle (lazy-loaded et désactivable dans Réglages — 0 coût au démarrage).
+
+- [x] **Onglet optionnel `Outils techniques`** (`DevUtilsTab.tsx`, `src/lib/dev-utils.ts`) :
+  - Décodeur **JWT** (en-tête, contenu, statut valide/expiré).
+  - Testeur **Regex** en direct avec liste des correspondances et groupes capturés.
+  - **Comparateur de texte (Diff)** ligne par ligne.
+  - Générateur **UUID v4 / ULID** et calcul d'empreintes (**SHA-256**, **SHA-512**, **SHA-1**, **MD5**, **HMAC-SHA256**).
+  - Convertisseur **JSON ↔ YAML ↔ TOML ↔ CSV** et convertisseur **Horodatage Unix ↔ Date**.
+- [x] **Diagnostics réseau à la demande dans l'onglet Système** (`hardware.rs`, `SystemTab.tsx`) : carte **Diagnostic réseau** avec **Ping**, **DNS** et **Test de port TCP** lancés uniquement sur action utilisateur.
+
+---
+
+### Phase 9 — `v1.5` → `v2.0` · Performances extrêmes, MAJ 1-clic & Écosystème *(livrée)*
+
+**Objectif** : Supporter sans effort des historiques massifs, simplifier les mises à jour et offrir une synchronisation multi-PC souveraine.
+
+- [x] **Virtualisation complète (`TextTab`, `LinksTab`, `OcrTab`)** via `@tanstack/react-virtual` (scroll 60 FPS garanti à 10 000–25 000+ clips) + **recherche floue** (`fuzzyContains` dans `search-query.ts`) tolérante aux fautes de frappe.
+- [x] **Mises à jour 1-clic** (`download_and_install_update` dans `maintenance.rs`) : téléchargement de l'installeur Windows officiel depuis GitHub Releases (URL strictement vérifiée) et lancement direct depuis Réglages.
+- [x] **Synchronisation chiffrée de bout en bout par dossier (E2EE)** (`services/sync.rs`, `Settings.tsx`) : fusion bidirectionnelle non-destructive (clips texte/liens, notes avec conservation des conflits en révision, modèles, collections) chiffrée en AES-256-GCM + PBKDF2-SHA256 via n'importe quel dossier synchronisé (OneDrive, Google Drive, Syncthing, NAS).
+- [x] **Éditeur de thèmes personnalisés** (`ThemeEditorModal.tsx`, `resolveTheme`, `app_settings.custom_themes`) : création, prévisualisation en direct, édition, suppression et import/export JSON de thèmes sur mesure appliqués dans toutes les fenêtres.
+
+---
+
+### Phase 10 — `v2.0.0` · Écosystème de Connaissances Connectées, Système v2 & Mode Compact / Avancé *(livrée)*
+
+**Objectif** : Connecter naturellement le presse-papiers, les captures/OCR et les notes (façon Obsidian sans jargon), affiner l'onglet Système et proposer une bascule 1-clic entre une interface quotidienne épurée et la boîte à outils complète.
+
+- [x] **Notes connectées & traçabilité Presse-papiers/OCR** (`knowledge-graph.ts`, `NoteConnectionsPanel.tsx`, `NoteHoverPreview.tsx`, `CalloutBlock.tsx`, `CollapsibleBlock.tsx`, `note-templates.ts`) : liens bidirectionnels (`Cité dans` / `Liens` / `Mentions possibles`), traçabilité Note ↔ Clips/Captures/OCR protégée des purges, Note du jour (`Ctrl+J`), encadrés `/encadre`, sections `/repliable`, aperçu au survol `[[Note]]` et modèles réutilisables.
+- [x] **Carte des liens interactive** (`GraphTab.tsx`, `graph-layout.ts`, `components/tabs/graph/`) : graphe Canvas 2D lazy-loaded (global ou local à 1–2 niveaux, regroupement par site web ou application, zoom/pan/drag, compatible mode Confidentialité).
+- [x] **Accès rapide unifié (`Ctrl+P` / `Ctrl+O`)** (`QuickJumpModal.tsx` + boussole en TitleBar) : recherche floue instantanée sur Notes (`Maj+Entrée` → post-it), clips récents/épinglés, modèles et actions rapides.
+- [x] **Onglet Système harmonisé** (`SystemTab.tsx`, `hardware.rs`) : bandeau *Diagnostic réseau* pleine largeur avec latence live (`ms`), 6 cartes alignées, sonde température CPU sans UAC (`°C`), FPS live, taux de rafraîchissement écrans exacts via Win32 (`Hz`) et durée d'allumage Windows clairement libellée (`Allumé · …`).
+- [x] **File de collage fiabilisée sous Windows** (`services/system.rs`, `tools/clipboard/commands.rs`, `watcher.rs`) : attente de relâchement physique des touches (`GetAsyncKeyState`), envoi `SendInput` séquentiel, retries presse-papiers et suivi continu de la dernière fenêtre externe.
+- [x] **Switch persistant Mode Compact / Mode Avancé** (`ui_mode` dans `app_settings.json`, `src/lib/ui-mode.ts`, `StatusBar.tsx`, `Settings.tsx`) : défaut `Compact` (10 onglets essentiels, clic droit allégé, boussole/pipette/couleurs/réglages préservés), bascule additive en 1 clic vers `Avancé` (Modèles, Carte des liens, Outils Dev, File de collage, options PKM/techniques) sans rien perdre.

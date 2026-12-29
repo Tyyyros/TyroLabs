@@ -493,6 +493,34 @@ pub fn is_password_manager(info: &ForegroundAppInfo) -> bool {
     false
 }
 
+/// Vérifie si une application appartient à la liste personnalisée d'applications exclues
+/// configurée par l'utilisateur (`discord.exe`, `signal`, nom convivial ou titre).
+pub fn is_custom_excluded_app(info: &ForegroundAppInfo, excluded: &[String]) -> bool {
+    if excluded.is_empty() {
+        return false;
+    }
+    let exe_stem = info.exe_lower.strip_suffix(".exe").unwrap_or(&info.exe_lower);
+    let friendly = friendly_app_name(exe_stem).to_ascii_lowercase();
+    for raw in excluded {
+        let entry = raw.trim().to_ascii_lowercase();
+        if entry.is_empty() {
+            continue;
+        }
+        let entry_stem = entry.strip_suffix(".exe").unwrap_or(&entry);
+        if !info.exe_lower.is_empty()
+            && (info.exe_lower == entry
+                || exe_stem == entry_stem
+                || (!friendly.is_empty() && friendly == entry_stem))
+        {
+            return true;
+        }
+        if !info.title_lower.is_empty() && info.title_lower.contains(entry_stem) {
+            return true;
+        }
+    }
+    false
+}
+
 fn friendly_app_name(exe_stem: &str) -> String {
     match exe_stem.to_ascii_lowercase().as_str() {
         "tyrolabs" | "tyrolabs-toolbox" => "TyroLabs".into(),
@@ -704,5 +732,27 @@ mod tests {
             resolve_source_app_display_name(Some(&uwp_host), Some(&uwp_host)).as_deref(),
             Some("Photos")
         );
+    }
+
+    #[test]
+    fn custom_excluded_apps_matches_exe_friendly_and_title() {
+        let discord = ForegroundAppInfo {
+            exe_lower: "discord".into(),
+            display_name: "Discord".into(),
+            title_raw: "General - Discord".into(),
+            title_lower: "general - discord".into(),
+        };
+        let vscode = ForegroundAppInfo {
+            exe_lower: "code".into(),
+            display_name: "VS Code".into(),
+            title_raw: "main.rs - Visual Studio Code".into(),
+            title_lower: "main.rs - visual studio code".into(),
+        };
+
+        assert!(is_custom_excluded_app(&discord, &["discord.exe".into()]));
+        assert!(is_custom_excluded_app(&discord, &["Discord".into()]));
+        assert!(is_custom_excluded_app(&vscode, &["VS Code".into()]));
+        assert!(!is_custom_excluded_app(&vscode, &["signal.exe".into()]));
+        assert!(!is_custom_excluded_app(&vscode, &[]));
     }
 }

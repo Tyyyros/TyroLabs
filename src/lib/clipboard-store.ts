@@ -96,6 +96,7 @@ export function useClipboardStore() {
 
     let unlisten: (() => void) | undefined;
     let unlistenUpdated: (() => void) | undefined;
+    let unlistenLinks: (() => void) | undefined;
     listen<AnyClip>("clipboard://new-item", (event) => {
       if (cancelled) return;
       const payload = event.payload;
@@ -132,10 +133,28 @@ export function useClipboardStore() {
       }
     });
 
+    listen<void>("clipboard://links-changed", () => {
+      if (cancelled) return;
+      invoke<AnyClip[]>("get_history")
+        .then((history) => {
+          if (cancelled) return;
+          setTextClips(history.filter((clip): clip is TextClip => !isImageClip(clip)));
+          setImageClips(history.filter(isImageClip));
+        })
+        .catch(() => {});
+    }).then((fn) => {
+      if (cancelled) {
+        fn();
+      } else {
+        unlistenLinks = fn;
+      }
+    });
+
     return () => {
       cancelled = true;
       unlisten?.();
       unlistenUpdated?.();
+      unlistenLinks?.();
     };
   }, []);
 

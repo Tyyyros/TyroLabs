@@ -214,23 +214,71 @@ TyroLabs/
   silent copy + instant paste, right-click menu (Copy, Favorite, Copy `U+XXXX`,
   Copy HTML entity, Insert into Note), and a configurable global shortcut
   (`shortcut_emoji`, default `Alt+.`).
-- Screen capture exposes two **distinct sidebar buttons**: a Camera button
-  (with a chevron menu for normal / cancelable 5s-delayed image captures, default
-  shortcut `Alt+C`) and a dedicated OCR button. Capture targets the monitor
-  under the mouse cursor, shows a distinct Image vs OCR mode badge in the
-  overlay, copies image captures straight to the OS clipboard (via `arboard` +
-  `SuppressState`), and only restores the main window if it was visible before
-  capture.
-- The **OCCT-style System Information tab** (`SystemTab.tsx` + `services/hardware.rs`,
-  replacing the legacy `SysDrawer` overlay) provides a full-page 7-section
-  hardware inspector (Summary, CPU with L1/L2/L3 caches, instruction sets, live
-  sparkline & per-core load bars, Motherboard & BIOS/UEFI/Secure Boot, Memory
-  with per-DIMM specs & live RAM/Swap gauges, Graphics with true 64-bit DXGI
-  VRAM, connected displays & zero-UAC dynamic NVIDIA NVML live sensors, Storage
-  with physical drive health/temp/wear & logical partition bars, Network/OS &
-  Java runtimes). Serial numbers are masked by default with a 1-click reveal
-  toggle, reports export to Text / Markdown / Rust-dialog `.json`, and live
-  polling (`1.5s`) automatically pauses whenever the tab is hidden or unfocused.
+- Screen capture exposes two **distinct split sidebar buttons** with generous
+  34×15 px dropdown chevron pills: a Camera button (normal / 5s-delayed image
+  capture with a centered circular countdown overlay `CaptureCountdownOverlay`
+  and `capture_keep_window_visible` toggle, default shortcut `Alt+C`) and a
+  dedicated **OCR History tab (`OcrTab.tsx`)** button whose primary click opens
+  the separated OCR extracts history (excluded from the regular Text tab) while
+  its chevron menu triggers immediate or 5s-delayed OCR capture (`Alt+Shift+C`).
+  The `/capture` overlay runs with `.shadow(false)` and synchronous physical
+  `SetWindowPos` (`HWND_TOPMOST`) + live viewport tracking for zero-offset
+  pixel-perfect alignment across monitors. OCR uses a fast multi-pass adaptive
+  pipeline (`run_winrt_ocr`: bicubic upscaling, border padding, auto-inverted
+  dark-mode luminance normalization, perceptual color-distance separation for
+  stylized/colored text, soft Otsu fallback, and line-break preservation via
+  `OcrResult.Lines()`), inserts the extracted clip directly into `ClipboardState`
+  (`source_app: "OCR"`), copies it to the OS clipboard, and automatically
+  switches the UI to the OCR History tab with the new clip selected.
+- **Smart Search Bar** (`TitleBar.tsx` + `src/lib/search-query.ts` +
+  `HighlightedText.tsx`): live result counter pill, `Ctrl+F` / `Ctrl+K`
+  shortcut, and an interactive filter popover featuring 1-click quick filters
+  (`is:pinned`, `date:today`, `date:7d`, `date:30d`, `in:all` across all
+  collections), dynamic top source-app chips (`app:<name>`), live cross-tab
+  result counts with 1-click tab switching (Text / Links / Images / OCR /
+  Snippets / Notes), recent searches history, accent-insensitive matching with
+  `"phrase"` & `-exclude` operators, and inline match highlighting in Text,
+  Links, OCR, and Snippets.
+- **Power-User Clipboard (Phase 5)**:
+  - **Smart Clips** (`src/lib/smart-clips.ts`): inline color swatches (`#HEX`/
+    `rgb`/`hsl`) + 1-click format conversions, Unix timestamp date badges +
+    local/ISO copy, JWT expiry/decode, JSON pretty/minify, UUID case toggle, and
+    Base64 decode actions in `CtxMenu`.
+  - **Snippets & Dynamic Templates** (`SnippetsTab.tsx`, `src/lib/snippets.ts`,
+    persisted in `app_settings.json` & optional sidebar module): reusable
+    templates resolving `{date}`, `{date:iso}`, `{time}`, `{datetime}`,
+    `{clipboard}` (via Rust `read_clipboard_text`), and `{uuid}` on copy/paste,
+    plus right-click *"Save as snippet"*.
+  - **Sequential Paste Stack** (`PasteStackBar.tsx`, `paste_stack_paste_item`):
+    toggleable recording queue (FIFO/LIFO) accessible from `StatusBar` or
+    right-click *"Add to paste stack"*, pasting text & image items one-by-one
+    into the active window via configurable global shortcut (`Alt+Shift+V`).
+  - **Customizable Excluded Apps** (`ClipboardSettings.excluded_apps` +
+    `is_custom_excluded_app` in `win_files.rs`): user-managed process/app
+    exclusion list in Settings with 1-click suggestions from detected apps.
+- **Visual Tools & Capture Pro (Phase 6)**:
+  - **Full-screen Eyedropper** (`CaptureOverlay.tsx` `eyedropper` mode + `complete_eyedropper`): ×8 pixel-grid loupe, live HEX/RGB/HSL/OKLCH switching (`1`–`4`), recent picked colors history in Capture menu.
+  - **Pin to Screen** (`/pin`, `PinnedImageWindow.tsx`, `open_pinned_image`, `capabilities/pin.json`): borderless always-on-top floating image windows with wheel zoom, `Alt+wheel` opacity, copy, and `Esc` close.
+  - **Offline QR Code Generator & Reader** (`QrCodeModal.tsx`, `generate_qr_png`, `decode_qr_from_clip` via `qrcode` + `rqrr`): generate QR from any text/link clip (copy PNG or save to Images) and decode QR codes from any image clip.
+  - **Image Editor v2** (`/editor`): numbered step badges/arrows (`① ② ③`), 1-click blackout redaction, share framing (gradient backgrounds, padding, rounded corners, drop shadow), and Pin-to-Screen action.
+- **Notes v2 (Phase 7)**:
+  - Interactive checklists (`@tiptap/extension-task-list`/`task-item`), tables (`@tiptap/extension-table*`), code blocks with language input & 1-click copy (`CodeBlockCopy.tsx`), `[[Note]]` internal wikilinks (`WikiLink.ts`), 30-day soft-delete trash (`restore_note`, `permanently_delete_note`, `empty_notes_trash`), automatic version history (up to 15 revisions/note + `restore_note_revision`), standalone `.html` export (`export_note_to_html_file`) & PDF print, and detachable always-on-top Sticky Notes (`/sticky`, `StickyNoteWindow.tsx`, `open_sticky_note`, `capabilities/sticky.json`).
+- **Optional Dev Toolbox & Network Diagnostics (Phase 8)**:
+  - Lazy-loaded, toggleable `DevUtilsTab.tsx` (`src/lib/dev-utils.ts`, 100% offline): JWT decoder, live Regex tester, line Diff viewer, UUID/ULID/SHA/MD5/HMAC generator, JSON↔YAML↔TOML↔CSV converter, and Timestamp↔Date converter.
+  - On-demand Network Diagnostics card in `SystemTab.tsx` (`net_ping_host`, `net_dns_lookup`, `net_tcp_check` with strict host validation).
+- **Extreme Perf, 1-Click Updates, E2EE Sync & Custom Themes (Phase 9)**:
+  - Full `@tanstack/react-virtual` virtualization on `TextTab`, `LinksTab`, and `OcrTab` + typo-tolerant fuzzy search (`fuzzyContains`).
+  - 1-click GitHub Releases Windows installer download & launch (`download_and_install_update` with strict repo URL allowlist).
+  - End-to-end encrypted local folder sync (`services/sync.rs`: `select_sync_folder`, `sync_folder_now`, PBKDF2-SHA256 + AES-256-GCM atomic vault merge preserving conflicting note versions as revisions).
+  - Custom Theme Editor (`ThemeEditorModal.tsx`, `resolveTheme`, persisted `app_settings.custom_themes` with JSON import/export).
+- **Connected Knowledge Ecosystem, Connections Map & Quick Jump (`v2.0.0`)**:
+  - Bidirectional note links (`knowledge-graph.ts`, `NoteConnectionsPanel.tsx`: incoming/outgoing links, unlinked mentions with 1-click link, linked clipboard/OCR/capture traceability via `Note::linked_clips` & `Clip::linked_note_ids`/`origin_clip_id`, protected from history truncation & purge), Daily Note (`Ctrl+J`), TipTap `CalloutBlock` (`/encadre`) & `CollapsibleBlock` (`/repliable`), portal `NoteHoverPreview`, reusable `note-templates.ts`.
+  - Lazy-loaded interactive Canvas 2D **Connections Map** (`GraphTab.tsx`, `graph-layout.ts`, `components/tabs/graph/`) with global/local views, grouping by domain/app, and full `privacy_blur` masking.
+  - **Quick Jump Palette** (`QuickJumpModal.tsx`, `Ctrl+P`/`Ctrl+O` & TitleBar compass button) with fuzzy search across notes, recent/pinned clips, templates, and actions.
+- **Compact / Advanced UI Mode (`ui_mode` in `app_settings.json`, `src/lib/ui-mode.ts`)**:
+  - Defaults to persistent `"compact"` mode showing the 10 everyday modules (`text`, `images`, `links`, `notes`, `password`, `translation`, `emoji`, `capture`, `ocr`, `system`), keeping Quick Jump, Eyedropper, color swatches/conversions, and all Settings options untouched while hiding power-user/technical surfaces (`snippets`, `graph`, `devutils`, Paste Stack, technical right-click actions, PKM panels in Notes).
+  - Strictly additive `"advanced"` mode toggled in 1 click from `StatusBar` or top of `Settings` without ever overwriting `disabled_tabs` or `sidebar_order`.
+- The **System Information tab** (`SystemTab.tsx` + `services/hardware.rs`) displays a full-width **Network Diagnostics ribbon** (live ping latency + on-demand Ping/DNS/TCP port check) directly under the top bar above an aligned 6-card hardware overview (CPU with Win32 load, sparkline & zero-UAC `°C` probe; Memory with per-DIMM specs & live RAM/Swap; Graphics with 64-bit DXGI VRAM, exact Win32 `EnumDisplaySettingsW` monitor refresh rates in `Hz`, live UI FPS & zero-UAC NVIDIA NVML sensors; Motherboard/BIOS/Secure Boot; Storage physical health & partitions; Network/OS with clearly labeled uptime). Serial numbers are masked by default with a 1-click reveal toggle, reports export to Text / Markdown / Rust-dialog `.json`, and live polling (`1.5s`) pauses whenever hidden or unfocused.
 - UI is fully bilingual FR/EN via the i18n layer; language, theme,
   `sidebar_order`, `ambient_effects`, `always_on_top`, `autostart_enabled`
   (default `true`, reconciled against Windows Run registry at release boot so
@@ -250,7 +298,7 @@ TyroLabs/
   particle impact and smoothly decelerates back to idle.
 - **Modular Sidebar, Privacy Blur, Storage Maintenance, Local DPAPI & Encrypted Backups**:
   - Optional sidebar modules (`notes`, `password`, `translation`, `emoji`, `system`, `capture`, `ocr`) can be toggled on/off in Settings (`disabled_tabs`).
-  - A **Privacy Hide/Blur button** (`Ic.Eye` / `Ic.EyeOff`) sits immediately to the left of the Pause button in `TitleBar`, instantly blurring Text, Links, Images, and drag previews (`privacy_blur`) with optional hover-peek (`privacy_peek_on_hover`).
+  - A **Privacy Hide/Blur button** (`Ic.Eye` / `Ic.EyeOff`, aligned at 34×34 / 18px with Pause, Pin & Settings) sits immediately to the left of the Pause button in `TitleBar`, instantly blurring sensitive data across **every tab** — Text, Links, Images, OCR History, Notes (cards & editor), Password (output & history), Translation, System Info (hostname & hardware cards), source-app badges, and drag previews (`privacy_blur`) with optional hover-peek (`privacy_peek_on_hover`).
   - Settings includes a **Disk Storage & Maintenance** panel (`get_storage_stats`, `purge_old_images` 30d/90d preserving pins & collections, `cleanup_orphan_media`).
   - **Transparent Windows DPAPI encryption at rest** (`encrypt_at_rest`, `CryptProtectData`/`CryptUnprotectData` with `CRYPTPROTECT_UI_FORBIDDEN`) protects `clipboard.history` and `notes.entries` on disk without requiring a master password; **password-protected backups** encrypt `.zip` archives using native Windows CNG PBKDF2-HMAC-SHA256 (200k iterations) + AES-256-GCM (`TYROENC1` / `.tyrobackup`, backward-compatible with plain `.zip`).
   - **GitHub Releases Update Checker** (`check_for_updates`) runs silently on boot (displaying a discrete `vX.Y.Z ↗` pill in `TitleBar` when a newer release exists) and on demand in Settings.

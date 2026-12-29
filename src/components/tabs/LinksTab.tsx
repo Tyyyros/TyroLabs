@@ -1,10 +1,12 @@
 import { memo, useCallback, useMemo, useRef, useState } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import type { TextClip, ItemType, Theme } from "../../types";
 import { useTheme } from "../../lib/theme";
 import { useI18n } from "../../lib/i18n";
 import { C, hexToRgba } from "../../lib/colors";
 import { getLinkInfo, type LinkInfo } from "../../lib/clips";
 import { Ic } from "../icons";
+import { HighlightedText } from "../ui/HighlightedText";
 import { useDraggable } from "@dnd-kit/core";
 
 interface CtxArgs {
@@ -21,6 +23,8 @@ interface Props {
   onSelect: (id: number, e: React.MouseEvent, list: TextClip[]) => void;
   privacyBlur?: boolean;
   privacyPeek?: boolean;
+  highlightTerms?: string[];
+  activeNoteIds?: Set<string>;
 }
 
 export function LinksTab({
@@ -31,11 +35,22 @@ export function LinksTab({
   onSelect,
   privacyBlur = false,
   privacyPeek = true,
+  highlightTerms,
+  activeNoteIds,
 }: Props) {
   const theme = useTheme();
   const { t } = useI18n();
   const linksRef = useRef(links);
   linksRef.current = links;
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  const virtualizer = useVirtualizer({
+    count: links.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => 62,
+    overscan: 8,
+    getItemKey: (idx) => links[idx]?.id ?? idx,
+  });
 
   const handleRowSelect = useCallback(
     (id: number, e: React.MouseEvent) => onSelect(id, e, linksRef.current),
@@ -65,21 +80,45 @@ export function LinksTab({
   }
 
   return (
-    <div style={{ flex: 1, overflowY: "auto" }}>
-      {links.map((clip, i) => (
-        <LinkRow
-          key={clip.id}
-          clip={clip}
-          onCtx={onCtx}
-          onDoubleClick={onDoubleClick}
-          selected={selection.has(clip.id)}
-          onSelect={handleRowSelect}
-          theme={theme}
-          index={i}
-          privacyBlur={privacyBlur}
-          privacyPeek={privacyPeek}
-        />
-      ))}
+    <div ref={scrollRef} style={{ flex: 1, overflowY: "auto", minHeight: 0 }}>
+      <div style={{ height: virtualizer.getTotalSize(), position: "relative", width: "100%" }}>
+        {virtualizer.getVirtualItems().map((vRow) => {
+          const clip = links[vRow.index];
+          if (!clip) return null;
+          return (
+            <div
+              key={clip.id}
+              data-index={vRow.index}
+              ref={virtualizer.measureElement}
+              style={{
+                position: "absolute",
+                top: 0,
+                left: 0,
+                width: "100%",
+                transform: `translateY(${vRow.start}px)`,
+              }}
+            >
+              <LinkRow
+                clip={clip}
+                onCtx={onCtx}
+                onDoubleClick={onDoubleClick}
+                selected={selection.has(clip.id)}
+                onSelect={handleRowSelect}
+                theme={theme}
+                index={vRow.index}
+                privacyBlur={privacyBlur}
+                privacyPeek={privacyPeek}
+                highlightTerms={highlightTerms}
+                linkedNoteCount={
+                  activeNoteIds && clip.linked_note_ids?.length
+                    ? clip.linked_note_ids.filter((id) => activeNoteIds.has(id)).length
+                    : 0
+                }
+              />
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }
@@ -94,6 +133,8 @@ const LinkRow = memo(function LinkRow({
   index,
   privacyBlur,
   privacyPeek,
+  highlightTerms,
+  linkedNoteCount,
 }: {
   clip: TextClip;
   onCtx: (a: CtxArgs) => void;
@@ -104,6 +145,8 @@ const LinkRow = memo(function LinkRow({
   index: number;
   privacyBlur: boolean;
   privacyPeek: boolean;
+  highlightTerms?: string[];
+  linkedNoteCount: number;
 }) {
   const [hov, setHov] = useState(false);
   const isBlurred = privacyBlur && !(privacyPeek && hov);
@@ -198,7 +241,7 @@ const LinkRow = memo(function LinkRow({
               textOverflow: "ellipsis",
             }}
           >
-            {info.label}
+            {isBlurred ? info.label : <HighlightedText text={info.label} terms={highlightTerms} accent={theme.accent} />}
           </span>
         </div>
         {info.sub && (
@@ -214,12 +257,33 @@ const LinkRow = memo(function LinkRow({
               lineHeight: "14px",
             }}
           >
-            {info.sub}
+            {isBlurred ? info.sub : <HighlightedText text={info.sub} terms={highlightTerms} accent={theme.accent} />}
           </div>
         )}
       </div>
 
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end" }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 4 }}>
+        {linkedNoteCount > 0 && (
+          <span
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 2,
+              fontSize: 9,
+              fontFamily: theme.fontMono,
+              fontWeight: 700,
+              color: theme.accent,
+              background: hexToRgba(theme.accent, 0.12),
+              border: `1px solid ${hexToRgba(theme.accent, 0.35)}`,
+              borderRadius: 4,
+              padding: "1px 4px",
+              flexShrink: 0,
+            }}
+          >
+            <Ic.Note width={9} height={9} strokeWidth={2.2} />
+            {linkedNoteCount}
+          </span>
+        )}
         {clip.source_app && (
           <span
             title={isBlurred ? undefined : clip.source_app}

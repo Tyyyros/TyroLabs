@@ -19,6 +19,8 @@ interface Props {
   onDelete: () => void;
   onTogglePin: () => void;
   onExport: () => void;
+  privacyBlur?: boolean;
+  privacyPeek?: boolean;
 }
 
 export function NoteCard({
@@ -30,6 +32,8 @@ export function NoteCard({
   onDelete,
   onTogglePin,
   onExport,
+  privacyBlur = false,
+  privacyPeek = true,
 }: Props) {
   const theme = useTheme();
   const { t } = useI18n();
@@ -73,6 +77,7 @@ export function NoteCard({
 
   const accent = collection?.color ?? theme.accent;
   const excerpt = useMemo(() => noteExcerpt(note, 220), [note]);
+  const isBlurred = privacyBlur && !(privacyPeek && hov);
 
   return (
     <>
@@ -248,6 +253,9 @@ export function NoteCard({
               overflow: "hidden",
               textOverflow: "ellipsis",
               whiteSpace: "nowrap",
+              filter: isBlurred ? "blur(6px)" : "none",
+              opacity: isBlurred ? 0.65 : 1,
+              transition: "filter 0.14s ease, opacity 0.14s ease",
             }}
           >
             {note.title || (
@@ -257,7 +265,17 @@ export function NoteCard({
         )}
 
         {/* Preview */}
-        <div style={{ flex: 1, minHeight: 0, overflow: "hidden", display: "flex" }}>
+        <div
+          style={{
+            flex: 1,
+            minHeight: 0,
+            overflow: "hidden",
+            display: "flex",
+            filter: isBlurred ? "blur(7px)" : "none",
+            opacity: isBlurred ? 0.6 : 1,
+            transition: "filter 0.14s ease, opacity 0.14s ease",
+          }}
+        >
           {coverUrl ? (
             <img
               src={coverUrl}

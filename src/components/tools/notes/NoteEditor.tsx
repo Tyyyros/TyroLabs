@@ -1,19 +1,31 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import type { Collection, Note } from "../../../types";
+import type { Collection, LinkedClipRef, Note, Snippet } from "../../../types";
+import type { NoteConnections } from "../../../lib/knowledge-graph";
 import { useTheme } from "../../../lib/theme";
 import { useI18n } from "../../../lib/i18n";
 import { C, hexToRgba } from "../../../lib/colors";
+import { notePlainText } from "../../../hooks/useNotesViews";
 import { Ic } from "../../icons";
 import { ConfirmationModal } from "../../groups/ConfirmationModal";
 import { TagPicker } from "./TagPicker";
+import { NoteConnectionsPanel } from "./NoteConnectionsPanel";
 import { RichTextEditor } from "./editor/RichTextEditor";
+import type { WikiNoteChoice } from "./editor/extensions/WikiLink";
 
 interface Props {
   note: Note;
+  allNotes: WikiNoteChoice[];
+  noteLookup?: Map<string, Note>;
+  getNoteStats?: (noteId: string) => { notesCount: number; clipsCount: number };
+  snippets?: Snippet[];
+  connections?: NoteConnections;
+  narrow?: boolean;
   collections: Collection[];
   allTags: string[];
   onClose: () => void;
+  onOpenNote: (noteId: string) => void;
+  onOpenStickyById?: (noteId: string) => void;
   onChange: (patch: {
     title?: string;
     body?: string;
@@ -22,26 +34,65 @@ interface Props {
   }) => void;
   onDelete: () => void;
   onExport: () => void;
+  onExportHtml: () => void;
+  onPrintPdf: () => void;
+  onOpenSticky: () => void;
+  onRestoreRevision: (savedAt: number) => void;
   onTogglePin: () => void;
+  onLinkMention?: (sourceNote: Note) => void;
+  onCopyLinkedClip?: (ref: LinkedClipRef) => void;
+  onJumpToLinkedClip?: (ref: LinkedClipRef) => void;
+  onUnlinkClip?: (clipId: number) => void;
+  onViewInMap?: () => void;
+  privacyBlur?: boolean;
+  privacyPeek?: boolean;
 }
 
 export function NoteEditor({
   note,
+  allNotes,
+  noteLookup,
+  getNoteStats,
+  snippets,
+  connections,
+  narrow = false,
   collections,
   allTags,
   onClose,
+  onOpenNote,
+  onOpenStickyById,
   onChange,
   onDelete,
   onExport,
+  onExportHtml,
+  onPrintPdf,
+  onOpenSticky,
+  onRestoreRevision,
   onTogglePin,
+  onLinkMention,
+  onCopyLinkedClip,
+  onJumpToLinkedClip,
+  onUnlinkClip,
+  onViewInMap,
+  privacyBlur = false,
+  privacyPeek = true,
 }: Props) {
   const theme = useTheme();
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const [title, setTitle] = useState(note.title);
   const [body, setBody] = useState(note.body);
   const [collectionPickerOpen, setCollectionPickerOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [connectionsOpen, setConnectionsOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [editorHov, setEditorHov] = useState(false);
+  const isBlurred = privacyBlur && !(privacyPeek && editorHov);
+  const totalConnections = connections
+    ? connections.incoming.length +
+      connections.outgoing.length +
+      connections.linkedClips.length
+    : 0;
 
   // Refs pour éviter les stale closures au démontage ou changement de note.
   const latestBodyRef = useRef(body);
@@ -181,6 +232,9 @@ export function NoteEditor({
             fontWeight: 600,
             fontFamily: theme.fontUI,
             padding: "2px 4px",
+            filter: isBlurred ? "blur(6px)" : "none",
+            opacity: isBlurred ? 0.65 : 1,
+            transition: "filter 0.14s ease, opacity 0.14s ease",
           }}
         />
 
@@ -223,6 +277,90 @@ export function NoteEditor({
             )}
           </div>
 
+          {connections && (
+            <button
+              type="button"
+              onClick={() => setConnectionsOpen((v) => !v)}
+              title={t("notes.links.panelTitle")}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 4,
+                height: 24,
+                padding: "0 7px",
+                borderRadius: 6,
+                border: `1px solid ${connectionsOpen ? hexToRgba(theme.accent, 0.5) : C.border}`,
+                background: connectionsOpen ? hexToRgba(theme.accent, 0.14) : "transparent",
+                color: connectionsOpen || totalConnections > 0 ? theme.accent : C.t2,
+                fontSize: 11,
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+            >
+              <Ic.Link width={12} height={12} strokeWidth={2} />
+              <span>{t("notes.links.button")}</span>
+              {totalConnections > 0 && (
+                <span style={{ fontFamily: theme.fontMono, fontSize: 10 }}>
+                  {totalConnections}
+                </span>
+              )}
+            </button>
+          )}
+
+          {onViewInMap && (
+            <button
+              type="button"
+              onClick={onViewInMap}
+              title={t("notes.links.viewInMap")}
+              style={{
+                background: "transparent",
+                border: "none",
+                color: C.t2,
+                cursor: "pointer",
+                padding: 4,
+                display: "flex",
+                borderRadius: 6,
+              }}
+            >
+              <Ic.Graph width={14} height={14} strokeWidth={1.9} />
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={onOpenSticky}
+            title={t("notes.sticky.open")}
+            style={{
+              background: "transparent",
+              border: "none",
+              color: C.t2,
+              cursor: "pointer",
+              padding: 4,
+              display: "flex",
+              borderRadius: 6,
+            }}
+          >
+            <Ic.ExternalLink width={14} height={14} strokeWidth={1.9} />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setHistoryOpen(true)}
+            title={t("notes.history.title")}
+            style={{
+              position: "relative",
+              background: "transparent",
+              border: "none",
+              color: (note.revisions?.length ?? 0) > 0 ? theme.accent : C.t2,
+              cursor: "pointer",
+              padding: 4,
+              display: "flex",
+              borderRadius: 6,
+            }}
+          >
+            <Ic.History width={14} height={14} strokeWidth={1.9} />
+          </button>
+
           <div style={{ position: "relative" }}>
             <button
               onClick={() => setMoreOpen((v) => !v)}
@@ -240,7 +378,7 @@ export function NoteEditor({
               <Ic.More width={16} height={16} />
             </button>
             {moreOpen && (
-              <div style={menuStyle} onMouseLeave={() => setMoreOpen(false)}>
+              <div style={{ ...menuStyle, width: 204 }} onMouseLeave={() => setMoreOpen(false)}>
                 <MoreItem
                   label={note.pinned ? t("ctx.unpin") : t("ctx.pin")}
                   icon={<Ic.Pin width={11} height={11} />}
@@ -250,6 +388,23 @@ export function NoteEditor({
                   }}
                 />
                 <MoreItem
+                  label={t("notes.sticky.open")}
+                  icon={<Ic.ExternalLink width={11} height={11} />}
+                  onClick={() => {
+                    setMoreOpen(false);
+                    onOpenSticky();
+                  }}
+                />
+                <MoreItem
+                  label={t("notes.history.title")}
+                  icon={<Ic.History width={11} height={11} />}
+                  onClick={() => {
+                    setMoreOpen(false);
+                    setHistoryOpen(true);
+                  }}
+                />
+                <div style={{ height: 1, background: C.borderDim, margin: "4px 6px" }} />
+                <MoreItem
                   label={t("notes.editor.export")}
                   icon={<Ic.Download width={11} height={11} />}
                   onClick={() => {
@@ -257,6 +412,23 @@ export function NoteEditor({
                     onExport();
                   }}
                 />
+                <MoreItem
+                  label={t("notes.export.html")}
+                  icon={<Ic.Code width={11} height={11} />}
+                  onClick={() => {
+                    setMoreOpen(false);
+                    onExportHtml();
+                  }}
+                />
+                <MoreItem
+                  label={t("notes.export.pdf")}
+                  icon={<Ic.Note width={11} height={11} />}
+                  onClick={() => {
+                    setMoreOpen(false);
+                    onPrintPdf();
+                  }}
+                />
+                <div style={{ height: 1, background: C.borderDim, margin: "4px 6px" }} />
                 <MoreItem
                   label={t("notes.editor.delete")}
                   icon={<Ic.Trash width={11} height={11} />}
@@ -292,10 +464,181 @@ export function NoteEditor({
         </div>
       </div>
 
-      {/* Editor body */}
-      <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
-        <RichTextEditor key={note.id} value={body} onChange={setBody} />
+      {/* Editor body + optional Connections drawer */}
+      <div
+        style={{
+          flex: 1,
+          minHeight: 0,
+          display: "flex",
+          flexDirection: narrow ? "column" : "row",
+          minWidth: 0,
+        }}
+      >
+        <div
+          onMouseEnter={() => setEditorHov(true)}
+          onMouseLeave={() => setEditorHov(false)}
+          style={{
+            flex: 1,
+            minHeight: 0,
+            minWidth: 0,
+            display: "flex",
+            flexDirection: "column",
+            filter: isBlurred ? "blur(8px)" : "none",
+            opacity: isBlurred ? 0.65 : 1,
+            transition: "filter 0.16s ease, opacity 0.16s ease",
+          }}
+        >
+          <RichTextEditor
+            key={note.id}
+            value={body}
+            onChange={setBody}
+            allNotes={allNotes}
+            noteLookup={noteLookup}
+            collections={collections}
+            getNoteStats={getNoteStats}
+            snippets={snippets}
+            onOpenNote={onOpenNote}
+            onOpenSticky={onOpenStickyById}
+            privacyBlur={privacyBlur}
+            privacyPeek={privacyPeek}
+          />
+        </div>
+
+        {connectionsOpen && connections && (
+          <NoteConnectionsPanel
+            connections={connections}
+            narrow={narrow}
+            onClose={() => setConnectionsOpen(false)}
+            onOpenNote={onOpenNote}
+            onLinkMention={(src) => onLinkMention?.(src)}
+            onCopyClip={onCopyLinkedClip}
+            onJumpToClip={onJumpToLinkedClip}
+            onUnlinkClip={onUnlinkClip}
+            onViewInMap={onViewInMap}
+            privacyBlur={privacyBlur}
+            privacyPeek={privacyPeek}
+          />
+        )}
       </div>
+
+      {/* Modal Historique des versions */}
+      {historyOpen && (
+        <div
+          onClick={() => setHistoryOpen(false)}
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 520,
+            background: "rgba(0,0,0,0.55)",
+            backdropFilter: "blur(6px)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: 16,
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: "min(480px, 100%)",
+              maxHeight: "78vh",
+              background: C.surface3,
+              border: `1px solid ${C.border}`,
+              borderRadius: 13,
+              overflow: "hidden",
+              display: "flex",
+              flexDirection: "column",
+              boxShadow: C.shadowElevated,
+            }}
+          >
+            <div
+              style={{
+                padding: "10px 14px",
+                borderBottom: `1px solid ${C.border}`,
+                background: C.surface1,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+              }}
+            >
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 7, fontSize: 13, fontWeight: 600, color: C.t1 }}>
+                <Ic.History width={14} height={14} style={{ color: theme.accent }} />
+                {t("notes.history.title")}
+              </span>
+              <button
+                type="button"
+                onClick={() => setHistoryOpen(false)}
+                style={{ background: "transparent", border: "none", color: C.t2, cursor: "pointer", padding: 4, display: "flex" }}
+              >
+                <Ic.X width={15} height={15} />
+              </button>
+            </div>
+            <div style={{ padding: 12, overflowY: "auto", display: "flex", flexDirection: "column", gap: 8 }}>
+              {(!note.revisions || note.revisions.length === 0) ? (
+                <div style={{ padding: "24px 12px", textAlign: "center", fontSize: 12, color: C.t3 }}>
+                  {t("notes.history.empty")}
+                </div>
+              ) : (
+                note.revisions.map((rev) => {
+                  const dateLabel = new Date(rev.saved_at).toLocaleString(
+                    lang === "fr" ? "fr-FR" : "en-US",
+                    { dateStyle: "short", timeStyle: "short" },
+                  );
+                  const snippet = notePlainText(rev.body).replace(/\s+/g, " ").trim().slice(0, 140);
+                  return (
+                    <div
+                      key={rev.saved_at}
+                      style={{
+                        padding: "9px 11px",
+                        borderRadius: 9,
+                        background: C.surface2,
+                        border: `1px solid ${C.border}`,
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 6,
+                      }}
+                    >
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                        <span style={{ fontSize: 12, fontWeight: 600, color: C.t1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          {rev.title || t("notes.untitled")}
+                        </span>
+                        <span style={{ fontSize: 10, fontFamily: theme.fontMono, color: C.t3, flexShrink: 0 }}>
+                          {dateLabel}
+                        </span>
+                      </div>
+                      <div style={{ fontSize: 11, color: C.t2, lineHeight: 1.4 }}>
+                        {snippet || "—"}
+                      </div>
+                      <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onRestoreRevision(rev.saved_at);
+                            setHistoryOpen(false);
+                          }}
+                          style={{
+                            height: 24,
+                            padding: "0 9px",
+                            borderRadius: 6,
+                            border: `1px solid ${hexToRgba(theme.accent, 0.5)}`,
+                            background: hexToRgba(theme.accent, 0.14),
+                            color: theme.accent,
+                            fontSize: 11,
+                            fontWeight: 600,
+                            cursor: "pointer",
+                          }}
+                        >
+                          {t("notes.history.restore")}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       <ConfirmationModal
         open={confirmDelete}

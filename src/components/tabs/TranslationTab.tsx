@@ -23,9 +23,16 @@ const LANGUAGES = [
 interface Props {
   pendingText?: string | null;
   onPendingConsumed?: () => void;
+  privacyBlur?: boolean;
+  privacyPeek?: boolean;
 }
 
-export function TranslationTab({ pendingText, onPendingConsumed }: Props) {
+export function TranslationTab({
+  pendingText,
+  onPendingConsumed,
+  privacyBlur = false,
+  privacyPeek = true,
+}: Props) {
   const theme = useTheme();
   const { t, lang } = useI18n();
   const { triggerCopyToFlask } = useFlaskActions();
@@ -38,6 +45,10 @@ export function TranslationTab({ pendingText, onPendingConsumed }: Props) {
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [srcHov, setSrcHov] = useState(false);
+  const [dstHov, setDstHov] = useState(false);
+  const srcBlurred = privacyBlur && !(privacyPeek && srcHov);
+  const dstBlurred = privacyBlur && !(privacyPeek && dstHov);
   const [copyFeedback, setCopyFeedback] = useState(false);
 
   const runTranslate = useCallback(
@@ -209,7 +220,11 @@ export function TranslationTab({ pendingText, onPendingConsumed }: Props) {
             </select>
           </div>
 
-          <div style={{ flex: 1, position: "relative", display: "flex", minHeight: 120 }}>
+          <div
+            onMouseEnter={() => setSrcHov(true)}
+            onMouseLeave={() => setSrcHov(false)}
+            style={{ flex: 1, position: "relative", display: "flex", minHeight: 120 }}
+          >
             <textarea
               value={sourceText}
               onChange={(e) => setSourceText(e.target.value)}
@@ -232,6 +247,9 @@ export function TranslationTab({ pendingText, onPendingConsumed }: Props) {
                 resize: "none",
                 outline: "none",
                 fontFamily: "inherit",
+                filter: srcBlurred ? "blur(7px)" : "none",
+                opacity: srcBlurred ? 0.65 : 1,
+                transition: "filter 0.14s ease, opacity 0.14s ease",
               }}
             />
             <div
@@ -349,7 +367,11 @@ export function TranslationTab({ pendingText, onPendingConsumed }: Props) {
             </select>
           </div>
 
-          <div style={{ flex: 1, position: "relative", minHeight: 120, display: "flex" }}>
+          <div
+            onMouseEnter={() => setDstHov(true)}
+            onMouseLeave={() => setDstHov(false)}
+            style={{ flex: 1, position: "relative", minHeight: 120, display: "flex" }}
+          >
             <textarea
               readOnly
               value={targetText}
@@ -358,6 +380,9 @@ export function TranslationTab({ pendingText, onPendingConsumed }: Props) {
                 flex: 1,
                 borderRadius: 9,
                 border: `1px solid ${C.border}`,
+                filter: dstBlurred ? "blur(7px)" : "none",
+                opacity: dstBlurred ? 0.65 : 1,
+                transition: "filter 0.14s ease, opacity 0.14s ease",
                 background: C.surface1,
                 color: C.t1,
                 padding: "12px 12px 38px 12px",

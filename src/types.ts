@@ -1,9 +1,43 @@
 export type ItemType = "text" | "image" | "link";
 export type TextClipType = "text" | "code" | "link";
 
-export type TabId = "text" | "images" | "links" | "notes" | "password" | "translation" | "emoji" | "system";
+export type TabId = "text" | "images" | "links" | "ocr" | "snippets" | "notes" | "graph" | "password" | "translation" | "emoji" | "devutils" | "system";
+export type UiMode = "compact" | "advanced";
+
+export interface Snippet {
+  id: string;
+  title: string;
+  body: string;
+  keyword: string;
+  pinned: boolean;
+  updated_at: number;
+}
+
+export interface PasteStackItem {
+  uid: string;
+  clip_type: "text" | "image";
+  text: string;
+  hash?: string;
+  dims?: string;
+}
 
 export type NoteFormat = "richtext" | "markdown";
+
+export interface NoteRevision {
+  saved_at: number;
+  title: string;
+  body: string;
+}
+
+export interface LinkedClipRef {
+  clip_id: number;
+  clip_kind: "text" | "link" | "ocr" | "image" | (string & {});
+  preview: string;
+  source_app?: string;
+  image_hash?: string;
+  linked_at: number;
+  available?: boolean;
+}
 
 export interface Note {
   id: string;
@@ -19,6 +53,10 @@ export interface Note {
   collection_id?: string | null;
   pinned: boolean;
   sort_order: number;
+  deleted_at?: number | null;
+  revisions?: NoteRevision[];
+  linked_clips?: LinkedClipRef[];
+  daily_date?: string | null;
 }
 
 export interface NotePatch {
@@ -45,6 +83,7 @@ export interface ClipboardSettings {
   /** 0 = illimité, sinon [50..50000]. */
   max_history: number;
   track_source_app: boolean;
+  excluded_apps?: string[];
 }
 
 interface BaseClip {
@@ -56,6 +95,8 @@ interface BaseClip {
   collection_id?: string | null;
   sort_order?: number;
   source_app?: string;
+  linked_note_ids?: string[];
+  origin_clip_id?: number | null;
 }
 
 export interface Collection {
@@ -75,6 +116,8 @@ export interface TextClip {
   collection_id?: string | null;
   sort_order?: number;
   source_app?: string;
+  linked_note_ids?: string[];
+  origin_clip_id?: number | null;
 }
 
 export interface ImageClip {
@@ -90,6 +133,8 @@ export interface ImageClip {
   collection_id?: string | null;
   sort_order?: number;
   source_app?: string;
+  linked_note_ids?: string[];
+  origin_clip_id?: number | null;
 }
 
 export type AnyClip = TextClip | ImageClip;
@@ -138,7 +183,26 @@ export type ThemeId =
   | "cream"
   | "sakura"
   | "mint"
-  | "cloud";
+  | "cloud"
+  | (string & {});
+
+export interface CustomTheme {
+  id: string;
+  name: string;
+  light: boolean;
+  accent: string;
+  bg: string;
+  sidebar: string;
+  surface2: string;
+  surface3: string;
+}
+
+export interface SyncSummary {
+  clips_total: number;
+  notes_total: number;
+  snippets_total: number;
+  synced_at: number;
+}
 
 export interface WindowRect {
   x: number;
@@ -167,6 +231,7 @@ export interface AppSettings {
   shortcut_capture?: string;
   shortcut_ocr?: string;
   shortcut_emoji?: string;
+  shortcut_paste_stack?: string;
   instant_paste?: boolean;
   emoji_favorites?: string[];
   emoji_recents?: string[];
@@ -175,6 +240,11 @@ export interface AppSettings {
   privacy_blur?: boolean;
   privacy_peek_on_hover?: boolean;
   encrypt_at_rest?: boolean;
+  capture_keep_window_visible?: boolean;
+  snippets?: Snippet[];
+  sync_folder?: string;
+  custom_themes?: CustomTheme[];
+  ui_mode?: UiMode;
 }
 
 export interface AppSettingsPatch {
@@ -189,6 +259,7 @@ export interface AppSettingsPatch {
   shortcut_capture?: string;
   shortcut_ocr?: string;
   shortcut_emoji?: string;
+  shortcut_paste_stack?: string;
   instant_paste?: boolean;
   emoji_favorites?: string[];
   emoji_recents?: string[];
@@ -197,6 +268,11 @@ export interface AppSettingsPatch {
   privacy_blur?: boolean;
   privacy_peek_on_hover?: boolean;
   encrypt_at_rest?: boolean;
+  capture_keep_window_visible?: boolean;
+  snippets?: Snippet[];
+  sync_folder?: string;
+  custom_themes?: CustomTheme[];
+  ui_mode?: UiMode;
 }
 
 export interface StorageStats {
@@ -224,6 +300,7 @@ export interface UpdateCheckResult {
   update_available: boolean;
   release_url: string;
   published_at: string;
+  installer_url?: string;
 }
 
 export interface BackupSummary {
@@ -310,6 +387,7 @@ export interface GpuReport {
 
 export interface MonitorInfo {
   index: number;
+  name?: string;
   width: number;
   height: number;
   scale_factor: number;
@@ -399,6 +477,8 @@ export interface SystemLiveMetrics {
   cpu_total_percent: number;
   cpu_per_core_percent: number[];
   cpu_freq_mhz: number;
+  cpu_temp_c?: number | null;
+  live_ping_ms?: number | null;
   ram_used_gb: number;
   ram_total_gb: number;
   ram_percent: number;

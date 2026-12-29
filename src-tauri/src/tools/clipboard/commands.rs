@@ -273,8 +273,16 @@ pub fn toggle_pinned(
 }
 
 #[tauri::command]
-pub fn delete_clips(app: AppHandle, state: tauri::State<'_, ClipboardState>, ids: Vec<u64>) {
+pub fn delete_clips(
+    app: AppHandle,
+    state: tauri::State<'_, ClipboardState>,
+    notes_state: tauri::State<'_, crate::tools::notes::NotesState>,
+    ids: Vec<u64>,
+) {
     let ids: HashSet<u64> = ids.into_iter().collect();
+    if ids.is_empty() {
+        return;
+    }
     let (snapshot, removed_hashes) = {
         let mut removed_hashes = Vec::new();
         let mut history = state.clips.lock().unwrap_or_else(|e| e.into_inner());
@@ -291,6 +299,43 @@ pub fn delete_clips(app: AppHandle, state: tauri::State<'_, ClipboardState>, ids
     };
     delete_unreferenced_image_files(&app, &snapshot, removed_hashes);
     save_history(&app, &snapshot);
+
+    // Conserve la trace dans les notes liées en marquant `available = false`
+    // afin que la provenance reste visible sans nœud fantôme dans le graphe.
+    let (affected_notes, notes_snapshot) = {
+        let mut notes = notes_state.notes.lock().unwrap_or_else(|e| e.into_inner());
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        let mut affected = Vec::new();
+        for note in notes.iter_mut() {
+            let mut touched = false;
+            for link in note.linked_clips.iter_mut() {
+                if ids.contains(&link.clip_id) && link.available {
+                    link.available = false;
+                    touched = true;
+                }
+            }
+            if touched {
+                note.updated_at = now_ms;
+                affected.push(note.clone());
+            }
+        }
+        let snap = if affected.is_empty() {
+            None
+        } else {
+            Some(notes.clone())
+        };
+        (affected, snap)
+    };
+
+    if let Some(snap) = notes_snapshot {
+        crate::tools::notes::storage::save_notes(&app, &snap);
+        for note in affected_notes {
+            let _ = app.emit("notes://changed", &note);
+        }
+    }
 }
 
 #[tauri::command]
@@ -332,6 +377,8 @@ pub fn add_manual_clip(app: AppHandle, state: tauri::State<'_, ClipboardState>, 
         collection_id: None,
         sort_order: 0,
         source_app: None,
+        linked_note_ids: Vec::new(),
+        origin_clip_id: None,
     };
 
     let (snapshot, removed) = {
@@ -624,6 +671,8 @@ fn insert_imported_image(
         collection_id: valid_collection.clone(),
         sort_order: 0,
         source_app: None,
+        linked_note_ids: Vec::new(),
+        origin_clip_id: None,
     };
 
     let max_history = state
@@ -894,17 +943,62 @@ pub fn set_clips_collection(
 }
 
 /// Exécute Windows OCR directement sur une image déjà stockée dans l'historique.
+/// Si `save_to_history` vaut `Some(true)` et que du texte est extrait, crée aussi
+/// un clip OCR relié à `source_clip_id` (`origin_clip_id`) dans l'historique.
 #[tauri::command]
-pub async fn ocr_image_clip(app: AppHandle, hash: String) -> ToolResult<String> {
+pub async fn ocr_image_clip(
+    app: AppHandle,
+    hash: String,
+    source_clip_id: Option<u64>,
+    save_to_history: Option<bool>,
+) -> ToolResult<String> {
     let file_path = resolve_image_path(&app, &hash)?;
-    tauri::async_runtime::spawn_blocking(move || -> ToolResult<String> {
+    let extracted = tauri::async_runtime::spawn_blocking(move || -> ToolResult<String> {
         let bytes = std::fs::read(&file_path)?;
         let img = decode_image_limited(&bytes)?;
         let rgba = img.to_rgba8();
         crate::tools::capture::commands::run_winrt_ocr(rgba)
     })
     .await
-    .map_err(|e| ToolError::Message(format!("ocr join: {e}")))?
+    .map_err(|e| ToolError::Message(format!("ocr join: {e}")))??;
+
+    let trimmed = extracted.trim().to_string();
+    if save_to_history.unwrap_or(false) && !trimmed.is_empty() {
+        let state = app.state::<ClipboardState>();
+        let max_history = state
+            .settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .max_history;
+        let (date, time) = now_date_time();
+        let clip = Clip {
+            id: next_monotonic_id(),
+            text: trimmed.clone(),
+            date,
+            time,
+            clip_type: "text".to_string(),
+            pinned: false,
+            hash: None,
+            dims: None,
+            hue: None,
+            collection_id: None,
+            sort_order: 0,
+            source_app: Some("OCR".to_string()),
+            linked_note_ids: Vec::new(),
+            origin_clip_id: source_clip_id,
+        };
+        let (snapshot, removed) = {
+            let mut history = state.clips.lock().unwrap_or_else(|e| e.into_inner());
+            history.insert(0, clip.clone());
+            let removed = truncate_history(&mut history, max_history);
+            (history.clone(), removed)
+        };
+        delete_unreferenced_image_files(&app, &snapshot, removed);
+        save_history(&app, &snapshot);
+        let _ = app.emit("clipboard://new-item", &clip);
+    }
+
+    Ok(extracted)
 }
 
 /// Copie des bytes PNG (issus de l'éditeur d'images intégré) directement dans
@@ -1086,6 +1180,8 @@ pub async fn save_edited_image(
                 collection_id,
                 sort_order: 0,
                 source_app: Some("TyroLabs Editor".into()),
+                linked_note_ids: Vec::new(),
+                origin_clip_id: Some(clip_id),
             };
 
             history.insert(0, new_clip.clone());
@@ -1290,9 +1386,336 @@ pub async fn read_clipboard_image_png() -> ToolResult<Vec<u8>> {
     .map_err(|e| ToolError::Message(format!("read_clipboard_image_png join: {e}")))?
 }
 
+/// Lit le texte brut actuellement présent dans le presse-papiers OS (utilisé pour
+/// résoudre la variable dynamique `{clipboard}` des Snippets sans prompt navigateur).
+#[tauri::command]
+pub async fn read_clipboard_text() -> ToolResult<String> {
+    tauri::async_runtime::spawn_blocking(move || -> ToolResult<String> {
+        let _io_guard = crate::tools::clipboard::clipboard_io_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        match Clipboard::new().and_then(|mut cb| cb.get_text()) {
+            Ok(txt) => Ok(txt),
+            Err(_) => Ok(String::new()),
+        }
+    })
+    .await
+    .map_err(|e| ToolError::Message(format!("read_clipboard_text join: {e}")))?
+}
+
+/// Colle directement un élément de la file séquentielle (Paste Stack) dans la fenêtre
+/// active (ou la fenêtre précédente si déclenché depuis le bouton de l'interface)
+/// sans déclencher de doublon dans le watcher.
+#[tauri::command]
+pub async fn paste_stack_paste_item(
+    app: AppHandle,
+    suppress: tauri::State<'_, SuppressState>,
+    last_ext: tauri::State<'_, crate::services::system::LastExternalWindow>,
+    clip_type: String,
+    text: Option<String>,
+    hash: Option<String>,
+    from_ui: Option<bool>,
+) -> ToolResult<()> {
+    let suppress_arc = std::sync::Arc::clone(&suppress.0);
+    let image_path = if clip_type == "image" {
+        let h = hash.ok_or_else(|| ToolError::InvalidInput("hash image manquant".into()))?;
+        Some(resolve_image_path(&app, &h)?)
+    } else {
+        None
+    };
+
+    let should_restore_prev = from_ui.unwrap_or(false);
+    let prev_hwnd = last_ext.hwnd.load(std::sync::atomic::Ordering::SeqCst);
+    let prev_pid = last_ext.pid.load(std::sync::atomic::Ordering::SeqCst);
+
+    tauri::async_runtime::spawn_blocking(move || -> ToolResult<()> {
+        {
+            let _io_guard = crate::tools::clipboard::clipboard_io_lock()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+
+            if let Some(path) = image_path {
+                let bytes = std::fs::read(&path)?;
+                let img = decode_image_limited(&bytes)?;
+                let rgba = img.to_rgba8();
+                let (w, h) = (rgba.width() as usize, rgba.height() as usize);
+                if w == 0 || h == 0 {
+                    return Err(ToolError::InvalidInput("image vide".into()));
+                }
+                let raw = rgba.into_raw();
+                let img_hash = hash_image_bytes(&raw);
+                {
+                    let mut guard = suppress_arc.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.image_hash = Some(img_hash);
+                }
+                let mut copied = false;
+                for attempt in 0..8 {
+                    if attempt > 0 {
+                        std::thread::sleep(Duration::from_millis(25));
+                    }
+                    if let Ok(mut cb) = Clipboard::new() {
+                        if cb
+                            .set_image(arboard::ImageData {
+                                width: w,
+                                height: h,
+                                bytes: std::borrow::Cow::Borrowed(&raw),
+                            })
+                            .is_ok()
+                        {
+                            copied = true;
+                            break;
+                        }
+                    }
+                }
+                if !copied {
+                    #[cfg(windows)]
+                    {
+                        if crate::tools::clipboard::win_files::write_clipboard_png_fallback(&bytes)
+                            .is_ok()
+                        {
+                            copied = true;
+                        }
+                    }
+                }
+                if !copied {
+                    suppress_arc
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .image_hash = None;
+                    return Err(ToolError::Message("copie image Paste Stack échouée".into()));
+                }
+            } else {
+                let value = text.unwrap_or_default();
+                {
+                    let mut guard = suppress_arc.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.text = Some(value.clone());
+                }
+                let mut copied = false;
+                let mut last_err = None;
+                for attempt in 0..8 {
+                    if attempt > 0 {
+                        std::thread::sleep(Duration::from_millis(25));
+                    }
+                    match Clipboard::new().and_then(|mut cb| cb.set_text(value.clone())) {
+                        Ok(()) => {
+                            copied = true;
+                            break;
+                        }
+                        Err(e) => last_err = Some(e.to_string()),
+                    }
+                }
+                if !copied {
+                    suppress_arc
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .text = None;
+                    return Err(ToolError::Message(format!(
+                        "copie texte Paste Stack: {}",
+                        last_err.unwrap_or_else(|| "presse-papiers occupé".into())
+                    )));
+                }
+            }
+
+            #[cfg(windows)]
+            {
+                let seq = crate::tools::clipboard::win_files::clipboard_sequence_number();
+                if seq != 0 {
+                    suppress_arc
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clipboard_seq = Some(seq);
+                }
+            }
+        }
+
+        #[cfg(windows)]
+        {
+            if should_restore_prev && prev_hwnd != 0 && prev_pid != 0 {
+                let tmp = crate::services::system::LastExternalWindow::default();
+                tmp.hwnd.store(prev_hwnd, std::sync::atomic::Ordering::SeqCst);
+                tmp.pid.store(prev_pid, std::sync::atomic::Ordering::SeqCst);
+                if crate::services::system::focus_last_external_window(&tmp) {
+                    crate::services::system::send_ctrl_v();
+                }
+            } else {
+                // Attend le relâchement physique des touches du raccourci (Alt+Shift+V)
+                // afin que l'appli cible reçoive bien un Ctrl+V propre et non Ctrl+Alt+Maj+V.
+                crate::services::system::wait_for_hotkey_release(650);
+                std::thread::sleep(Duration::from_millis(25));
+                crate::services::system::send_ctrl_v();
+            }
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| ToolError::Message(format!("paste_stack_paste_item join: {e}")))?
+}
+
+/// Ouvre une image de l'historique dans une fenêtre flottante sans bordure toujours
+/// au premier plan (*Pin to Screen*, façon Snipaste).
+#[tauri::command]
+pub fn open_pinned_image(
+    app: AppHandle,
+    state: tauri::State<'_, ClipboardState>,
+    clip_id: u64,
+) -> ToolResult<()> {
+    let label = format!("pin-{clip_id}");
+    if let Some(existing) = app.get_webview_window(&label) {
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return Ok(());
+    }
+
+    let (img_w, img_h) = {
+        let clips = state.clips.lock().unwrap_or_else(|e| e.into_inner());
+        let clip = clips
+            .iter()
+            .find(|c| c.id == clip_id && c.clip_type == "image")
+            .ok_or_else(|| ToolError::NotFound("image introuvable".into()))?;
+        clip.dims
+            .as_deref()
+            .and_then(|d| {
+                let mut parts = d.split(['×', 'x', 'X']);
+                let w = parts.next()?.trim().parse::<f64>().ok()?;
+                let h = parts.next()?.trim().parse::<f64>().ok()?;
+                Some((w, h))
+            })
+            .unwrap_or((420.0, 320.0))
+    };
+
+    // Dimensionne la fenêtre proportionnellement (max 680×500, min 180×120).
+    let max_w = 680.0_f64;
+    let max_h = 500.0_f64;
+    let scale = (max_w / img_w.max(1.0)).min(max_h / img_h.max(1.0)).min(1.0);
+    let win_w = (img_w * scale).clamp(180.0, max_w).round();
+    let win_h = (img_h * scale).clamp(120.0, max_h).round();
+
+    let url = format!("/pin?clipId={clip_id}");
+    let pin_win = tauri::WebviewWindowBuilder::new(
+        &app,
+        &label,
+        tauri::WebviewUrl::App(url.into()),
+    )
+    .title("TyroLabs — Épinglé")
+    .inner_size(win_w, win_h)
+    .min_inner_size(140.0, 100.0)
+    .center()
+    .decorations(false)
+    .resizable(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .visible(true)
+    .build()?;
+
+    if let Some(app_icon) = crate::services::tray::load_app_icon() {
+        let _ = pin_win.set_icon(app_icon);
+    }
+
+    Ok(())
+}
+
+fn encode_qr_png_bytes(text: &str) -> ToolResult<Vec<u8>> {
+    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+    use image::{ExtendedColorType, ImageEncoder};
+    use qrcode::{Color, QrCode};
+
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err(ToolError::InvalidInput("texte vide pour le QR Code".into()));
+    }
+    if trimmed.len() > 2400 {
+        return Err(ToolError::InvalidInput(
+            "texte trop long pour un QR Code (max 2400 caractères)".into(),
+        ));
+    }
+
+    let code = QrCode::new(trimmed.as_bytes())
+        .map_err(|e| ToolError::InvalidInput(format!("QR Code impossible: {e}")))?;
+    let width_mods = code.width();
+    let quiet = 4usize;
+    let scale = if width_mods > 60 { 5usize } else { 8usize };
+    let total_px = ((width_mods + quiet * 2) * scale) as u32;
+
+    let mut rgba = vec![255u8; (total_px as usize) * (total_px as usize) * 4];
+    for my in 0..width_mods {
+        for mx in 0..width_mods {
+            if code[(mx, my)] == Color::Dark {
+                let start_x = (mx + quiet) * scale;
+                let start_y = (my + quiet) * scale;
+                for dy in 0..scale {
+                    let row = (start_y + dy) * (total_px as usize);
+                    for dx in 0..scale {
+                        let idx = (row + start_x + dx) * 4;
+                        rgba[idx] = 17;
+                        rgba[idx + 1] = 24;
+                        rgba[idx + 2] = 39;
+                        rgba[idx + 3] = 255;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    PngEncoder::new_with_quality(&mut out, CompressionType::Fast, FilterType::NoFilter)
+        .write_image(&rgba, total_px, total_px, ExtendedColorType::Rgba8)
+        .map_err(|e| ToolError::Message(format!("QR PNG encode: {e}")))?;
+    Ok(out)
+}
+
+fn decode_qr_from_bytes(bytes: &[u8]) -> ToolResult<Vec<String>> {
+    let dyn_img = decode_image_limited(bytes)?;
+    let luma = dyn_img.to_luma8();
+    let mut prepared = rqrr::PreparedImage::prepare(luma);
+    let grids = prepared.detect_grids();
+    let mut results = Vec::new();
+    for grid in grids {
+        if let Ok((_meta, content)) = grid.decode() {
+            let trimmed = content.trim().to_string();
+            if !trimmed.is_empty() && !results.contains(&trimmed) {
+                results.push(trimmed);
+            }
+        }
+    }
+    Ok(results)
+}
+
+/// Génère un QR Code PNG haute netteté 100 % hors-ligne.
+#[tauri::command]
+pub async fn generate_qr_png(text: String) -> ToolResult<Vec<u8>> {
+    tauri::async_runtime::spawn_blocking(move || encode_qr_png_bytes(&text))
+        .await
+        .map_err(|e| ToolError::Message(format!("generate_qr_png join: {e}")))?
+}
+
+/// Décode un ou plusieurs QR Codes depuis une image de l'historique (100 % hors-ligne).
+#[tauri::command]
+pub async fn decode_qr_from_clip(
+    app: AppHandle,
+    state: tauri::State<'_, ClipboardState>,
+    clip_id: u64,
+) -> ToolResult<Vec<String>> {
+    let hash = {
+        let clips = state.clips.lock().unwrap_or_else(|e| e.into_inner());
+        clips
+            .iter()
+            .find(|c| c.id == clip_id && c.clip_type == "image")
+            .and_then(|c| c.hash.clone())
+            .ok_or_else(|| ToolError::NotFound("image introuvable".into()))?
+    };
+    let path = resolve_image_path(&app, &hash)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let bytes = std::fs::read(&path)?;
+        decode_qr_from_bytes(&bytes)
+    })
+    .await
+    .map_err(|e| ToolError::Message(format!("decode_qr_from_clip join: {e}")))?
+}
+
 #[cfg(test)]
 mod tests {
-    use super::is_forbidden_ip;
+    use super::{decode_qr_from_bytes, encode_qr_png_bytes, is_forbidden_ip};
     use std::net::IpAddr;
 
     #[test]
@@ -1308,5 +1731,14 @@ mod tests {
         assert!(is_forbidden_ip("fc00::1".parse::<IpAddr>().unwrap()));
         assert!(!is_forbidden_ip("1.1.1.1".parse::<IpAddr>().unwrap()));
         assert!(!is_forbidden_ip("8.8.8.8".parse::<IpAddr>().unwrap()));
+    }
+
+    #[test]
+    fn qr_encode_and_decode_roundtrip() {
+        let payload = "https://github.com/Tyyyros/TyroLabs";
+        let png = encode_qr_png_bytes(payload).expect("encode QR PNG");
+        assert!(png.starts_with(&[137, 80, 78, 71]));
+        let decoded = decode_qr_from_bytes(&png).expect("decode QR PNG");
+        assert_eq!(decoded, vec![payload.to_string()]);
     }
 }

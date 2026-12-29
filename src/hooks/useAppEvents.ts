@@ -33,39 +33,47 @@ export function useTauriAppEvents({
   onCaptureDone,
   onOcrDone,
   onOcrError,
+  onColorPicked,
   onTrayCaptureNormal,
   onTrayCaptureDelayed,
   onTrayCaptureOcr,
   onBackupRestored,
+  onEditorSendToNote,
 }: {
   onOpenSettings: () => void;
   onCaptureDone: () => void;
-  onOcrDone: (count: number) => void;
+  onOcrDone: (count: number, clipId?: number) => void;
   onOcrError: (kind: "empty" | "failed", message?: string) => void;
+  onColorPicked?: (color: string, clipId?: number) => void;
   onTrayCaptureNormal: () => void;
   onTrayCaptureDelayed: () => void;
   onTrayCaptureOcr: () => void;
   onBackupRestored?: () => void;
+  onEditorSendToNote?: (clipId: number) => void;
 }) {
   const handlersRef = useRef({
     onOpenSettings,
     onCaptureDone,
     onOcrDone,
     onOcrError,
+    onColorPicked,
     onTrayCaptureNormal,
     onTrayCaptureDelayed,
     onTrayCaptureOcr,
     onBackupRestored,
+    onEditorSendToNote,
   });
   handlersRef.current = {
     onOpenSettings,
     onCaptureDone,
     onOcrDone,
     onOcrError,
+    onColorPicked,
     onTrayCaptureNormal,
     onTrayCaptureDelayed,
     onTrayCaptureOcr,
     onBackupRestored,
+    onEditorSendToNote,
   };
 
   useEffect(() => {
@@ -83,14 +91,22 @@ export function useTauriAppEvents({
 
     bind<void>("open-settings", () => handlersRef.current.onOpenSettings());
     bind<void>("capture://done", () => handlersRef.current.onCaptureDone());
-    bind<{ count: number }>("capture://ocr-done", (p) => handlersRef.current.onOcrDone(p.count));
+    bind<{ count: number; clip_id?: number }>("capture://ocr-done", (p) =>
+      handlersRef.current.onOcrDone(p.count, p.clip_id),
+    );
     bind<{ kind: "empty" | "failed"; message?: string }>("capture://ocr-error", (p) =>
       handlersRef.current.onOcrError(p.kind, p.message),
+    );
+    bind<{ color: string; clip_id?: number }>("capture://color-picked", (p) =>
+      handlersRef.current.onColorPicked?.(p.color, p.clip_id),
     );
     bind<void>("tray://capture-normal", () => handlersRef.current.onTrayCaptureNormal());
     bind<void>("tray://capture-delayed", () => handlersRef.current.onTrayCaptureDelayed());
     bind<void>("tray://capture-ocr", () => handlersRef.current.onTrayCaptureOcr());
     bind<void>("app://backup-restored", () => handlersRef.current.onBackupRestored?.());
+    bind<number>("editor://send-to-note", (clipId) =>
+      handlersRef.current.onEditorSendToNote?.(clipId),
+    );
 
     return () => {
       cancelled = true;
@@ -106,26 +122,42 @@ export function useGlobalShortcuts({
   captureShortcut,
   ocrShortcut,
   emojiShortcut,
+  pasteStackShortcut,
   onToggleWindow,
   onCapture,
   onOcrCapture,
   onEmojiShortcut,
+  onPasteStackNext,
 }: {
   toggleShortcut: string;
   captureShortcut: string;
   ocrShortcut: string;
   emojiShortcut: string;
+  pasteStackShortcut: string;
   onToggleWindow: () => void;
   onCapture: () => void;
   onOcrCapture: () => void;
   onEmojiShortcut: () => void;
+  onPasteStackNext: () => void;
 }) {
   const [capturePulse, setCapturePulse] = useState(0);
 
   // Stocke les handlers dans une ref afin que changer de langue ne désenregistre
   // ni ne ré-enregistre les raccourcis globaux.
-  const callbacksRef = useRef({ onToggleWindow, onCapture, onOcrCapture, onEmojiShortcut });
-  callbacksRef.current = { onToggleWindow, onCapture, onOcrCapture, onEmojiShortcut };
+  const callbacksRef = useRef({
+    onToggleWindow,
+    onCapture,
+    onOcrCapture,
+    onEmojiShortcut,
+    onPasteStackNext,
+  });
+  callbacksRef.current = {
+    onToggleWindow,
+    onCapture,
+    onOcrCapture,
+    onEmojiShortcut,
+    onPasteStackNext,
+  };
 
   useEffect(() => {
     const registeredShortcuts: string[] = [];
@@ -149,14 +181,20 @@ export function useGlobalShortcuts({
     });
     addEntry(ocrShortcut, () => callbacksRef.current.onOcrCapture());
     addEntry(emojiShortcut, () => callbacksRef.current.onEmojiShortcut());
+    addEntry(pasteStackShortcut, () => callbacksRef.current.onPasteStackNext());
 
     // Sérialise unregister → register dans une queue globale pour éliminer les races.
+    const lastFiredByKey = new Map<string, number>();
     shortcutOpQueue = shortcutOpQueue.then(async () => {
       for (const entry of entries) {
         if (cancelled) break;
         try {
           await register(entry.key, (event) => {
             if (event.state === "Pressed") {
+              const now = Date.now();
+              const prev = lastFiredByKey.get(entry.key) ?? 0;
+              if (now - prev < 280) return; // Anti-rebond key-repeat OS
+              lastFiredByKey.set(entry.key, now);
               entry.handler();
             }
           });
@@ -182,7 +220,7 @@ export function useGlobalShortcuts({
         }
       });
     };
-  }, [toggleShortcut, captureShortcut, ocrShortcut, emojiShortcut]);
+  }, [toggleShortcut, captureShortcut, ocrShortcut, emojiShortcut, pasteStackShortcut]);
 
   return capturePulse;
 }

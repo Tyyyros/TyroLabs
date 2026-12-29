@@ -21,6 +21,10 @@ interface Props {
   onToggleTag: (tag: string) => void;
   onClearTags: () => void;
   totalCount: number;
+  trashCount: number;
+  viewingTrash: boolean;
+  onSelectTrash: () => void;
+  onOpenDailyNote?: () => void;
 }
 
 export function NotesSidebar({
@@ -36,6 +40,10 @@ export function NotesSidebar({
   onToggleTag,
   onClearTags,
   totalCount,
+  trashCount,
+  viewingTrash,
+  onSelectTrash,
+  onOpenDailyNote,
 }: Props) {
   const theme = useTheme();
   const { t } = useI18n();
@@ -53,6 +61,49 @@ export function NotesSidebar({
         overflowY: "auto",
       }}
     >
+      {onOpenDailyNote && (
+        <div style={{ padding: "10px 10px 2px" }}>
+          <button
+            type="button"
+            onClick={onOpenDailyNote}
+            title={t("notes.daily.shortcut")}
+            style={{
+              width: "100%",
+              padding: "7px 9px",
+              borderRadius: 8,
+              border: `1px solid ${hexToRgba(theme.accent, 0.35)}`,
+              background: hexToRgba(theme.accent, 0.1),
+              color: theme.accent,
+              fontSize: 11.5,
+              fontWeight: 600,
+              fontFamily: theme.fontUI,
+              cursor: "pointer",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 6,
+            }}
+          >
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6, overflow: "hidden" }}>
+              <Ic.Calendar width={13} height={13} strokeWidth={2} style={{ flexShrink: 0 }} />
+              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {t("notes.daily.button")}
+              </span>
+            </span>
+            <span
+              style={{
+                fontSize: 9,
+                fontFamily: theme.fontMono,
+                opacity: 0.72,
+                flexShrink: 0,
+              }}
+            >
+              Ctrl+J
+            </span>
+          </button>
+        </div>
+      )}
+
       <Section label={t("notes.section.collections")} action={
         <button
           onClick={onCreateCollection}
@@ -65,7 +116,7 @@ export function NotesSidebar({
         <SidebarItem
           label={t("notes.collections.all")}
           icon={<Ic.Note width={13} height={13} />}
-          active={activeCollectionId === null}
+          active={!viewingTrash && activeCollectionId === null}
           onClick={() => onSelectCollection(null)}
           count={totalCount}
         />
@@ -73,7 +124,7 @@ export function NotesSidebar({
           <CollectionRow
             key={c.id}
             collection={c}
-            active={activeCollectionId === c.id}
+            active={!viewingTrash && activeCollectionId === c.id}
             count={collectionCounts[c.id] ?? 0}
             onSelect={() => onSelectCollection(c.id)}
             onRename={(name) => onRenameCollection(c.id, name)}
@@ -126,6 +177,16 @@ export function NotesSidebar({
           </div>
         )}
       </Section>
+
+      <div style={{ marginTop: "auto", borderTop: `1px solid ${C.borderDim}`, padding: "6px 0" }}>
+        <SidebarItem
+          label={t("notes.trash.title")}
+          icon={<Ic.Trash width={13} height={13} />}
+          active={viewingTrash}
+          onClick={onSelectTrash}
+          count={trashCount}
+        />
+      </div>
 
       <ConfirmationModal
         open={!!deleteConfirmId}

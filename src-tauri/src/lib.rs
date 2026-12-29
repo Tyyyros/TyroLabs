@@ -11,6 +11,7 @@ use crate::services::app_settings;
 use crate::services::backup;
 use crate::services::hardware::{self, SystemLiveState};
 use crate::services::maintenance;
+use crate::services::sync;
 use crate::services::system::{self, LastExternalWindow};
 use crate::services::tray;
 use crate::tools::capture::{self, CaptureState};
@@ -63,11 +64,18 @@ pub fn run() {
             hardware::get_system_hardware_report,
             hardware::get_system_live_metrics,
             hardware::export_system_report_json,
+            hardware::net_dns_lookup,
+            hardware::net_tcp_check,
+            hardware::net_ping_host,
             // services/maintenance : stats disque, purge, orphelins & vérificateur MAJ
             maintenance::get_storage_stats,
             maintenance::purge_old_images,
             maintenance::cleanup_orphan_media,
             maintenance::check_for_updates,
+            maintenance::download_and_install_update,
+            // services/sync : synchronisation multi-PC chiffrée par dossier local
+            sync::select_sync_folder,
+            sync::sync_folder_now,
             // services/backup : export/import complet .zip (dialogues pilotés côté Rust)
             backup::export_backup_zip,
             backup::import_backup_zip,
@@ -96,6 +104,11 @@ pub fn run() {
             clipboard::open_image_editor,
             clipboard::get_editor_clip_id,
             clipboard::read_clipboard_image_png,
+            clipboard::read_clipboard_text,
+            clipboard::paste_stack_paste_item,
+            clipboard::open_pinned_image,
+            clipboard::generate_qr_png,
+            clipboard::decode_qr_from_clip,
             clipboard::start_native_image_drag,
             clipboard::import_image_from_bytes,
             clipboard::import_image_from_url,
@@ -110,11 +123,16 @@ pub fn run() {
             capture::cancel_capture,
             capture::save_capture_area,
             capture::ocr_capture_area,
+            capture::complete_eyedropper,
             // tools/notes
             notes::get_notes,
             notes::create_note,
             notes::update_note,
             notes::delete_note,
+            notes::restore_note,
+            notes::permanently_delete_note,
+            notes::empty_notes_trash,
+            notes::restore_note_revision,
             notes::set_notes_collection,
             notes::get_note_collections,
             notes::create_note_collection,
@@ -125,6 +143,12 @@ pub fn run() {
             notes::get_note_asset_path,
             notes::get_notes_assets_dir,
             notes::export_note_to_markdown_file,
+            notes::export_note_to_html_file,
+            notes::open_sticky_note,
+            notes::link_clip_to_note,
+            notes::unlink_clip_from_note,
+            notes::open_or_create_daily_note,
+            notes::send_editor_clip_to_note,
             // tools/password
             password::generate_password,
             password::generate_passphrase,
@@ -142,7 +166,25 @@ pub fn run() {
             // Migration unique des collections unifiées avant chargement des 3 silos.
             migrate_unified_collections(app.handle());
 
-            let history = load_history(app.handle());
+            let mut history = load_history(app.handle());
+            let notes_list = load_notes(app.handle());
+            // Réconcilie les références clip -> notes après purge auto 30j de la corbeille.
+            {
+                let valid_note_ids: std::collections::HashSet<&str> =
+                    notes_list.iter().map(|n| n.id.as_str()).collect();
+                let mut clips_reconciled = false;
+                for clip in &mut history {
+                    let before = clip.linked_note_ids.len();
+                    clip.linked_note_ids
+                        .retain(|nid| valid_note_ids.contains(nid.as_str()));
+                    if clip.linked_note_ids.len() != before {
+                        clips_reconciled = true;
+                    }
+                }
+                if clips_reconciled {
+                    crate::tools::clipboard::storage::save_history(app.handle(), &history);
+                }
+            }
             let initial_image_hashes: Vec<String> =
                 history.iter().filter_map(|c| c.hash.clone()).collect();
             let settings = load_settings(app.handle());
@@ -158,7 +200,6 @@ pub fn run() {
             });
             app.manage(CaptureState::default());
 
-            let notes_list = load_notes(app.handle());
             let note_collections = load_note_collections(app.handle());
             app.manage(NotesState {
                 notes: Mutex::new(notes_list),
@@ -259,7 +300,7 @@ pub fn run() {
                 }
             }
 
-            let _ = tauri::WebviewWindowBuilder::new(
+            let capture_win = tauri::WebviewWindowBuilder::new(
                 app,
                 "capture",
                 tauri::WebviewUrl::App("/capture".into()),
@@ -268,11 +309,31 @@ pub fn run() {
             .position(0.0, 0.0)
             .transparent(true)
             .decorations(false)
+            .shadow(false)
             .always_on_top(true)
             .skip_taskbar(true)
             .resizable(false)
             .visible(false)
             .build()?;
+
+            #[cfg(windows)]
+            unsafe {
+                use windows::core::BOOL;
+                use windows::Win32::Foundation::HWND;
+                use windows::Win32::Graphics::Dwm::{
+                    DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED,
+                };
+                if let Ok(tauri_hwnd) = capture_win.hwnd() {
+                    let hwnd = HWND(tauri_hwnd.0 as _);
+                    let disable = BOOL::from(true);
+                    let _ = DwmSetWindowAttribute(
+                        hwnd,
+                        DWMWA_TRANSITIONS_FORCEDISABLED,
+                        &disable as *const _ as *const std::ffi::c_void,
+                        std::mem::size_of::<BOOL>() as u32,
+                    );
+                }
+            }
 
             Ok(())
         })

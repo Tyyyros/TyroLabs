@@ -53,6 +53,10 @@ function urlInfo(value: string, assumedScheme = false): LinkInfo | null {
   }
 }
 
+export function isLinkText(text: string): boolean {
+  return getLinkInfo(text).isLinkLike;
+}
+
 export function getLinkInfo(text: string): LinkInfo {
   const value = text.trim();
   if (!value) {

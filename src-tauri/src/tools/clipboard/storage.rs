@@ -155,7 +155,8 @@ pub fn save_settings(app: &AppHandle, settings: &ClipboardSettings) {
     SETTINGS_SAVER.enqueue(app, STORE_FILE, SETTINGS_KEY, settings.clone());
 }
 
-/// Truncate history while preserving grouped (permanent) items.
+/// Truncate history while preserving grouped (permanent), note-linked,
+/// and OCR-origin items.
 /// `max_history == 0` disables truncation (unlimited history).
 /// Returns the list of hashes for images that were removed.
 pub fn truncate_history(history: &mut Vec<Clip>, max_history: usize) -> Vec<String> {
@@ -164,9 +165,18 @@ pub fn truncate_history(history: &mut Vec<Clip>, max_history: usize) -> Vec<Stri
         return removed_hashes;
     }
 
-    let (mut ungrouped, grouped): (Vec<_>, Vec<_>) = std::mem::take(history)
+    let protected_origin_ids: std::collections::HashSet<u64> = history
+        .iter()
+        .filter_map(|c| c.origin_clip_id)
+        .collect();
+
+    let (mut ungrouped, protected): (Vec<_>, Vec<_>) = std::mem::take(history)
         .into_iter()
-        .partition(|c| c.collection_id.is_none());
+        .partition(|c| {
+            c.collection_id.is_none()
+                && c.linked_note_ids.is_empty()
+                && !protected_origin_ids.contains(&c.id)
+        });
 
     if ungrouped.len() > max_history {
         let removed = ungrouped.split_off(max_history);
@@ -178,9 +188,9 @@ pub fn truncate_history(history: &mut Vec<Clip>, max_history: usize) -> Vec<Stri
     }
 
     *history = ungrouped;
-    for g in grouped {
-        if !history.iter().any(|c| c.id == g.id) {
-            history.push(g);
+    for p in protected {
+        if !history.iter().any(|c| c.id == p.id) {
+            history.push(p);
         }
     }
 
@@ -595,5 +605,40 @@ mod tests {
         let decoded = image::load_from_memory(&bytes).expect("decodes cleanly");
         assert!(decoded.width() <= 360 && decoded.height() <= 240);
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn truncate_history_preserves_note_linked_and_ocr_origin_clips() {
+        use crate::models::Clip;
+        let make = |id: u64, linked: bool, origin: Option<u64>| Clip {
+            id,
+            text: format!("clip {id}"),
+            date: "01/01".into(),
+            time: "10:00".into(),
+            clip_type: "text".into(),
+            pinned: false,
+            hash: None,
+            dims: None,
+            hue: None,
+            collection_id: None,
+            sort_order: 0,
+            source_app: None,
+            linked_note_ids: if linked { vec!["note_1".into()] } else { vec![] },
+            origin_clip_id: origin,
+        };
+        let mut history = vec![
+            make(1, false, Some(4)), // OCR referencing clip 4
+            make(2, false, None),
+            make(3, true, None),     // linked to a note
+            make(4, false, None),    // target of origin_clip_id
+            make(5, false, None),    // should be truncated
+        ];
+        super::truncate_history(&mut history, 2);
+        let ids: Vec<u64> = history.iter().map(|c| c.id).collect();
+        assert!(ids.contains(&1));
+        assert!(ids.contains(&2));
+        assert!(ids.contains(&3), "note-linked clip must be preserved");
+        assert!(ids.contains(&4), "origin target clip must be preserved");
+        assert!(!ids.contains(&5), "old unlinked clip should be truncated");
     }
 }

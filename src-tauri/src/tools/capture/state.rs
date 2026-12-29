@@ -16,6 +16,7 @@ pub enum CaptureMode {
     #[default]
     Image,
     Ocr,
+    Eyedropper,
 }
 
 #[derive(Clone, Serialize)]

@@ -9,10 +9,19 @@ interface Props {
   onClose: () => void;
   notes: Note[];
   onPick: (noteId: string) => void;
-  onCreate: () => void;
+  onCreate?: () => void;
+  onPickDaily?: () => void;
+  titleOverride?: string;
 }
 
-export function NotePickerModal({ onClose, notes, onPick, onCreate }: Props) {
+export function NotePickerModal({
+  onClose,
+  notes,
+  onPick,
+  onCreate,
+  onPickDaily,
+  titleOverride,
+}: Props) {
   const theme = useTheme();
   const { t } = useI18n();
   const [search, setSearch] = useState("");
@@ -76,7 +85,7 @@ export function NotePickerModal({ onClose, notes, onPick, onCreate }: Props) {
           }}
         >
           <div style={{ fontSize: 13, fontWeight: 600, color: theme.accent }}>
-            {t("notePicker.title")}
+            {titleOverride ?? t("notePicker.title")}
           </div>
           <button
             onClick={onClose}
@@ -129,6 +138,34 @@ export function NotePickerModal({ onClose, notes, onPick, onCreate }: Props) {
           </div>
         </div>
 
+        {/* Note du jour (accès prioritaire 1-clic) */}
+        {onPickDaily && (
+          <div style={{ padding: "0 12px 6px" }}>
+            <button
+              type="button"
+              onClick={onPickDaily}
+              style={{
+                width: "100%",
+                padding: "8px 11px",
+                borderRadius: 8,
+                border: `1px solid ${hexToRgba(theme.accent, 0.4)}`,
+                background: hexToRgba(theme.accent, 0.12),
+                color: theme.accent,
+                cursor: "pointer",
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                fontSize: 12.5,
+                fontWeight: 600,
+                fontFamily: theme.fontUI,
+              }}
+            >
+              <Ic.Calendar width={14} height={14} strokeWidth={2} />
+              <span>{t("notePicker.dailyNote")}</span>
+            </button>
+          </div>
+        )}
+
         {/* List */}
         <div style={{ flex: 1, overflowY: "auto", padding: "4px 8px 8px" }}>
           {filtered.length === 0 ? (
@@ -154,31 +191,33 @@ export function NotePickerModal({ onClose, notes, onPick, onCreate }: Props) {
         </div>
 
         {/* Create */}
-        <div
-          style={{
-            borderTop: `1px solid ${C.border}`,
-            padding: 8,
-          }}
-        >
-          <button
-            onClick={onCreate}
+        {onCreate && (
+          <div
             style={{
-              width: "100%",
-              padding: "10px 14px",
-              background: theme.accent,
-              color: "#fff",
-              border: "none",
-              borderRadius: 8,
-              cursor: "pointer",
-              fontSize: 13,
-              fontWeight: 600,
-              fontFamily: theme.fontUI,
-              letterSpacing: 0.2,
+              borderTop: `1px solid ${C.border}`,
+              padding: 8,
             }}
           >
-            {t("notePicker.create")}
-          </button>
-        </div>
+            <button
+              onClick={onCreate}
+              style={{
+                width: "100%",
+                padding: "10px 14px",
+                background: theme.accent,
+                color: "#fff",
+                border: "none",
+                borderRadius: 8,
+                cursor: "pointer",
+                fontSize: 13,
+                fontWeight: 600,
+                fontFamily: theme.fontUI,
+                letterSpacing: 0.2,
+              }}
+            >
+              {t("notePicker.create")}
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

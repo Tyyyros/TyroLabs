@@ -27,6 +27,7 @@ interface Props {
   onSelect: (id: number, e: React.MouseEvent, list: ImageClip[]) => void;
   privacyBlur?: boolean;
   privacyPeek?: boolean;
+  activeNoteIds?: Set<string>;
 }
 
 export const ImagesTab = memo(function ImagesTab({
@@ -37,6 +38,7 @@ export const ImagesTab = memo(function ImagesTab({
   onSelect,
   privacyBlur = false,
   privacyPeek = true,
+  activeNoteIds,
 }: Props) {
   const theme = useTheme();
   const { t } = useI18n();
@@ -159,6 +161,11 @@ export const ImagesTab = memo(function ImagesTab({
                   theme={theme}
                   privacyBlur={privacyBlur}
                   privacyPeek={privacyPeek}
+                  linkedNoteCount={
+                    activeNoteIds && img.linked_note_ids?.length
+                      ? img.linked_note_ids.filter((id) => activeNoteIds.has(id)).length
+                      : 0
+                  }
                 />
               ))}
             </div>
@@ -179,6 +186,7 @@ const ImgRow = memo(function ImgRow({
   theme,
   privacyBlur,
   privacyPeek,
+  linkedNoteCount,
 }: {
   img: ImageClip;
   index: number;
@@ -189,6 +197,7 @@ const ImgRow = memo(function ImgRow({
   theme: Theme;
   privacyBlur: boolean;
   privacyPeek: boolean;
+  linkedNoteCount: number;
 }) {
   const [hov, setHov] = useState(false);
   const isBlurred = privacyBlur && !(privacyPeek && hov);
@@ -349,6 +358,20 @@ const ImgRow = memo(function ImgRow({
           }}
         >
           <span>{img.dims}</span>
+          {linkedNoteCount > 0 && (
+            <span
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 2,
+                color: theme.accent,
+                fontWeight: 700,
+              }}
+            >
+              <Ic.Note width={9} height={9} strokeWidth={2.2} />
+              {linkedNoteCount}
+            </span>
+          )}
           <span>
             {img.date} {img.time}
           </span>

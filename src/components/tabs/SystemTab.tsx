@@ -1,5 +1,7 @@
 import {
+  createContext,
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -32,7 +34,11 @@ type PublicIpStatus = "loading" | "ok" | "error";
 interface SystemTabProps {
   active: boolean;
   fire: (msg: string) => void;
+  privacyBlur?: boolean;
+  privacyPeek?: boolean;
 }
+
+const SysPrivacyContext = createContext({ blur: false, peek: true });
 
 const MAX_HISTORY_SAMPLES = 30;
 const LIVE_POLL_MS = 1500;
@@ -49,7 +55,13 @@ function tempColor(c: number, accent: string): string {
   return accent;
 }
 
-export function SystemTab({ active, fire }: SystemTabProps) {
+function pingColor(ms: number): string {
+  if (ms >= 90) return "#EF4444";
+  if (ms >= 40) return "#F59E0B";
+  return "#10B981";
+}
+
+export function SystemTab({ active, fire, privacyBlur = false, privacyPeek = true }: SystemTabProps) {
   const theme = useTheme();
   const { t, lang } = useI18n();
   const [report, setReport] = useState<SystemHardwareReport | null>(null);
@@ -65,7 +77,31 @@ export function SystemTab({ active, fire }: SystemTabProps) {
   const [windowFocused, setWindowFocused] = useState(() =>
     typeof document !== "undefined" ? document.hasFocus() : true,
   );
+  const [liveFps, setLiveFps] = useState<number | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+
+  // Mesure FPS temps réel (requestAnimationFrame uniquement quand l'onglet Système est visible & focus)
+  useEffect(() => {
+    if (!active || !windowFocused) {
+      setLiveFps(null);
+      return;
+    }
+    let rafId = 0;
+    let frames = 0;
+    let startTs = performance.now();
+    const tick = (now: number) => {
+      frames += 1;
+      const elapsed = now - startTs;
+      if (elapsed >= 750) {
+        setLiveFps(Math.round((frames * 1000) / elapsed));
+        frames = 0;
+        startTs = now;
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [active, windowFocused]);
 
   // 0 % CPU dès qu'on quitte l'onglet ou que la fenêtre perd le focus
   useEffect(() => {
@@ -251,8 +287,15 @@ export function SystemTab({ active, fire }: SystemTabProps) {
   const cpuPct = live?.cpu_total_percent ?? 0;
   const ramPct = live?.ram_percent ?? 0;
   const primarySensor = live?.gpu_sensors[0] ?? null;
+  const [hostHov, setHostHov] = useState(false);
+  const hostBlurred = privacyBlur && !(privacyPeek && hostHov);
+  const sysPrivacy = useMemo(
+    () => ({ blur: privacyBlur, peek: privacyPeek }),
+    [privacyBlur, privacyPeek],
+  );
 
   return (
+    <SysPrivacyContext.Provider value={sysPrivacy}>
     <div
       style={{
         flex: 1,
@@ -284,6 +327,8 @@ export function SystemTab({ active, fire }: SystemTabProps) {
           </span>
           {report?.network_os.hostname && (
             <span
+              onMouseEnter={() => setHostHov(true)}
+              onMouseLeave={() => setHostHov(false)}
               style={{
                 fontFamily: theme.fontMono,
                 fontSize: 10.5,
@@ -293,6 +338,9 @@ export function SystemTab({ active, fire }: SystemTabProps) {
                 background: C.surface2,
                 border: `1px solid ${C.borderDim}`,
                 whiteSpace: "nowrap",
+                filter: hostBlurred ? "blur(5px)" : "none",
+                opacity: hostBlurred ? 0.6 : 1,
+                transition: "filter 0.14s ease, opacity 0.14s ease",
               }}
             >
               {report.network_os.hostname}
@@ -395,7 +443,10 @@ export function SystemTab({ active, fire }: SystemTabProps) {
         </div>
       </div>
 
-      {/* Vue d'ensemble unique en grille de cartes (zéro sous-onglet) */}
+      {/* Bandeau Diagnostic réseau (juste sous le bandeau Informations système) */}
+      <NetworkDiagBanner livePingMs={live?.live_ping_ms ?? null} />
+
+      {/* Vue d'ensemble harmonisée : grille 6 cartes alignées */}
       <div
         style={{
           flex: 1,
@@ -431,7 +482,7 @@ export function SystemTab({ active, fire }: SystemTabProps) {
               display: "grid",
               gridTemplateColumns: "repeat(auto-fit, minmax(290px, 1fr))",
               gap: 10,
-              alignItems: "start",
+              alignItems: "stretch",
             }}
           >
             {/* 1. PROCESSEUR */}
@@ -439,16 +490,50 @@ export function SystemTab({ active, fire }: SystemTabProps) {
               icon={<Ic.Cpu width={14} height={14} />}
               title={t("sys.nav.cpu")}
               right={
-                <span
-                  style={{
-                    fontFamily: theme.fontMono,
-                    fontSize: 12.5,
-                    fontWeight: 700,
-                    color: loadColor(cpuPct, theme.accent),
-                  }}
-                >
-                  {live ? `${Math.round(cpuPct)}%` : "…"}
-                </span>
+                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  <span
+                    style={{
+                      fontFamily: theme.fontMono,
+                      fontSize: 12.5,
+                      fontWeight: 700,
+                      color: loadColor(cpuPct, theme.accent),
+                    }}
+                  >
+                    {live ? `${Math.round(cpuPct)}%` : "…"}
+                  </span>
+                  {live?.cpu_temp_c != null ? (
+                    <span
+                      style={{
+                        fontFamily: theme.fontMono,
+                        fontSize: 11.5,
+                        fontWeight: 700,
+                        color: tempColor(live.cpu_temp_c, theme.accent),
+                        padding: "1px 5px",
+                        borderRadius: 5,
+                        background: hexToRgba(tempColor(live.cpu_temp_c, theme.accent), 0.14),
+                        border: `1px solid ${hexToRgba(tempColor(live.cpu_temp_c, theme.accent), 0.35)}`,
+                      }}
+                    >
+                      {Math.round(live.cpu_temp_c)}°C
+                    </span>
+                  ) : (
+                    <span
+                      title={t("sys.cpu.tempUnavailable")}
+                      style={{
+                        fontFamily: theme.fontMono,
+                        fontSize: 10,
+                        fontWeight: 600,
+                        color: C.t3,
+                        padding: "1px 5px",
+                        borderRadius: 5,
+                        background: C.surface1,
+                        border: `1px solid ${C.borderDim}`,
+                      }}
+                    >
+                      {t("sys.cpu.tempNa")}
+                    </span>
+                  )}
+                </div>
               }
             >
               <CopyHeadline
@@ -457,7 +542,7 @@ export function SystemTab({ active, fire }: SystemTabProps) {
                 copiedKey={copiedKey}
                 onCopy={handleCopyField}
               />
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 5, marginBottom: 8 }}>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 5, marginBottom: 10 }}>
                 <Pill
                   text={`${report.cpu.physical_cores} ${t("sys.cpu.cores")} / ${report.cpu.logical_threads} ${t("sys.cpu.threads")}`}
                   accent
@@ -467,48 +552,64 @@ export function SystemTab({ active, fire }: SystemTabProps) {
                   <Pill text={`${t("sys.cpu.base")} ${formatFreq(report.cpu.base_clock_mhz)}`} />
                 )}
               </div>
-              <Sparkline samples={cpuHistory} color={loadColor(cpuPct, theme.accent)} height={38} />
+              <div style={{ marginTop: "auto" }}>
+                <Sparkline samples={cpuHistory} color={loadColor(cpuPct, theme.accent)} height={44} />
+              </div>
             </Card>
 
-            {/* 2. CARTE(S) GRAPHIQUE(S) & ÉCRANS */}
+            {/* 2. CARTE(S) GRAPHIQUE(S), FPS & ÉCRANS */}
             <Card
               icon={<Ic.Monitor width={14} height={14} />}
               title={t("sys.nav.gpu")}
               right={
-                primarySensor && (
-                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                    {primarySensor.util_gpu_pct != null && (
-                      <span
-                        style={{
-                          fontFamily: theme.fontMono,
-                          fontSize: 11.5,
-                          fontWeight: 600,
-                          color: loadColor(primarySensor.util_gpu_pct, theme.accent),
-                        }}
-                      >
-                        {primarySensor.util_gpu_pct}%
-                      </span>
-                    )}
-                    {primarySensor.temperature_c != null && (
-                      <span
-                        style={{
-                          fontFamily: theme.fontMono,
-                          fontSize: 12,
-                          fontWeight: 700,
-                          color: tempColor(primarySensor.temperature_c, theme.accent),
-                        }}
-                      >
-                        {primarySensor.temperature_c}°C
-                      </span>
-                    )}
-                  </div>
-                )
+                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  {liveFps != null && (
+                    <span
+                      style={{
+                        fontFamily: theme.fontMono,
+                        fontSize: 10.5,
+                        fontWeight: 700,
+                        color: "#10B981",
+                        padding: "1px 5px",
+                        borderRadius: 5,
+                        background: "rgba(16,185,129,0.12)",
+                        border: "1px solid rgba(16,185,129,0.35)",
+                      }}
+                    >
+                      {liveFps} {t("sys.gpu.fps")}
+                    </span>
+                  )}
+                  {primarySensor?.util_gpu_pct != null && (
+                    <span
+                      style={{
+                        fontFamily: theme.fontMono,
+                        fontSize: 11.5,
+                        fontWeight: 600,
+                        color: loadColor(primarySensor.util_gpu_pct, theme.accent),
+                      }}
+                    >
+                      {primarySensor.util_gpu_pct}%
+                    </span>
+                  )}
+                  {primarySensor?.temperature_c != null && (
+                    <span
+                      style={{
+                        fontFamily: theme.fontMono,
+                        fontSize: 12,
+                        fontWeight: 700,
+                        color: tempColor(primarySensor.temperature_c, theme.accent),
+                      }}
+                    >
+                      {primarySensor.temperature_c}°C
+                    </span>
+                  )}
+                </div>
               }
             >
               {report.gpus.length === 0 ? (
                 <div style={{ fontSize: 12, color: C.t3 }}>—</div>
               ) : (
-                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                <div style={{ display: "flex", flexDirection: "column", gap: 8, flex: 1 }}>
                   {report.gpus.map((gpu, idx) => {
                     const sensor = matchSensor(gpu.name);
                     const vramPct =
@@ -571,18 +672,64 @@ export function SystemTab({ active, fire }: SystemTabProps) {
                   {report.monitors.length > 0 && (
                     <div
                       style={{
+                        marginTop: "auto",
                         borderTop: `1px solid ${C.borderDim}`,
-                        paddingTop: 6,
+                        paddingTop: 7,
                         display: "flex",
-                        flexWrap: "wrap",
-                        gap: 5,
+                        flexDirection: "column",
+                        gap: 4,
                       }}
                     >
+                      <div
+                        style={{
+                          fontSize: 9,
+                          fontFamily: theme.fontMono,
+                          color: C.t3,
+                          textTransform: "uppercase",
+                          letterSpacing: "0.06em",
+                        }}
+                      >
+                        {t("sys.gpu.displays")}
+                      </div>
                       {report.monitors.map((m) => (
-                        <Pill
+                        <div
                           key={m.index}
-                          text={`#${m.index} ${m.width}×${m.height}${m.refresh_hz > 0 ? ` @ ${Math.round(m.refresh_hz)} Hz` : ""}`}
-                        />
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: 6,
+                            padding: "4px 7px",
+                            borderRadius: 6,
+                            background: C.surface1,
+                            border: `1px solid ${C.borderDim}`,
+                            fontSize: 10.5,
+                            fontFamily: theme.fontMono,
+                          }}
+                        >
+                          <span
+                            style={{
+                              color: C.t1,
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            <strong style={{ color: theme.accent }}>#{m.index}</strong>{" "}
+                            {m.width}×{m.height}
+                            {m.is_primary ? ` · ${t("sys.gpu.primary")}` : ""}
+                            {m.scale_factor > 1.01 ? ` (${Math.round(m.scale_factor * 100)}%)` : ""}
+                          </span>
+                          <span
+                            style={{
+                              color: m.refresh_hz >= 100 ? "#10B981" : theme.accent,
+                              fontWeight: 700,
+                              flexShrink: 0,
+                            }}
+                          >
+                            {m.refresh_hz > 0 ? `${Math.round(m.refresh_hz)} Hz` : "—"}
+                          </span>
+                        </div>
                       ))}
                     </div>
                   )}
@@ -830,8 +977,19 @@ export function SystemTab({ active, fire }: SystemTabProps) {
               icon={<Ic.Wifi width={14} height={14} />}
               title={t("sys.nav.network")}
               right={
-                <span style={{ fontFamily: theme.fontMono, fontSize: 10.5, color: C.t2 }}>
-                  {formatUptime(live?.uptime_secs ?? report.network_os.uptime_secs, lang)}
+                <span
+                  title={t("sys.net.uptimeTip")}
+                  style={{
+                    fontFamily: theme.fontMono,
+                    fontSize: 10,
+                    color: C.t2,
+                    padding: "1px 6px",
+                    borderRadius: 5,
+                    background: C.surface1,
+                    border: `1px solid ${C.borderDim}`,
+                  }}
+                >
+                  {t("sys.net.uptime")} · {formatUptime(live?.uptime_secs ?? report.network_os.uptime_secs, lang)}
                 </span>
               }
             >
@@ -903,10 +1061,220 @@ export function SystemTab({ active, fire }: SystemTabProps) {
         )}
       </div>
     </div>
+    </SysPrivacyContext.Provider>
   );
 }
 
 // ─────────────────────────── Composants UI atomiques ─────────────────────────
+
+function NetworkDiagBanner({ livePingMs }: { livePingMs: number | null }) {
+  const theme = useTheme();
+  const { t } = useI18n();
+  const [host, setHost] = useState("1.1.1.1");
+  const [port, setPort] = useState("443");
+  const [busy, setBusy] = useState<"ping" | "dns" | "tcp" | null>(null);
+  const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const runPing = () => {
+    if (!host.trim() || busy) return;
+    setBusy("ping");
+    setResult(null);
+    invoke<{ host: string; reachable: boolean; avg_ms: number | null; summary: string }>(
+      "net_ping_host",
+      { host: host.trim() },
+    )
+      .then((res) => setResult({ ok: res.reachable, text: `Ping ${res.host} → ${res.summary}` }))
+      .catch((e) => setResult({ ok: false, text: String(e) }))
+      .finally(() => setBusy(null));
+  };
+
+  const runDns = () => {
+    if (!host.trim() || busy) return;
+    setBusy("dns");
+    setResult(null);
+    invoke<{ host: string; addresses: string[]; elapsed_ms: number }>("net_dns_lookup", {
+      host: host.trim(),
+    })
+      .then((res) =>
+        setResult({
+          ok: res.addresses.length > 0,
+          text: `DNS ${res.host} (${res.elapsed_ms} ms) → ${res.addresses.slice(0, 4).join(", ") || "—"}`,
+        }),
+      )
+      .catch((e) => setResult({ ok: false, text: String(e) }))
+      .finally(() => setBusy(null));
+  };
+
+  const runTcp = () => {
+    const p = Number(port);
+    if (!host.trim() || !Number.isInteger(p) || p < 1 || p > 65535 || busy) return;
+    setBusy("tcp");
+    setResult(null);
+    invoke<{
+      host: string;
+      port: number;
+      reachable: boolean;
+      resolved_ip: string | null;
+      latency_ms: number;
+      error: string | null;
+    }>("net_tcp_check", { host: host.trim(), port: p })
+      .then((res) =>
+        setResult({
+          ok: res.reachable,
+          text: res.reachable
+            ? `Port ${res.host}:${res.port} (${res.resolved_ip ?? ""}) → ${t("sys.diag.open")} (${res.latency_ms} ms)`
+            : `Port ${res.host}:${res.port} → ${t("sys.diag.closed")} (${res.error ?? "timeout"})`,
+        }),
+      )
+      .catch((e) => setResult({ ok: false, text: String(e) }))
+      .finally(() => setBusy(null));
+  };
+
+  const inpStyle: React.CSSProperties = {
+    height: 25,
+    padding: "0 8px",
+    borderRadius: 6,
+    border: `1px solid ${C.border}`,
+    background: C.surface1,
+    color: C.t1,
+    fontSize: 11,
+    fontFamily: theme.fontMono,
+    outline: "none",
+    minWidth: 0,
+  };
+
+  const btnStyle = (active: boolean): React.CSSProperties => ({
+    height: 25,
+    padding: "0 9px",
+    borderRadius: 6,
+    border: `1px solid ${active ? theme.accent : C.border}`,
+    background: active ? hexToRgba(theme.accent, 0.16) : C.surface1,
+    color: active ? theme.accent : C.t1,
+    fontSize: 11,
+    fontWeight: 600,
+    cursor: busy ? "wait" : "pointer",
+    flexShrink: 0,
+  });
+
+  return (
+    <div
+      style={{
+        padding: "7px 12px",
+        borderBottom: `1px solid ${C.border}`,
+        background: C.surface2,
+        display: "flex",
+        flexDirection: "column",
+        gap: 6,
+        flexShrink: 0,
+      }}
+    >
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 8,
+          flexWrap: "wrap",
+          justifyContent: "space-between",
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", gap: 7, flexShrink: 0 }}>
+          <Ic.Wifi width={13} height={13} style={{ color: theme.accent }} />
+          <span
+            style={{
+              fontSize: 10.5,
+              fontFamily: theme.fontMono,
+              fontWeight: 700,
+              letterSpacing: "0.06em",
+              textTransform: "uppercase",
+              color: C.t2,
+            }}
+          >
+            {t("sys.diag.title")}
+          </span>
+          {livePingMs != null && (
+            <span
+              style={{
+                fontFamily: theme.fontMono,
+                fontSize: 10,
+                fontWeight: 700,
+                color: pingColor(livePingMs),
+                padding: "1px 6px",
+                borderRadius: 99,
+                background: hexToRgba(pingColor(livePingMs), 0.12),
+                border: `1px solid ${hexToRgba(pingColor(livePingMs), 0.35)}`,
+              }}
+            >
+              {t("sys.net.latency")} {livePingMs} ms
+            </span>
+          )}
+        </div>
+
+        <div style={{ display: "flex", alignItems: "center", gap: 6, flex: "1 1 280px", justifyContent: "flex-end", flexWrap: "wrap" }}>
+          <input
+            value={host}
+            onChange={(e) => setHost(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") runPing();
+            }}
+            placeholder="1.1.1.1 / google.com"
+            style={{ ...inpStyle, flex: "1 1 130px", maxWidth: 230 }}
+          />
+          <input
+            value={port}
+            onChange={(e) => setPort(e.target.value.replace(/\D/g, "").slice(0, 5))}
+            placeholder="443"
+            title="Port TCP"
+            style={{ ...inpStyle, width: 54, textAlign: "center" }}
+          />
+          <button type="button" disabled={busy !== null} onClick={runPing} style={btnStyle(busy === "ping")}>
+            {busy === "ping" ? "…" : "Ping"}
+          </button>
+          <button type="button" disabled={busy !== null} onClick={runDns} style={btnStyle(busy === "dns")}>
+            {busy === "dns" ? "…" : "DNS"}
+          </button>
+          <button type="button" disabled={busy !== null} onClick={runTcp} style={btnStyle(busy === "tcp")}>
+            {busy === "tcp" ? "…" : t("sys.diag.port")}
+          </button>
+        </div>
+      </div>
+
+      {result && (
+        <div
+          style={{
+            padding: "5px 8px",
+            borderRadius: 6,
+            background: result.ok ? "rgba(16,185,129,0.12)" : "rgba(239,68,68,0.12)",
+            border: `1px solid ${result.ok ? "rgba(16,185,129,0.35)" : "rgba(239,68,68,0.35)"}`,
+            color: result.ok ? "#10b981" : "#ef4444",
+            fontFamily: theme.fontMono,
+            fontSize: 11,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 8,
+          }}
+        >
+          <span style={{ wordBreak: "break-word" }}>{result.text}</span>
+          <button
+            type="button"
+            onClick={() => setResult(null)}
+            style={{
+              background: "transparent",
+              border: "none",
+              color: "inherit",
+              cursor: "pointer",
+              padding: 2,
+              display: "flex",
+              flexShrink: 0,
+            }}
+          >
+            <Ic.X width={12} height={12} />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
 
 function Card({
   icon,
@@ -920,14 +1288,23 @@ function Card({
   children: ReactNode;
 }) {
   const theme = useTheme();
+  const { blur, peek } = useContext(SysPrivacyContext);
+  const [hov, setHov] = useState(false);
+  const isBlurred = blur && !(peek && hov);
   return (
     <div
+      onMouseEnter={() => setHov(true)}
+      onMouseLeave={() => setHov(false)}
       style={{
         background: C.surface2,
         border: `1px solid ${C.border}`,
         borderRadius: 10,
-        padding: "10px 12px 11px",
+        padding: "11px 12px 12px",
         minWidth: 0,
+        height: "100%",
+        boxSizing: "border-box",
+        display: "flex",
+        flexDirection: "column",
       }}
     >
       <div
@@ -936,7 +1313,8 @@ function Card({
           alignItems: "center",
           justifyContent: "space-between",
           gap: 8,
-          marginBottom: 7,
+          marginBottom: 8,
+          flexShrink: 0,
         }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: 6, color: theme.accent }}>
@@ -954,9 +1332,30 @@ function Card({
             {title}
           </span>
         </div>
-        {right}
+        {right && (
+          <div
+            style={{
+              filter: isBlurred ? "blur(5px)" : "none",
+              opacity: isBlurred ? 0.6 : 1,
+              transition: "filter 0.14s ease, opacity 0.14s ease",
+            }}
+          >
+            {right}
+          </div>
+        )}
       </div>
-      {children}
+      <div
+        style={{
+          flex: 1,
+          display: "flex",
+          flexDirection: "column",
+          filter: isBlurred ? "blur(7px)" : "none",
+          opacity: isBlurred ? 0.62 : 1,
+          transition: "filter 0.14s ease, opacity 0.14s ease",
+        }}
+      >
+        {children}
+      </div>
     </div>
   );
 }

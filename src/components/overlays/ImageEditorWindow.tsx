@@ -3,9 +3,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
-import type { AnyClip, AppSettings, ImageClip, ThemeId } from "../../types";
+import type { AnyClip, AppSettings, ImageClip, Theme } from "../../types";
 import { isImageClip } from "../../types";
-import { THEMES } from "../../themes";
+import { resolveTheme, THEMES } from "../../themes";
 import { ThemeProvider, useTheme } from "../../lib/theme";
 import { I18nProvider, useI18n } from "../../lib/i18n";
 import type { Lang } from "../../lib/strings";
@@ -17,9 +17,26 @@ import { Toast } from "../ui/Toast";
 import { Ic } from "../icons";
 import { WinBtn } from "../layout/WinBtn";
 
-type Tool = "select" | "crop" | "arrow" | "rect" | "highlight" | "blur" | "text";
+type Tool = "select" | "crop" | "arrow" | "step" | "rect" | "highlight" | "blur" | "redact" | "text";
 type CanvasBg = "transparent" | "#ffffff" | "#111318";
 type ResizeHandle = "nw" | "ne" | "sw" | "se";
+type BeautifyPreset = "ocean" | "sunset" | "emerald" | "slate" | "light";
+
+interface BeautifySettings {
+  enabled: boolean;
+  padding: number;
+  radius: number;
+  shadow: boolean;
+  preset: BeautifyPreset;
+}
+
+const BEAUTIFY_PRESETS: Record<BeautifyPreset, { css: string; stops: [string, string] }> = {
+  ocean: { css: "linear-gradient(135deg, #2563eb, #7c3aed)", stops: ["#2563eb", "#7c3aed"] },
+  sunset: { css: "linear-gradient(135deg, #f97316, #ec4899)", stops: ["#f97316", "#ec4899"] },
+  emerald: { css: "linear-gradient(135deg, #0d9488, #22c55e)", stops: ["#0d9488", "#22c55e"] },
+  slate: { css: "linear-gradient(135deg, #1e293b, #0f172a)", stops: ["#1e293b", "#0f172a"] },
+  light: { css: "linear-gradient(135deg, #f1f5f9, #e2e8f0)", stops: ["#f1f5f9", "#e2e8f0"] },
+};
 
 interface RectBox {
   x: number;
@@ -41,9 +58,11 @@ interface PhotoLayer {
 
 type Annotation =
   | { kind: "arrow"; x1: number; y1: number; x2: number; y2: number; color: string; size: number }
+  | { kind: "step"; x1: number; y1: number; x2: number; y2: number; num: number; color: string; size: number }
   | { kind: "rect"; x: number; y: number; w: number; h: number; color: string; size: number }
   | { kind: "highlight"; x: number; y: number; w: number; h: number; color: string }
   | { kind: "blur"; x: number; y: number; w: number; h: number; blockSize: number }
+  | { kind: "redact"; x: number; y: number; w: number; h: number }
   | { kind: "text"; x: number; y: number; text: string; color: string; fontSize: number };
 
 interface EditorSnapshot {
@@ -153,6 +172,42 @@ function drawAnnotation(ctx: CanvasRenderingContext2D, ann: Annotation, origin: 
   const ox = -origin.x;
   const oy = -origin.y;
 
+  if (ann.kind === "redact") {
+    ctx.save();
+    ctx.fillStyle = "#090b10";
+    ctx.fillRect(ann.x + ox, ann.y + oy, ann.w, ann.h);
+    ctx.restore();
+    return;
+  }
+  if (ann.kind === "step") {
+    const sx = ann.x1 + ox;
+    const sy = ann.y1 + oy;
+    const ex = ann.x2 + ox;
+    const ey = ann.y2 + oy;
+    const radius = Math.max(13, ann.size * 3.4);
+    const dist = Math.hypot(ex - sx, ey - sy);
+    if (dist > radius + 6) {
+      drawArrow(ctx, sx, sy, ex, ey, ann.color, Math.max(2.5, ann.size * 0.85));
+    }
+    ctx.save();
+    ctx.shadowColor = "rgba(0,0,0,0.4)";
+    ctx.shadowBlur = 6;
+    ctx.beginPath();
+    ctx.arc(sx, sy, radius, 0, Math.PI * 2);
+    ctx.fillStyle = ann.color;
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = "#ffffff";
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = ann.color === "#ffffff" || ann.color === "#facc15" ? "#111827" : "#ffffff";
+    ctx.font = `700 ${Math.round(radius * 1.12)}px "Space Grotesk", "Segoe UI", sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(String(ann.num), sx, sy + 0.5);
+    ctx.restore();
+    return;
+  }
   if (ann.kind === "blur") {
     drawPixelate(
       ctx,
@@ -220,24 +275,22 @@ function loadImageElement(src: string): Promise<HTMLImageElement> {
 }
 
 export function ImageEditorWindowRoot() {
-  const [boot, setBoot] = useState<{ lang: Lang; theme: ThemeId } | null>(null);
+  const [boot, setBoot] = useState<{ lang: Lang; theme: Theme } | null>(null);
 
   useEffect(() => {
     invoke<AppSettings>("get_app_settings")
       .then((s) => {
         const lang: Lang = s.language === "en" ? "en" : "fr";
-        const theme: ThemeId =
-          s.theme && s.theme in THEMES ? (s.theme as ThemeId) : "command";
-        setBoot({ lang, theme });
+        setBoot({ lang, theme: resolveTheme(s.theme ?? "command", s.custom_themes ?? []) });
       })
-      .catch(() => setBoot({ lang: "fr", theme: "command" }));
+      .catch(() => setBoot({ lang: "fr", theme: THEMES.command }));
   }, []);
 
   if (!boot) return null;
 
   return (
     <I18nProvider initialLang={boot.lang}>
-      <ThemeProvider theme={THEMES[boot.theme]}>
+      <ThemeProvider theme={boot.theme}>
         <ImageEditorWorkspace />
       </ThemeProvider>
     </I18nProvider>
@@ -258,6 +311,14 @@ function ImageEditorWorkspace() {
 
   const [tool, setTool] = useState<Tool>("select");
   const [color, setColor] = useState<string>("#ef4444");
+  const [beautifyOpen, setBeautifyOpen] = useState(false);
+  const [beautify, setBeautify] = useState<BeautifySettings>({
+    enabled: false,
+    padding: 40,
+    radius: 14,
+    shadow: true,
+    preset: "ocean",
+  });
   const [strokeSize, setStrokeSize] = useState<number>(4);
   const [canvasBg, setCanvasBg] = useState<CanvasBg>("transparent");
   const [zoom, setZoom] = useState<number>(1);
@@ -688,25 +749,77 @@ function ImageEditorWorkspace() {
     });
   }, [current, pushSnapshot, selectedLayerId]);
 
-  // Export PNG aplati (sans poignées ni overlay de crop)
+  // Export PNG aplati (sans poignées ni overlay de crop, avec mise en valeur optionnelle)
   const exportCanvasPngBytes = useCallback(async (): Promise<number[]> => {
     if (!baseImg || !current) throw new Error("canvas not ready");
-    const clean = document.createElement("canvas");
-    clean.width = Math.max(1, Math.round(current.canvas.w));
-    clean.height = Math.max(1, Math.round(current.canvas.h));
-    const ctx = clean.getContext("2d");
-    if (!ctx) throw new Error("no 2d context");
-    renderScene(ctx, current, false);
+    const innerW = Math.max(1, Math.round(current.canvas.w));
+    const innerH = Math.max(1, Math.round(current.canvas.h));
+    const inner = document.createElement("canvas");
+    inner.width = innerW;
+    inner.height = innerH;
+    const ictx = inner.getContext("2d");
+    if (!ictx) throw new Error("no 2d context");
+    renderScene(ictx, current, false);
+
+    let outCanvas = inner;
+    if (beautify.enabled) {
+      const pad = Math.max(0, beautify.padding);
+      const rad = Math.min(beautify.radius, Math.floor(Math.min(innerW, innerH) / 2));
+      const framed = document.createElement("canvas");
+      framed.width = innerW + pad * 2;
+      framed.height = innerH + pad * 2;
+      const fctx = framed.getContext("2d");
+      if (fctx) {
+        const stops = BEAUTIFY_PRESETS[beautify.preset].stops;
+        const grad = fctx.createLinearGradient(0, 0, framed.width, framed.height);
+        grad.addColorStop(0, stops[0]);
+        grad.addColorStop(1, stops[1]);
+        fctx.fillStyle = grad;
+        fctx.fillRect(0, 0, framed.width, framed.height);
+
+        const drawRoundedPath = (c: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) => {
+          c.beginPath();
+          c.moveTo(x + r, y);
+          c.lineTo(x + w - r, y);
+          c.quadraticCurveTo(x + w, y, x + w, y + r);
+          c.lineTo(x + w, y + h - r);
+          c.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+          c.lineTo(x + r, y + h);
+          c.quadraticCurveTo(x, y + h, x, y + h - r);
+          c.lineTo(x, y + r);
+          c.quadraticCurveTo(x, y, x + r, y);
+          c.closePath();
+        };
+
+        if (beautify.shadow) {
+          fctx.save();
+          fctx.shadowColor = "rgba(0, 0, 0, 0.42)";
+          fctx.shadowBlur = Math.max(18, Math.round(pad * 0.72));
+          fctx.shadowOffsetY = Math.max(8, Math.round(pad * 0.28));
+          drawRoundedPath(fctx, pad, pad, innerW, innerH, rad);
+          fctx.fillStyle = "#000000";
+          fctx.fill();
+          fctx.restore();
+        }
+
+        fctx.save();
+        drawRoundedPath(fctx, pad, pad, innerW, innerH, rad);
+        fctx.clip();
+        fctx.drawImage(inner, pad, pad);
+        fctx.restore();
+        outCanvas = framed;
+      }
+    }
 
     const blob = await new Promise<Blob>((resolve, reject) => {
-      clean.toBlob(
+      outCanvas.toBlob(
         (b) => (b ? resolve(b) : reject(new Error("toBlob failed"))),
         "image/png",
       );
     });
     const buf = await blob.arrayBuffer();
     return Array.from(new Uint8Array(buf));
-  }, [baseImg, current, renderScene]);
+  }, [baseImg, beautify, current, renderScene]);
 
   const handleCopy = useCallback(async () => {
     if (busy) return;
@@ -754,7 +867,11 @@ function ImageEditorWorkspace() {
     if (busy || !clip) return;
     setBusy("ocr");
     try {
-      const text = await invoke<string>("ocr_image_clip", { hash: clip.hash });
+      const text = await invoke<string>("ocr_image_clip", {
+        hash: clip.hash,
+        sourceClipId: clip.id,
+        saveToHistory: true,
+      });
       if (!text || !text.trim()) {
         fire(t("capture.ocr.empty"));
       } else {
@@ -768,6 +885,29 @@ function ImageEditorWorkspace() {
       setBusy(null);
     }
   }, [busy, clip, fire, t]);
+
+  const handleSendToNote = useCallback(async () => {
+    if (busy || !clip) return;
+    setBusy("saveCopy");
+    try {
+      let targetClipId = clip.id;
+      if (isDirty || beautify.enabled) {
+        const pngBytes = await exportCanvasPngBytes();
+        const saved = await invoke<ImageClip>("save_edited_image", {
+          clipId: clip.id,
+          pngBytes,
+          mode: "copy",
+        });
+        targetClipId = saved.id;
+      }
+      await invoke("send_editor_clip_to_note", { clipId: targetClipId });
+    } catch (e) {
+      console.error("[send_editor_clip_to_note] failed:", e);
+      fire(t("toast.save.failed"));
+    } finally {
+      setBusy(null);
+    }
+  }, [beautify.enabled, busy, clip, exportCanvasPngBytes, fire, isDirty, t]);
 
   const handleOpenPaint = useCallback(() => {
     if (!clip) return;
@@ -1048,10 +1188,19 @@ function ImageEditorWorkspace() {
 
     if (tool === "arrow") {
       setDraftAnn({ kind: "arrow", x1: start.x, y1: start.y, x2: pt.x, y2: pt.y, color, size: strokeSize });
+    } else if (tool === "step") {
+      const nextNum =
+        current.annotations.reduce(
+          (max, a) => (a.kind === "step" ? Math.max(max, a.num) : max),
+          0,
+        ) + 1;
+      setDraftAnn({ kind: "step", x1: start.x, y1: start.y, x2: pt.x, y2: pt.y, num: nextNum, color, size: strokeSize });
     } else if (tool === "rect") {
       setDraftAnn({ kind: "rect", ...normalizeRect(start.x, start.y, pt.x, pt.y), color, size: strokeSize });
     } else if (tool === "highlight") {
       setDraftAnn({ kind: "highlight", ...normalizeRect(start.x, start.y, pt.x, pt.y), color });
+    } else if (tool === "redact") {
+      setDraftAnn({ kind: "redact", ...normalizeRect(start.x, start.y, pt.x, pt.y) });
     } else if (tool === "blur") {
       const box = normalizeRect(start.x, start.y, pt.x, pt.y);
       const blockSize = Math.max(8, Math.round(Math.min(current.canvas.w, current.canvas.h) / 55));
@@ -1076,15 +1225,32 @@ function ImageEditorWorkspace() {
     }
 
     if (!dragStartRef.current) return;
+    const startPt = dragStartRef.current;
     dragStartRef.current = null;
 
     if (tool === "crop") return;
+
+    if (tool === "step" && !draftAnn) {
+      const nextNum =
+        current.annotations.reduce(
+          (max, a) => (a.kind === "step" ? Math.max(max, a.num) : max),
+          0,
+        ) + 1;
+      pushSnapshot({
+        ...current,
+        annotations: [
+          ...current.annotations,
+          { kind: "step", x1: startPt.x, y1: startPt.y, x2: startPt.x, y2: startPt.y, num: nextNum, color, size: strokeSize },
+        ],
+      });
+      return;
+    }
 
     if (draftAnn) {
       const valid =
         draftAnn.kind === "arrow"
           ? Math.hypot(draftAnn.x2 - draftAnn.x1, draftAnn.y2 - draftAnn.y1) > 6
-          : draftAnn.kind === "text"
+          : draftAnn.kind === "step" || draftAnn.kind === "text"
             ? true
             : draftAnn.w > 4 && draftAnn.h > 4;
       if (valid) {
@@ -1119,9 +1285,19 @@ function ImageEditorWorkspace() {
     { id: "select", icon: <Ic.Eye width={15} height={15} strokeWidth={1.8} />, label: t("viewer.tool.select") },
     { id: "crop", icon: <Ic.Crop width={15} height={15} strokeWidth={1.8} />, label: t("viewer.tool.crop") },
     { id: "arrow", icon: <Ic.ArrowUpRight width={15} height={15} strokeWidth={1.9} />, label: t("viewer.tool.arrow") },
+    {
+      id: "step",
+      icon: (
+        <span style={{ fontSize: 11.5, fontWeight: 800, fontFamily: theme.fontMono, lineHeight: 1 }}>
+          ①
+        </span>
+      ),
+      label: t("viewer.tool.step"),
+    },
     { id: "rect", icon: <Ic.Square width={15} height={15} strokeWidth={1.8} />, label: t("viewer.tool.rect") },
     { id: "highlight", icon: <Ic.Highlighter width={15} height={15} strokeWidth={1.8} />, label: t("viewer.tool.highlight") },
     { id: "blur", icon: <Ic.EyeOff width={15} height={15} strokeWidth={1.8} />, label: t("viewer.tool.blur") },
+    { id: "redact", icon: <Ic.ShieldOff width={15} height={15} strokeWidth={1.8} />, label: t("viewer.tool.redact") },
     { id: "text", icon: <Ic.Text width={15} height={15} strokeWidth={1.9} />, label: t("viewer.tool.text") },
   ];
 
@@ -1403,8 +1579,106 @@ function ImageEditorWorkspace() {
           <button type="button" disabled={!canRedo} onClick={handleRedo} title={t("viewer.redo")} style={iconBtnStyle(canRedo)}>
             <Ic.Redo width={14} height={14} strokeWidth={1.9} />
           </button>
+
+          <div style={{ width: 1, height: 16, background: C.border }} />
+
+          <button
+            type="button"
+            onClick={() => {
+              setBeautifyOpen((v) => !v);
+              if (!beautify.enabled) setBeautify((b) => ({ ...b, enabled: true }));
+            }}
+            title={t("viewer.beautify.tip")}
+            style={smallToolBtn(theme.accent, beautify.enabled)}
+          >
+            <Ic.Sparkles width={13} height={13} strokeWidth={2} />
+            <span>{t("viewer.beautify")}</span>
+          </button>
         </div>
       </div>
+
+      {/* Panneau Mise en valeur (cadre dégradé, coins arrondis, ombre portée) */}
+      {beautifyOpen && (
+        <div
+          style={{
+            padding: "6px 12px",
+            background: C.surface2,
+            borderBottom: `1px solid ${C.border}`,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 10,
+            flexWrap: "wrap",
+            flexShrink: 0,
+            fontSize: 11,
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <label style={{ display: "inline-flex", alignItems: "center", gap: 5, cursor: "pointer", color: C.t1, fontWeight: 600 }}>
+              <input
+                type="checkbox"
+                checked={beautify.enabled}
+                onChange={(e) => setBeautify((b) => ({ ...b, enabled: e.target.checked }))}
+              />
+              {t("viewer.beautify.enable")}
+            </label>
+            <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+              {(Object.keys(BEAUTIFY_PRESETS) as BeautifyPreset[]).map((key) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setBeautify((b) => ({ ...b, enabled: true, preset: key }))}
+                  style={{
+                    width: 20,
+                    height: 20,
+                    borderRadius: 5,
+                    background: BEAUTIFY_PRESETS[key].css,
+                    border: beautify.preset === key ? `2px solid ${theme.accent}` : `1px solid ${C.border}`,
+                    cursor: "pointer",
+                  }}
+                />
+              ))}
+            </div>
+            <span style={{ color: C.t3 }}>{t("viewer.beautify.padding")}</span>
+            {[20, 40, 64].map((p) => (
+              <button
+                key={p}
+                type="button"
+                onClick={() => setBeautify((b) => ({ ...b, enabled: true, padding: p }))}
+                style={smallToolBtn(theme.accent, beautify.padding === p)}
+              >
+                {p}px
+              </button>
+            ))}
+            <span style={{ color: C.t3 }}>{t("viewer.beautify.radius")}</span>
+            {[0, 14, 24].map((r) => (
+              <button
+                key={r}
+                type="button"
+                onClick={() => setBeautify((b) => ({ ...b, enabled: true, radius: r }))}
+                style={smallToolBtn(theme.accent, beautify.radius === r)}
+              >
+                {r}px
+              </button>
+            ))}
+            <label style={{ display: "inline-flex", alignItems: "center", gap: 4, cursor: "pointer", color: C.t2 }}>
+              <input
+                type="checkbox"
+                checked={beautify.shadow}
+                onChange={(e) => setBeautify((b) => ({ ...b, enabled: true, shadow: e.target.checked }))}
+              />
+              {t("viewer.beautify.shadow")}
+            </label>
+          </div>
+          <button
+            type="button"
+            onClick={() => setBeautifyOpen(false)}
+            style={{ background: "transparent", border: "none", color: C.t3, cursor: "pointer" }}
+          >
+            <Ic.X width={13} height={13} />
+          </button>
+        </div>
+      )}
 
       {/* Canvas stage (supports Drag & Drop of images directly onto the collage) */}
       <div
@@ -1432,7 +1706,21 @@ function ImageEditorWorkspace() {
         ) : !baseImg || !current ? (
           <span style={{ color: C.t3, fontSize: 12, fontFamily: theme.fontMono }}>…</span>
         ) : (
-          <div style={{ position: "relative", display: "inline-block", lineHeight: 0 }}>
+          <div
+            style={{
+              position: "relative",
+              display: "inline-block",
+              lineHeight: 0,
+              ...(beautify.enabled
+                ? {
+                    padding: Math.max(8, Math.round(beautify.padding * zoom)),
+                    background: BEAUTIFY_PRESETS[beautify.preset].css,
+                    borderRadius: 10,
+                    boxShadow: "0 12px 36px rgba(0,0,0,0.4)",
+                  }
+                : {}),
+            }}
+          >
             <canvas
               ref={canvasRef}
               onPointerDown={onCanvasPointerDown}
@@ -1442,8 +1730,12 @@ function ImageEditorWorkspace() {
                 width: Math.max(1, Math.round(current.canvas.w * zoom)),
                 height: Math.max(1, Math.round(current.canvas.h * zoom)),
                 display: "block",
-                borderRadius: 4,
-                boxShadow: "0 10px 36px rgba(0,0,0,0.45)",
+                borderRadius: beautify.enabled ? Math.round(beautify.radius * zoom) : 4,
+                boxShadow: beautify.enabled
+                  ? beautify.shadow
+                    ? "0 16px 38px rgba(0,0,0,0.45)"
+                    : "none"
+                  : "0 10px 36px rgba(0,0,0,0.45)",
                 cursor:
                   tool === "select"
                     ? selectedLayer
@@ -1699,6 +1991,26 @@ function ImageEditorWorkspace() {
             <span>{busy === "ocr" ? t("viewer.ocr.running") : t("viewer.ocr")}</span>
           </button>
 
+          <button
+            type="button"
+            disabled={busy !== null || !clip}
+            onClick={handleSendToNote}
+            style={actionBtnStyle(false, theme.accent)}
+          >
+            <Ic.Note width={13} height={13} strokeWidth={1.9} />
+            <span>{t("editor.sendToNote")}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={!clip}
+            onClick={() => clip && invoke("open_pinned_image", { clipId: clip.id }).catch(() => {})}
+            style={actionBtnStyle(false, theme.accent)}
+          >
+            <Ic.Pin width={13} height={13} strokeWidth={1.9} />
+            <span>{t("ctx.pinToScreen")}</span>
+          </button>
+
           <button type="button" onClick={handleOpenPaint} style={actionBtnStyle(false, theme.accent)}>
             <Ic.Paint width={13} height={13} strokeWidth={1.8} />
             <span>Paint</span>
@@ -1707,11 +2019,11 @@ function ImageEditorWorkspace() {
 
         {/* Right: Copy, Save Copy, Save */}
         <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-          <button type="button" disabled={busy !== null} onClick={handleCopy} style={actionBtnStyle(!isDirty, theme.accent)}>
+          <button type="button" disabled={busy !== null} onClick={handleCopy} style={actionBtnStyle(!(isDirty || beautify.enabled), theme.accent)}>
             <Ic.Copy width={13} height={13} strokeWidth={1.9} />
             <span>{t("ctx.copy")}</span>
           </button>
-          {isDirty && (
+          {(isDirty || beautify.enabled) && (
             <>
               <button type="button" disabled={busy !== null} onClick={() => handleSave("copy")} style={actionBtnStyle(false, theme.accent)}>
                 <Ic.Plus width={13} height={13} strokeWidth={2} />

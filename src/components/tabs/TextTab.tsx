@@ -1,9 +1,12 @@
-import { memo, useCallback, useRef, useState } from "react";
+import { memo, useCallback, useMemo, useRef, useState } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import type { TextClip, ItemType, Theme } from "../../types";
 import { useTheme } from "../../lib/theme";
 import { useI18n } from "../../lib/i18n";
 import { C, hexToRgba } from "../../lib/colors";
+import { detectSmartClip } from "../../lib/smart-clips";
 import { Ic } from "../icons";
+import { HighlightedText } from "../ui/HighlightedText";
 import { useDraggable } from "@dnd-kit/core";
 
 interface CtxArgs {
@@ -20,6 +23,8 @@ interface Props {
   onSelect: (id: number, e: React.MouseEvent, list: TextClip[]) => void;
   privacyBlur?: boolean;
   privacyPeek?: boolean;
+  highlightTerms?: string[];
+  activeNoteIds?: Set<string>;
 }
 
 export function TextTab({
@@ -30,11 +35,22 @@ export function TextTab({
   onSelect,
   privacyBlur = false,
   privacyPeek = true,
+  highlightTerms,
+  activeNoteIds,
 }: Props) {
   const theme = useTheme();
   const { t } = useI18n();
   const clipsRef = useRef(clips);
   clipsRef.current = clips;
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  const virtualizer = useVirtualizer({
+    count: clips.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => 56,
+    overscan: 8,
+    getItemKey: (idx) => clips[idx]?.id ?? idx,
+  });
 
   const handleRowSelect = useCallback(
     (id: number, e: React.MouseEvent) => onSelect(id, e, clipsRef.current),
@@ -59,21 +75,45 @@ export function TextTab({
   }
 
   return (
-    <div style={{ flex: 1, overflowY: "auto" }}>
-      {clips.map((c, i) => (
-        <TextRow
-          key={c.id}
-          clip={c}
-          index={i}
-          onCtx={onCtx}
-          onDoubleClick={onDoubleClick}
-          theme={theme}
-          selected={selection.has(c.id)}
-          onSelect={handleRowSelect}
-          privacyBlur={privacyBlur}
-          privacyPeek={privacyPeek}
-        />
-      ))}
+    <div ref={scrollRef} style={{ flex: 1, overflowY: "auto", minHeight: 0 }}>
+      <div style={{ height: virtualizer.getTotalSize(), position: "relative", width: "100%" }}>
+        {virtualizer.getVirtualItems().map((vRow) => {
+          const c = clips[vRow.index];
+          if (!c) return null;
+          return (
+            <div
+              key={c.id}
+              data-index={vRow.index}
+              ref={virtualizer.measureElement}
+              style={{
+                position: "absolute",
+                top: 0,
+                left: 0,
+                width: "100%",
+                transform: `translateY(${vRow.start}px)`,
+              }}
+            >
+              <TextRow
+                clip={c}
+                index={vRow.index}
+                onCtx={onCtx}
+                onDoubleClick={onDoubleClick}
+                theme={theme}
+                selected={selection.has(c.id)}
+                onSelect={handleRowSelect}
+                privacyBlur={privacyBlur}
+                privacyPeek={privacyPeek}
+                highlightTerms={highlightTerms}
+                linkedNoteCount={
+                  activeNoteIds && c.linked_note_ids?.length
+                    ? c.linked_note_ids.filter((id) => activeNoteIds.has(id)).length
+                    : 0
+                }
+              />
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }
@@ -88,6 +128,8 @@ interface RowProps {
   index: number;
   privacyBlur: boolean;
   privacyPeek: boolean;
+  highlightTerms?: string[];
+  linkedNoteCount: number;
 }
 
 const TextRow = memo(function TextRow({
@@ -100,9 +142,12 @@ const TextRow = memo(function TextRow({
   index,
   privacyBlur,
   privacyPeek,
+  highlightTerms,
+  linkedNoteCount,
 }: RowProps) {
   const [hov, setHov] = useState(false);
   const isBlurred = privacyBlur && !(privacyPeek && hov);
+  const smart = useMemo(() => detectSmartClip(clip.text), [clip.text]);
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
     id: clip.id.toString(),
     data: { clipId: clip.id, type: "text" },
@@ -158,6 +203,23 @@ const TextRow = memo(function TextRow({
           style={{ color: theme.accent, flexShrink: 0, opacity: 0.85 }}
         />
       )}
+      {smart?.swatchCss && (
+        <span
+          title={isBlurred ? undefined : smart.badge}
+          style={{
+            width: 13,
+            height: 13,
+            borderRadius: 4,
+            background: smart.swatchCss,
+            border: `1px solid ${C.border}`,
+            boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.16)",
+            flexShrink: 0,
+            filter: isBlurred ? "blur(4px)" : "none",
+            opacity: isBlurred ? 0.5 : 1,
+            transition: "filter 0.14s ease, opacity 0.14s ease",
+          }}
+        />
+      )}
       <span
         style={{
           flex: 1,
@@ -174,8 +236,54 @@ const TextRow = memo(function TextRow({
           transition: "filter 0.14s ease, opacity 0.14s ease",
         }}
       >
-        {clip.text}
+        {isBlurred ? clip.text : <HighlightedText text={clip.text} terms={highlightTerms} accent={theme.accent} />}
       </span>
+      {smart && !smart.swatchCss && (
+        <span
+          title={isBlurred ? undefined : smart.badge}
+          style={{
+            fontSize: 9,
+            fontFamily: theme.fontMono,
+            fontWeight: 700,
+            color: smart.expired ? C.amber : theme.accent,
+            background: hexToRgba(smart.expired ? C.amber : theme.accent, 0.12),
+            border: `1px solid ${hexToRgba(smart.expired ? C.amber : theme.accent, 0.35)}`,
+            borderRadius: 4,
+            padding: "1px 5px",
+            maxWidth: 118,
+            whiteSpace: "nowrap",
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            flexShrink: 0,
+            filter: isBlurred ? "blur(5px)" : "none",
+            opacity: isBlurred ? 0.55 : 1,
+            transition: "filter 0.14s ease, opacity 0.14s ease",
+          }}
+        >
+          {smart.badge}
+        </span>
+      )}
+      {linkedNoteCount > 0 && (
+        <span
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 2,
+            fontSize: 9,
+            fontFamily: theme.fontMono,
+            fontWeight: 700,
+            color: theme.accent,
+            background: hexToRgba(theme.accent, 0.12),
+            border: `1px solid ${hexToRgba(theme.accent, 0.35)}`,
+            borderRadius: 4,
+            padding: "1px 4px",
+            flexShrink: 0,
+          }}
+        >
+          <Ic.Note width={9} height={9} strokeWidth={2.2} />
+          {linkedNoteCount}
+        </span>
+      )}
       {clip.source_app && (
         <span
           title={isBlurred ? undefined : clip.source_app}

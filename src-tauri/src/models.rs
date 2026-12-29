@@ -53,6 +53,9 @@ pub struct ClipboardSettings {
     pub max_history: usize,
     #[serde(default = "default_track_source_app")]
     pub track_source_app: bool,
+    /// Liste personnalisée d'applications ignorées par le watcher (ex. `discord.exe`, `signal`).
+    #[serde(default)]
+    pub excluded_apps: Vec<String>,
 }
 
 impl Default for ClipboardSettings {
@@ -61,6 +64,7 @@ impl Default for ClipboardSettings {
             capture_enabled: DEFAULT_CAPTURE_ENABLED,
             max_history: DEFAULT_MAX_HISTORY,
             track_source_app: DEFAULT_TRACK_SOURCE_APP,
+            excluded_apps: Vec::new(),
         }
     }
 }
@@ -71,6 +75,15 @@ impl ClipboardSettings {
         if self.max_history != 0 {
             self.max_history = self.max_history.clamp(MIN_MAX_HISTORY, MAX_MAX_HISTORY);
         }
+        let mut seen = std::collections::HashSet::new();
+        self.excluded_apps = self
+            .excluded_apps
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && s.len() <= 80 && !s.chars().any(|c| c.is_control()))
+            .filter(|s| seen.insert(s.to_ascii_lowercase()))
+            .take(100)
+            .collect();
         self
     }
 }
@@ -120,6 +133,10 @@ pub struct Clip {
     #[serde(default)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_app: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub linked_note_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_clip_id: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -148,6 +165,10 @@ struct ClipJson {
     pub sort_order: i32,
     #[serde(default)]
     pub source_app: Option<String>,
+    #[serde(default)]
+    pub linked_note_ids: Vec<String>,
+    #[serde(default)]
+    pub origin_clip_id: Option<u64>,
 }
 
 impl<'de> Deserialize<'de> for Clip {
@@ -170,6 +191,8 @@ impl<'de> Deserialize<'de> for Clip {
             collection_id: raw.collection_id,
             sort_order: raw.sort_order,
             source_app: raw.source_app,
+            linked_note_ids: raw.linked_note_ids,
+            origin_clip_id: raw.origin_clip_id,
         })
     }
 }
@@ -182,6 +205,35 @@ pub enum NoteFormat {
     #[default]
     RichText,
     Markdown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NoteRevision {
+    pub saved_at: u64,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LinkedClipRef {
+    pub clip_id: u64,
+    pub clip_kind: String,
+    #[serde(default)]
+    pub preview: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_app: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_hash: Option<String>,
+    #[serde(default)]
+    pub linked_at: u64,
+    #[serde(default = "default_true")]
+    pub available: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -209,6 +261,14 @@ pub struct Note {
     pub pinned: bool,
     #[serde(default)]
     pub sort_order: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub revisions: Vec<NoteRevision>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub linked_clips: Vec<LinkedClipRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_date: Option<String>,
 }
 
 impl Note {
@@ -229,6 +289,10 @@ impl Note {
             collection_id,
             pinned: false,
             sort_order: 0,
+            deleted_at: None,
+            revisions: Vec::new(),
+            linked_clips: Vec::new(),
+            daily_date: None,
         }
     }
 }
@@ -327,5 +391,41 @@ mod tests {
         let b = next_monotonic_id();
         let c = next_monotonic_id();
         assert!(a < b && b < c);
+    }
+
+    #[test]
+    fn legacy_note_and_clip_deserialize_without_link_fields() {
+        let note: super::Note = serde_json::from_str(
+            r#"{
+                "id": "note_1",
+                "title": "Legacy",
+                "format": "richtext",
+                "body": "",
+                "tags": [],
+                "date": "01/01",
+                "time": "10:00",
+                "updated_at": 100
+            }"#,
+        )
+        .expect("legacy note should deserialize");
+        assert!(note.linked_clips.is_empty());
+        assert!(note.daily_date.is_none());
+
+        let serialized = serde_json::to_value(&note).expect("note should serialize");
+        assert!(serialized.get("linked_clips").is_none());
+        assert!(serialized.get("daily_date").is_none());
+
+        let clip: Clip = serde_json::from_str(
+            r#"{
+                "id": 99,
+                "text": "hello",
+                "date": "01/01",
+                "time": "10:00",
+                "type": "text"
+            }"#,
+        )
+        .expect("legacy clip should deserialize");
+        assert!(clip.linked_note_ids.is_empty());
+        assert!(clip.origin_clip_id.is_none());
     }
 }
