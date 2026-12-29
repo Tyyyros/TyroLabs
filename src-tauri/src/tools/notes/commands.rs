@@ -871,7 +871,7 @@ pub async fn export_note_to_markdown_file(
     default_filename: String,
     markdown_content: String,
 ) -> ToolResult<bool> {
-    if window.label() != "main" {
+    if window.label() != "main" && !window.label().starts_with("sticky-") {
         return Err(ToolError::InvalidInput("fenêtre non autorisée".into()));
     }
     if markdown_content.len() > MAX_EXPORT_MARKDOWN_BYTES {
@@ -921,7 +921,7 @@ pub async fn export_note_to_html_file(
     default_filename: String,
     html_content: String,
 ) -> ToolResult<bool> {
-    if window.label() != "main" {
+    if window.label() != "main" && !window.label().starts_with("sticky-") {
         return Err(ToolError::InvalidInput("fenêtre non autorisée".into()));
     }
     if html_content.len() > MAX_EXPORT_MARKDOWN_BYTES {
@@ -964,8 +964,10 @@ pub async fn export_note_to_html_file(
 }
 
 /// Ouvre une note détachée en fenêtre flottante toujours au premier plan (Post-it).
+/// DOIT être `async` : sous Windows (WebView2), créer une fenêtre dans une commande
+/// synchrone bloque le thread UI et provoque une fenêtre blanche figée.
 #[tauri::command]
-pub fn open_sticky_note(
+pub async fn open_sticky_note(
     app: AppHandle,
     state: tauri::State<'_, NotesState>,
     note_id: String,
@@ -978,12 +980,13 @@ pub fn open_sticky_note(
     if clean_id.is_empty() {
         return Err(ToolError::InvalidInput("identifiant note invalide".into()));
     }
-    {
+    let note_title = {
         let notes = state.notes.lock().unwrap_or_else(|e| e.into_inner());
-        if !notes.iter().any(|n| n.id == clean_id) {
+        let Some(found) = notes.iter().find(|n| n.id == clean_id) else {
             return Err(ToolError::NotFound("note introuvable".into()));
-        }
-    }
+        };
+        found.title.trim().to_string()
+    };
 
     let label = format!("sticky-{clean_id}");
     if let Some(existing) = app.get_webview_window(&label) {
@@ -993,19 +996,25 @@ pub fn open_sticky_note(
         return Ok(());
     }
 
-    let url = format!("/sticky?noteId={clean_id}");
+    let window_title = if note_title.is_empty() {
+        "TyroLabs — Note".to_string()
+    } else {
+        format!("TyroLabs — {note_title}")
+    };
+
     let sticky_win = tauri::WebviewWindowBuilder::new(
         &app,
         &label,
-        tauri::WebviewUrl::App(url.into()),
+        tauri::WebviewUrl::App("/sticky".into()),
     )
-    .title("TyroLabs — Note flottante")
-    .inner_size(360.0, 420.0)
-    .min_inner_size(260.0, 220.0)
+    .title(&window_title)
+    .inner_size(480.0, 560.0)
+    .min_inner_size(320.0, 280.0)
     .center()
     .decorations(false)
     .resizable(true)
     .always_on_top(true)
+    .disable_drag_drop_handler()
     .visible(true)
     .build()?;
 

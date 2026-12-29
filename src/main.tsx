@@ -82,13 +82,13 @@ if (window.location.pathname === "/capture") {
       <LazyImageEditorWindowRoot />
     </Suspense>,
   );
-} else if (window.location.pathname === "/pin") {
+} else if (window.location.pathname.startsWith("/pin")) {
   ReactDOM.createRoot(root).render(
     <Suspense fallback={null}>
       <LazyPinnedImageWindowRoot />
     </Suspense>,
   );
-} else if (window.location.pathname === "/sticky") {
+} else if (window.location.pathname.startsWith("/sticky")) {
   ReactDOM.createRoot(root).render(
     <Suspense fallback={null}>
       <LazyStickyNoteWindowRoot />

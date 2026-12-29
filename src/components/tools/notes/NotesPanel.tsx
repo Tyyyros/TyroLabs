@@ -21,8 +21,18 @@ import { C, hexToRgba } from "../../../lib/colors";
 import { Ic } from "../../icons";
 import { CreateCollectionModal } from "../../groups/CreateCollectionModal";
 import { NotesSidebar } from "./NotesSidebar";
-import { NotesDashboard } from "./NotesDashboard";
+import { NotesDashboard, type NotesViewMode } from "./NotesDashboard";
 import { NoteEditor } from "./NoteEditor";
+
+const NOTES_VIEW_MODE_KEY = "tyrolabs.notes.viewMode.v1";
+
+function loadNotesViewMode(): NotesViewMode {
+  try {
+    return window.localStorage.getItem(NOTES_VIEW_MODE_KEY) === "split" ? "split" : "list";
+  } catch {
+    return "list";
+  }
+}
 
 interface Props {
   store: NotesStore;
@@ -61,23 +71,36 @@ export function NotesPanel({
   const [viewingTrash, setViewingTrash] = useState(false);
   const [activeTags, setActiveTags] = useState<string[]>([]);
   const [openNoteId, setOpenNoteId] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<NotesViewMode>(loadNotesViewMode);
   const [collectionModalOpen, setCollectionModalOpen] = useState(false);
-  const [narrow, setNarrow] = useState(false);
+  const [containerWidth, setContainerWidth] = useState(800);
   const [sidebarOpenMobile, setSidebarOpenMobile] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
+
+  const handleViewModeChange = useCallback((next: NotesViewMode) => {
+    setViewMode(next);
+    try {
+      window.localStorage.setItem(NOTES_VIEW_MODE_KEY, next);
+    } catch {
+      /* ignore storage errors */
+    }
+  }, []);
 
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
     const ro = new ResizeObserver((entries) => {
       const w = entries[0]?.contentRect.width ?? 800;
-      const isNarrow = w < 580;
-      setNarrow(isNarrow);
-      if (!isNarrow) setSidebarOpenMobile(false);
+      setContainerWidth(w);
+      if (w >= 740) setSidebarOpenMobile(false);
     });
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
+
+  const canSplit = containerWidth >= 560;
+  const splitActive = viewMode === "split" && !viewingTrash && canSplit;
+  const narrow = splitActive ? containerWidth < 760 : containerWidth < 580;
 
   const { filtered, trashed, activeCount, allTags, collectionCounts } = useNotesViews({
     notes: store.notes,
@@ -107,9 +130,12 @@ export function NotesPanel({
     [openNoteId, store.notes],
   );
 
+  // En vue Split, si aucune note n'est explicitement sélectionnée, affiche la 1re note filtrée.
+  const displayedNote = splitActive ? openNote ?? filtered[0] ?? null : openNote;
+
   const openNoteConnections = useMemo(
-    () => (openNote ? knowledgeIndex.getConnections(openNote.id) : undefined),
-    [openNote, knowledgeIndex],
+    () => (displayedNote ? knowledgeIndex.getConnections(displayedNote.id) : undefined),
+    [displayedNote, knowledgeIndex],
   );
 
   const handleOpenDailyNote = useCallback(async () => {
@@ -129,9 +155,9 @@ export function NotesPanel({
 
   const handleLinkMention = useCallback(
     async (sourceNote: Note) => {
-      if (!openNote) return;
-      const targetTitle = openNote.title || t("notes.untitled");
-      const nextBody = linkMentionInNoteBody(sourceNote.body, openNote.id, targetTitle);
+      if (!displayedNote) return;
+      const targetTitle = displayedNote.title || t("notes.untitled");
+      const nextBody = linkMentionInNoteBody(sourceNote.body, displayedNote.id, targetTitle);
       if (!nextBody) return;
       try {
         await store.updateNote(sourceNote.id, { body: nextBody });
@@ -140,7 +166,7 @@ export function NotesPanel({
         console.error("[linkMention] failed:", e);
       }
     },
-    [openNote, store, fire, t],
+    [displayedNote, store, fire, t],
   );
 
   const handleCreateFromTemplate = useCallback(
@@ -198,15 +224,15 @@ export function NotesPanel({
 
   const handleUnlinkClip = useCallback(
     async (clipId: number) => {
-      if (!openNote) return;
+      if (!displayedNote) return;
       try {
-        await store.unlinkClipFromNote(openNote.id, clipId);
+        await store.unlinkClipFromNote(displayedNote.id, clipId);
         fire(t("notes.links.unlinked"));
       } catch (e) {
         console.error("[unlinkClip] failed:", e);
       }
     },
-    [openNote, store, fire, t],
+    [displayedNote, store, fire, t],
   );
 
   useEffect(() => {
@@ -222,21 +248,25 @@ export function NotesPanel({
     onPendingOpenConsumed?.();
   }, [pendingOpenNoteId, onPendingOpenConsumed]);
 
-  const handleCreate = useCallback(async () => {
-    try {
-      setViewingTrash(false);
-      const note = await store.createNote({
-        title: t("notes.untitled"),
-        format: "richtext",
-        collection_id: activeCollectionId ?? null,
-      });
-      setOpenNoteId(note.id);
-      setSidebarOpenMobile(false);
-    } catch (e) {
-      console.error("[create_note] failed:", e);
-      fire(t("notes.create.failed"));
-    }
-  }, [store, activeCollectionId, fire, t]);
+  const handleCreate = useCallback(
+    async (initialTitle?: string) => {
+      try {
+        setViewingTrash(false);
+        const title = initialTitle?.trim() || t("notes.untitled");
+        const note = await store.createNote({
+          title,
+          format: "richtext",
+          collection_id: activeCollectionId ?? null,
+        });
+        setOpenNoteId(note.id);
+        setSidebarOpenMobile(false);
+      } catch (e) {
+        console.error("[create_note] failed:", e);
+        fire(t("notes.create.failed"));
+      }
+    },
+    [store, activeCollectionId, fire, t],
+  );
 
   const handleDelete = useCallback(
     async (id: string) => {
@@ -364,12 +394,12 @@ export function NotesPanel({
 
   const handleEditorChange = useCallback(
     (patch: Parameters<typeof store.updateNote>[1]) => {
-      if (!openNote) return;
-      store.updateNote(openNote.id, patch).catch((e) => {
+      if (!displayedNote) return;
+      store.updateNote(displayedNote.id, patch).catch((e) => {
         console.error("[update_note] failed:", e);
       });
     },
-    [openNote, store],
+    [displayedNote, store],
   );
 
   const handleCreateCollection = useCallback(
@@ -477,7 +507,7 @@ export function NotesPanel({
       )}
 
       <div style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0 }}>
-        {narrow && !openNote && (
+        {narrow && (!openNote || splitActive) && (
           <div
             style={{
               display: "flex",
@@ -676,6 +706,103 @@ export function NotesPanel({
               </div>
             )}
           </div>
+        ) : splitActive ? (
+          <div style={{ flex: 1, minHeight: 0, minWidth: 0, display: "flex" }}>
+            <div
+              style={{
+                width: "clamp(215px, 34%, 285px)",
+                flexShrink: 0,
+                borderRight: `1px solid ${C.border}`,
+                display: "flex",
+                flexDirection: "column",
+                minHeight: 0,
+              }}
+            >
+              <NotesDashboard
+                notes={filtered}
+                collections={store.collections}
+                snippets={snippets}
+                viewMode={viewMode}
+                onViewModeChange={handleViewModeChange}
+                canSplit={canSplit}
+                compactColumn
+                selectedNoteId={displayedNote?.id ?? null}
+                onOpen={(id) => {
+                  setOpenNoteId(id);
+                  setSidebarOpenMobile(false);
+                }}
+                onCreate={handleCreate}
+                onOpenSticky={(id) => store.openStickyNote(id).catch(console.error)}
+                onOpenDailyNote={advancedMode ? handleOpenDailyNote : undefined}
+                onCreateFromTemplate={advancedMode ? handleCreateFromTemplate : undefined}
+                onCreateFromSnippet={advancedMode ? handleCreateFromSnippet : undefined}
+                onRename={handleRename}
+                onDelete={handleDelete}
+                onTogglePin={handleTogglePin}
+                onExport={handleExport}
+                privacyBlur={privacyBlur}
+                privacyPeek={privacyPeek}
+                emptyHint={
+                  activeCollectionId || activeTags.length || search
+                    ? t("notes.empty.filtered")
+                    : t("notes.empty.title")
+                }
+              />
+            </div>
+
+            {displayedNote ? (
+              <NoteEditor
+                note={displayedNote}
+                allNotes={activeNoteChoices}
+                noteLookup={knowledgeIndex.noteById}
+                getNoteStats={knowledgeIndex.getNoteStats}
+                snippets={advancedMode ? snippets : []}
+                connections={advancedMode ? openNoteConnections : undefined}
+                narrow={containerWidth < 920}
+                collections={store.collections}
+                allTags={allTags}
+                onOpenNote={(targetId) => setOpenNoteId(targetId)}
+                onOpenStickyById={(targetId) =>
+                  store.openStickyNote(targetId).catch(console.error)
+                }
+                onChange={handleEditorChange}
+                onDelete={() => handleDelete(displayedNote.id)}
+                onExport={() => handleExport(displayedNote.id)}
+                onExportHtml={() => handleExportHtml(displayedNote.id)}
+                onPrintPdf={() => handlePrintPdf(displayedNote.id)}
+                onOpenSticky={() => store.openStickyNote(displayedNote.id).catch(console.error)}
+                onRestoreRevision={(savedAt) => handleRestoreRevision(displayedNote.id, savedAt)}
+                onTogglePin={() => handleTogglePin(displayedNote.id)}
+                onLinkMention={handleLinkMention}
+                onCopyLinkedClip={onCopyLinkedClip}
+                onJumpToLinkedClip={onJumpToLinkedClip}
+                onUnlinkClip={handleUnlinkClip}
+                onViewInMap={
+                  onOpenNoteInGraph ? () => onOpenNoteInGraph(displayedNote.id) : undefined
+                }
+                privacyBlur={privacyBlur}
+                privacyPeek={privacyPeek}
+              />
+            ) : (
+              <div
+                style={{
+                  flex: 1,
+                  display: "flex",
+                  flexDirection: "column",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: 8,
+                  color: C.t3,
+                  fontSize: 12.5,
+                  padding: 20,
+                  textAlign: "center",
+                }}
+              >
+                <Ic.Note width={30} height={30} strokeWidth={1.4} style={{ opacity: 0.3 }} />
+                <span>{t("notes.split.selectHint")}</span>
+              </div>
+            )}
+          </div>
         ) : openNote ? (
           <NoteEditor
             note={openNote}
@@ -711,11 +838,15 @@ export function NotesPanel({
             notes={filtered}
             collections={store.collections}
             snippets={snippets}
+            viewMode={viewMode}
+            onViewModeChange={handleViewModeChange}
+            canSplit={canSplit}
             onOpen={(id) => {
               setOpenNoteId(id);
               setSidebarOpenMobile(false);
             }}
             onCreate={handleCreate}
+            onOpenSticky={(id) => store.openStickyNote(id).catch(console.error)}
             onOpenDailyNote={advancedMode ? handleOpenDailyNote : undefined}
             onCreateFromTemplate={advancedMode ? handleCreateFromTemplate : undefined}
             onCreateFromSnippet={advancedMode ? handleCreateFromSnippet : undefined}

@@ -602,4 +602,17 @@ export const Ic = {
       <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76" />
     </>,
   ),
+  LayoutList: mkSvg(
+    <>
+      <rect x="3" y="4" width="18" height="4" rx="1" />
+      <rect x="3" y="10" width="18" height="4" rx="1" />
+      <rect x="3" y="16" width="18" height="4" rx="1" />
+    </>,
+  ),
+  LayoutSplit: mkSvg(
+    <>
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <line x1="9.5" y1="4" x2="9.5" y2="20" />
+    </>,
+  ),
 };

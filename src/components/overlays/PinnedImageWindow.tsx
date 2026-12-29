@@ -48,7 +48,8 @@ function PinnedImageWorkspace() {
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    const clipId = Number(params.get("clipId") ?? 0);
+    const labelId = win.label.startsWith("pin-") ? win.label.slice("pin-".length) : "";
+    const clipId = Number(params.get("clipId") || labelId || 0);
     if (!clipId) return;
     let alive = true;
     invoke<AnyClip | null>("get_clip", { id: clipId })

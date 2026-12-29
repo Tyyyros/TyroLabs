@@ -1553,8 +1553,9 @@ pub async fn paste_stack_paste_item(
 
 /// Ouvre une image de l'historique dans une fenêtre flottante sans bordure toujours
 /// au premier plan (*Pin to Screen*, façon Snipaste).
+/// DOIT être `async` pour éviter un deadlock WebView2 sous Windows.
 #[tauri::command]
-pub fn open_pinned_image(
+pub async fn open_pinned_image(
     app: AppHandle,
     state: tauri::State<'_, ClipboardState>,
     clip_id: u64,
@@ -1591,11 +1592,10 @@ pub fn open_pinned_image(
     let win_w = (img_w * scale).clamp(180.0, max_w).round();
     let win_h = (img_h * scale).clamp(120.0, max_h).round();
 
-    let url = format!("/pin?clipId={clip_id}");
     let pin_win = tauri::WebviewWindowBuilder::new(
         &app,
         &label,
-        tauri::WebviewUrl::App(url.into()),
+        tauri::WebviewUrl::App("/pin".into()),
     )
     .title("TyroLabs — Épinglé")
     .inner_size(win_w, win_h)

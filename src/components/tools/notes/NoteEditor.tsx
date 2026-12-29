@@ -23,7 +23,7 @@ interface Props {
   narrow?: boolean;
   collections: Collection[];
   allTags: string[];
-  onClose: () => void;
+  onClose?: () => void;
   onOpenNote: (noteId: string) => void;
   onOpenStickyById?: (noteId: string) => void;
   onChange: (patch: {
@@ -36,7 +36,7 @@ interface Props {
   onExport: () => void;
   onExportHtml: () => void;
   onPrintPdf: () => void;
-  onOpenSticky: () => void;
+  onOpenSticky?: () => void;
   onRestoreRevision: (savedAt: number) => void;
   onTogglePin: () => void;
   onLinkMention?: (sourceNote: Note) => void;
@@ -195,22 +195,24 @@ export function NoteEditor({
           minWidth: 0,
         }}
       >
-        <button
-          onClick={onClose}
-          title={t("notes.back")}
-          style={{
-            background: "transparent",
-            border: "none",
-            color: C.t2,
-            cursor: "pointer",
-            padding: 4,
-            display: "flex",
-            borderRadius: 6,
-            flexShrink: 0,
-          }}
-        >
-          <Ic.ArrowL width={16} height={16} strokeWidth={1.8} />
-        </button>
+        {onClose && (
+          <button
+            onClick={onClose}
+            title={t("notes.back")}
+            style={{
+              background: "transparent",
+              border: "none",
+              color: C.t2,
+              cursor: "pointer",
+              padding: 4,
+              display: "flex",
+              borderRadius: 6,
+              flexShrink: 0,
+            }}
+          >
+            <Ic.ArrowL width={16} height={16} strokeWidth={1.8} />
+          </button>
+        )}
 
         <input
           data-note-title="1"
@@ -326,22 +328,24 @@ export function NoteEditor({
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={onOpenSticky}
-            title={t("notes.sticky.open")}
-            style={{
-              background: "transparent",
-              border: "none",
-              color: C.t2,
-              cursor: "pointer",
-              padding: 4,
-              display: "flex",
-              borderRadius: 6,
-            }}
-          >
-            <Ic.ExternalLink width={14} height={14} strokeWidth={1.9} />
-          </button>
+          {onOpenSticky && (
+            <button
+              type="button"
+              onClick={onOpenSticky}
+              title={t("notes.sticky.open")}
+              style={{
+                background: "transparent",
+                border: "none",
+                color: C.t2,
+                cursor: "pointer",
+                padding: 4,
+                display: "flex",
+                borderRadius: 6,
+              }}
+            >
+              <Ic.ExternalLink width={14} height={14} strokeWidth={1.9} />
+            </button>
+          )}
 
           <button
             type="button"
@@ -387,14 +391,16 @@ export function NoteEditor({
                     onTogglePin();
                   }}
                 />
-                <MoreItem
-                  label={t("notes.sticky.open")}
-                  icon={<Ic.ExternalLink width={11} height={11} />}
-                  onClick={() => {
-                    setMoreOpen(false);
-                    onOpenSticky();
-                  }}
-                />
+                {onOpenSticky && (
+                  <MoreItem
+                    label={t("notes.sticky.open")}
+                    icon={<Ic.ExternalLink width={11} height={11} />}
+                    onClick={() => {
+                      setMoreOpen(false);
+                      onOpenSticky();
+                    }}
+                  />
+                )}
                 <MoreItem
                   label={t("notes.history.title")}
                   icon={<Ic.History width={11} height={11} />}

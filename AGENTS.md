@@ -54,7 +54,6 @@ TyroLabs/
 |   |   +-- NotesPanel.tsx
 |   |   +-- NotesSidebar.tsx
 |   |   +-- NotesDashboard.tsx
-|   |   +-- NoteCard.tsx
 |   |   +-- NoteEditor.tsx
 |   |   +-- TagPicker.tsx
 |   |   +-- editor/
@@ -261,8 +260,10 @@ TyroLabs/
   - **Pin to Screen** (`/pin`, `PinnedImageWindow.tsx`, `open_pinned_image`, `capabilities/pin.json`): borderless always-on-top floating image windows with wheel zoom, `Alt+wheel` opacity, copy, and `Esc` close.
   - **Offline QR Code Generator & Reader** (`QrCodeModal.tsx`, `generate_qr_png`, `decode_qr_from_clip` via `qrcode` + `rqrr`): generate QR from any text/link clip (copy PNG or save to Images) and decode QR codes from any image clip.
   - **Image Editor v2** (`/editor`): numbered step badges/arrows (`① ② ③`), 1-click blackout redaction, share framing (gradient backgrounds, padding, rounded corners, drop shadow), and Pin-to-Screen action.
-- **Notes v2 (Phase 7)**:
-  - Interactive checklists (`@tiptap/extension-task-list`/`task-item`), tables (`@tiptap/extension-table*`), code blocks with language input & 1-click copy (`CodeBlockCopy.tsx`), `[[Note]]` internal wikilinks (`WikiLink.ts`), 30-day soft-delete trash (`restore_note`, `permanently_delete_note`, `empty_notes_trash`), automatic version history (up to 15 revisions/note + `restore_note_revision`), standalone `.html` export (`export_note_to_html_file`) & PDF print, and detachable always-on-top Sticky Notes (`/sticky`, `StickyNoteWindow.tsx`, `open_sticky_note`, `capabilities/sticky.json`).
+- **Notes v2 & v2.0.1 Hybrid List/Split + Full Pinned Note Window**:
+  - Editorial date-grouped list (`NotesDashboard.tsx`: Pinned / Today / 7 days / This month / Older) with inline quick-create bar + 1-click `List` / `Split` (side-by-side list + live editor) switch in `NotesPanel.tsx` and 1-click hover action to pin any note to a floating window.
+  - Full-featured always-on-top Pinned Note Window (`/sticky`, `StickyNoteWindow.tsx`, async `open_sticky_note` avoiding WebView2 sync deadlock, `capabilities/sticky.json`): native TyroLabs titlebar with accent tints, always-on-top toggle, minimize/maximize/close controls, live sync, and the complete `NoteEditor` (collections, tags, full TipTap slash menu/toolbar/tables/checklists/code-copy/images/wikilinks, version history, `.md`/`.html`/PDF export).
+  - Interactive checklists (`@tiptap/extension-task-list`/`task-item`), tables (`@tiptap/extension-table*`), code blocks with language input & 1-click copy (`CodeBlockCopy.tsx`), `[[Note]]` internal wikilinks (`WikiLink.ts`), 30-day soft-delete trash (`restore_note`, `permanently_delete_note`, `empty_notes_trash`), automatic version history (up to 15 revisions/note + `restore_note_revision`), and standalone `.html` export (`export_note_to_html_file`) & PDF print.
 - **Optional Dev Toolbox & Network Diagnostics (Phase 8)**:
   - Lazy-loaded, toggleable `DevUtilsTab.tsx` (`src/lib/dev-utils.ts`, 100% offline): JWT decoder, live Regex tester, line Diff viewer, UUID/ULID/SHA/MD5/HMAC generator, JSON↔YAML↔TOML↔CSV converter, and Timestamp↔Date converter.
   - On-demand Network Diagnostics card in `SystemTab.tsx` (`net_ping_host`, `net_dns_lookup`, `net_tcp_check` with strict host validation).

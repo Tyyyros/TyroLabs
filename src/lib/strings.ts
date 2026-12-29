@@ -903,6 +903,25 @@ export const STRINGS = {
     "settings.uiMode.title": "MODE D'INTERFACE",
     "settings.uiMode.compact.desc": "L'essentiel au quotidien : Texte, Images, Liens, Notes, Mots de passe, Capture, OCR, Traduction, Émojis et Système.",
     "settings.uiMode.advanced.desc": "Tout le mode Compact + Modèles de texte, Carte des liens, Outils Dev, File de collage et actions avancées.",
+
+    // Notes v3 (Liste éditoriale, Split & Fenêtre épinglée complète)
+    "notes.quickCreate.placeholder": "Nouvelle note rapide… (tapez un titre + Entrée)",
+    "notes.quickCreate.placeholderShort": "Note rapide…",
+    "notes.createShort": "Nouvelle",
+    "notes.templates.short": "Modèles",
+    "notes.view.list": "Vue liste",
+    "notes.view.split": "Vue côte à côte (liste + éditeur)",
+    "notes.group.pinned": "Épinglées",
+    "notes.group.today": "Aujourd'hui",
+    "notes.group.week": "7 derniers jours",
+    "notes.group.month": "Ce mois-ci",
+    "notes.group.older": "Plus ancien",
+    "notes.split.selectHint": "Sélectionnez ou créez une note pour commencer à écrire",
+    "notes.sticky.tint": "Couleur d'accent de la fenêtre",
+    "notes.sticky.pinnedTop": "Toujours au premier plan (cliquer pour libérer)",
+    "notes.sticky.alwaysOnTop": "Au premier plan",
+    "notes.sticky.word": "mot",
+    "notes.sticky.words": "mots",
   },
 
   en: {
@@ -1800,6 +1819,25 @@ export const STRINGS = {
     "settings.uiMode.title": "INTERFACE MODE",
     "settings.uiMode.compact.desc": "Everyday essentials: Text, Images, Links, Notes, Passwords, Capture, OCR, Translation, Emoji, and System.",
     "settings.uiMode.advanced.desc": "Everything in Compact + Text templates, Connections map, Dev tools, Paste queue, and advanced actions.",
+
+    // Notes v3 (Editorial list, Split view & Full-featured pinned window)
+    "notes.quickCreate.placeholder": "Quick note… (type a title + Enter)",
+    "notes.quickCreate.placeholderShort": "Quick note…",
+    "notes.createShort": "New",
+    "notes.templates.short": "Templates",
+    "notes.view.list": "List view",
+    "notes.view.split": "Split view (list + editor)",
+    "notes.group.pinned": "Pinned",
+    "notes.group.today": "Today",
+    "notes.group.week": "Last 7 days",
+    "notes.group.month": "This month",
+    "notes.group.older": "Older",
+    "notes.split.selectHint": "Select or create a note to start writing",
+    "notes.sticky.tint": "Window accent color",
+    "notes.sticky.pinnedTop": "Always on top (click to unpin)",
+    "notes.sticky.alwaysOnTop": "Always on top",
+    "notes.sticky.word": "word",
+    "notes.sticky.words": "words",
   },
 } as const;
 
